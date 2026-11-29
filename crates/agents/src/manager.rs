@@ -2068,6 +2068,10 @@ async fn run_agent_task(
         }
 
         let mut checker = PermissionChecker::new(permission_mode);
+        // The child's reads stay inside its own working directory (a
+        // worktree's root, or the parent's) — the same scope the parent's
+        // checker was seeded with for its own cwd.
+        checker.set_read_roots(vec![working_directory.clone()]);
         // A child gets the parent's rules recompiled against its own working
         // directory, so relative patterns follow a worktree.
         if !permission_rules.is_empty() {

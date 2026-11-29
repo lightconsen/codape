@@ -14,7 +14,9 @@ use reqwest::header::{CONTENT_TYPE, LOCATION};
 use reqwest::redirect::Policy;
 
 use crate::context::{ToolError, ToolOutput};
-use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
+use crate::tool::{
+    RuleContentField, Tool, ToolCapabilities, ToolContext, ToolDescriptor, ToolInput, ToolTier,
+};
 use async_trait::async_trait;
 
 /// Requests time out after this long.
@@ -138,6 +140,16 @@ impl Tool for WebFetchTool {
             is_read_only: true,
             is_concurrency_safe: true,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
+        }
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities {
+            // The URL is the call's permission subject: a rule names the
+            // host (`WebFetch(https://example.com/*)`), and the checker's
+            // first-visit-per-domain gate reads it.
+            rule_content_field: Some(RuleContentField::Scalar("url")),
+            ..ToolCapabilities::default()
         }
     }
 

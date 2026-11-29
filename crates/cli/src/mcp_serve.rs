@@ -235,6 +235,14 @@ pub async fn run_mcp_serve() -> i32 {
 /// A JSON-RPC error, as the dispatcher returns them.
 type RpcResult = Result<Value, (i64, String)>;
 
+/// A checker whose reads are confined to the workspace being served.
+#[cfg(test)]
+fn checker_with_read_roots(mode: PermissionMode, cwd: &Path) -> PermissionChecker {
+    let mut checker = PermissionChecker::new(mode);
+    checker.set_read_roots(vec![cwd.to_path_buf()]);
+    checker
+}
+
 /// The server's state across tool calls.
 struct Server {
     /// Where calls execute. The registry behind it is the same one a session
@@ -266,6 +274,8 @@ impl Server {
         };
 
         let mut checker = PermissionChecker::new(mode);
+        // Reads stay inside the workspace the server publishes.
+        checker.set_read_roots(vec![std::path::PathBuf::from(&cwd)]);
         // A rule that cannot be compiled is a startup failure: silently running
         // with fewer rules than the settings file asked for would publish a
         // surface the operator believes is narrower than it is.
@@ -590,7 +600,7 @@ mod tests {
         dispatcher.set_chrome_enabled(false);
         Server {
             dispatcher: Arc::new(dispatcher),
-            checker: std::sync::Mutex::new(PermissionChecker::new(mode)),
+            checker: std::sync::Mutex::new(checker_with_read_roots(mode, cwd)),
         }
     }
 

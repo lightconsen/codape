@@ -3922,6 +3922,8 @@ impl StartupOrchestrator {
             // explanation and background-deny hooks were all ignored on this
             // path while they were active in the REPL.
             let mut checker = codape_core::permissions::PermissionChecker::new(permission_mode);
+            // Reads stay inside the workspace the daemon serves.
+            checker.set_read_roots(vec![std::path::PathBuf::from(&cwd)]);
             if let Err(error) = codape_config::permission_rules::install_settings_rules(
                 &mut checker,
                 permissions.as_ref(),

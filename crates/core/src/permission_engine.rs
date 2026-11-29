@@ -222,6 +222,25 @@ impl PermissionEngine {
         )
     }
 
+    /// Record the scope a whole-session approval just granted.
+    ///
+    /// A session-wide "yes" answers for the scope that made the call worth
+    /// asking about — the directory a read came from, the host a fetch went
+    /// to — not for the tool as a whole. Tools outside the scope grants
+    /// still get the plain tool-name approval, which is the pre-existing
+    /// (coarse) behavior.
+    fn apply_scope_grant(
+        checker: &mut crate::permissions::PermissionChecker,
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) {
+        if let Some(grant) =
+            crate::permissions::PermissionChecker::session_grant_for(tool_name, arguments)
+        {
+            checker.apply_session_grant(grant);
+        }
+    }
+
     /// Set the confirmation bus for async permission requests.
     ///
     /// When a bus is configured, `evaluate()` will send `Ask` results through
@@ -439,6 +458,13 @@ impl PermissionEngine {
                             if !suppresses_always_allow {
                                 let mut checker = self.checker.lock().unwrap();
                                 checker.record_session_approval(tool_name.to_string(), true);
+                                // `request.arguments` is the JSON text; the
+                                // scope grant reads the call's own arguments.
+                                if let Ok(arguments) =
+                                    serde_json::from_str::<serde_json::Value>(&request.arguments)
+                                {
+                                    Self::apply_scope_grant(&mut checker, tool_name, &arguments);
+                                }
                             }
                             PermissionResult::Allow
                         }
@@ -500,7 +526,8 @@ impl PermissionEngine {
                     .suppresses_always_allow_rule
             {
                 let mut checker = self.checker.lock().unwrap();
-                checker.record_session_approval(tool, true);
+                checker.record_session_approval(tool.clone(), true);
+                Self::apply_scope_grant(&mut checker, &tool, &arguments);
             }
         }
 

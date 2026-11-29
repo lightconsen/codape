@@ -5237,6 +5237,18 @@ impl ReplLoop {
             }
         }
 
+        // The read gate shares the dispatcher's roots: reads stay inside the
+        // working directory (after any worktree move) plus `--add-dir`.
+        // Without this the read tools auto-allowed anything on the machine,
+        // which is the first half of the prompt-injection exfiltration chain.
+        if let Some(ref mut engine) = self.session.engine {
+            let checker = engine.permission_checker();
+            let mut c = checker.lock().unwrap();
+            let mut roots = vec![std::path::PathBuf::from(&self.cwd)];
+            roots.extend(self.options.add_dir.iter().map(std::path::PathBuf::from));
+            c.set_read_roots(roots);
+        }
+
         // 9. Beta feature flags. `--betas` is a real overlay on the
         // environment-provided flags: it resolves into this session's
         // `FeatureFlags` and `CapabilitySet`. A typo is a startup failure, not

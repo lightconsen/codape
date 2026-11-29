@@ -2,8 +2,8 @@
 
 use globset::{Glob, GlobBuilder, GlobMatcher};
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
-use std::path::Path;
+use std::collections::{HashMap, HashSet};
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Permission mode controlling how tool approvals work.
@@ -736,6 +736,19 @@ pub struct PermissionChecker {
     /// checker has to introduce them; until then a tool's declared exemptions
     /// are inert.
     tool_exemptions: HashMap<String, ToolRuleExemptions>,
+    /// Roots reads stay inside: the working directory plus any `--add-dir`.
+    ///
+    /// The prompt-injection exfiltration chain starts with a read of a file
+    /// the workspace does not contain — `~/.ssh/id_ed25519` — and the read
+    /// tools are auto-allowed. Empty means "no scope configured": callers
+    /// that do not seed the checker keep the previous behavior.
+    read_roots: Vec<PathBuf>,
+    /// Directories one whole-session approval freed for reads outside the
+    /// roots. The approval answers for the directory, not the tool: a later
+    /// read in another directory asks again.
+    approved_read_dirs: HashSet<PathBuf>,
+    /// Hosts one whole-session approval freed for `WebFetch`.
+    approved_domains: HashSet<String>,
 }
 
 impl PermissionChecker {
@@ -770,7 +783,28 @@ impl PermissionChecker {
                 "lsp".into(),
             ],
             tool_exemptions: HashMap::new(),
+            read_roots: Vec::new(),
+            approved_read_dirs: HashSet::new(),
+            approved_domains: HashSet::new(),
         }
+    }
+
+    /// Confine reads to the given roots (the working directory plus any
+    /// `--add-dir`).
+    ///
+    /// Unseeded checkers keep the old behavior: every read tool auto-allows.
+    /// Seeding is what turns the prompt-injection read path into an
+    /// approval, so hosts that know the workspace should always call this.
+    ///
+    /// Roots are canonicalized because the subjects they are judged against
+    /// are: on macOS a tempdir's path is a symlink (`/var/...` vs
+    /// `/private/var/...`), and an uncanonicalized root never matched the
+    /// resolved subject form — reads inside the workspace would have asked.
+    pub fn set_read_roots(&mut self, roots: Vec<PathBuf>) {
+        self.read_roots = roots
+            .into_iter()
+            .map(|root| std::fs::canonicalize(&root).unwrap_or(root))
+            .collect();
     }
 
     /// Declare a tool's exemptions from whole-tool allow rules.
@@ -1001,6 +1035,17 @@ impl PermissionChecker {
                 return ask;
             }
             if self.is_tool_read_only(tool_name) || Self::is_plan_mode_tool(tool_name) {
+                // Plan mode auto-allows reads, but "read-only" never meant
+                // "reads anything": a file outside the workspace asks before
+                // the plan sees it.
+                if let Some(escape) = self.read_escape_reason(tool_name, subjects) {
+                    return PermissionResult::Ask {
+                        reason: format!(
+                            "reading outside the workspace needs approval: '{escape}' is not \
+                             under any configured directory"
+                        ),
+                    };
+                }
                 return PermissionResult::Allow;
             }
             return PermissionResult::Deny {
@@ -1098,6 +1143,25 @@ impl PermissionChecker {
         }
 
         // Default: dangerous tools require approval, safe tools allowed.
+        //
+        // Before that default, the two auto-allowed surfaces that make up the
+        // prompt-injection exfiltration chain each ask once per scope: a read
+        // outside the workspace, and a fetch to a host nobody approved. An
+        // explicit user rule has already had its say above, so this only
+        // fires for calls nothing granted.
+        if let Some(escape) = self.read_escape_reason(tool_name, subjects) {
+            return PermissionResult::Ask {
+                reason: format!(
+                    "reading outside the workspace needs approval: '{escape}' is not under any \
+                     configured directory"
+                ),
+            };
+        }
+        if let Some(host) = self.web_escape_reason(tool_name, subjects) {
+            return PermissionResult::Ask {
+                reason: format!("fetching from '{host}' needs approval for this session"),
+            };
+        }
         if self.is_dangerous_tool(tool_name) {
             PermissionResult::Ask {
                 reason: format!("tool '{tool_name}' requires approval (dangerous operation)"),
@@ -1115,6 +1179,145 @@ impl PermissionChecker {
     /// Clear session-level approvals.
     pub fn clear_session_approvals(&mut self) {
         self.session_approvals.clear();
+        self.approved_read_dirs.clear();
+        self.approved_domains.clear();
+    }
+
+    /// Why a read-class call reaches outside the configured scope, if it does.
+    ///
+    /// Applies to the tools whose subject is a path they will read or search:
+    /// `Read`'s file, `Grep`/`Glob`'s root, `ListDir`'s directory. A relative
+    /// subject resolves under the working directory, so only absolute forms
+    /// are judged; the resolved (OS-canonicalized) form is the authoritative
+    /// one and travels with the subject. Empty `read_roots` means no scope
+    /// was configured and this gate does not fire.
+    fn read_escape_reason(&self, tool_name: &str, subjects: &[RuleSubject]) -> Option<String> {
+        if self.read_roots.is_empty() || !Self::is_read_subject_tool(tool_name) {
+            return None;
+        }
+        // A subject carries several spellings (as written, OS-resolved). The
+        // call is inside the scope when *any* absolute form is: the resolved
+        // form is authoritative, and on macOS a tempdir's raw form
+        // (`/var/...`) never matches its resolved root (`/private/var/...`).
+        // The call asks only when every absolute form is outside.
+        let mut escaped: Option<String> = None;
+        for subject in subjects {
+            for form in &subject.forms {
+                let path = Path::new(form);
+                if !path.is_absolute() {
+                    continue;
+                }
+                if self.read_roots.iter().any(|root| path.starts_with(root))
+                    || self
+                        .approved_read_dirs
+                        .iter()
+                        .any(|dir| path.starts_with(dir))
+                {
+                    return None;
+                }
+                escaped.get_or_insert_with(|| form.clone());
+            }
+        }
+        escaped
+    }
+
+    /// Why a `WebFetch` call names a host this session has not been granted,
+    /// if it does.
+    ///
+    /// The subject is the URL (the tool declares its content field); a host
+    /// nobody approved asks. This is the second half of the exfiltration
+    /// chain: a read the gate caught still needs somewhere to send what it
+    /// read.
+    fn web_escape_reason(&self, tool_name: &str, subjects: &[RuleSubject]) -> Option<String> {
+        if !tool_name.eq_ignore_ascii_case("webfetch") {
+            return None;
+        }
+        // Same any-form rule as the read gate: one spelling resolving to an
+        // approved host settles the call.
+        let mut escaped: Option<String> = None;
+        for subject in subjects {
+            for form in &subject.forms {
+                match url_host(form) {
+                    Some(host) if self.approved_domains.contains(&host) => return None,
+                    Some(host) => {
+                        escaped.get_or_insert(host);
+                    }
+                    None => {}
+                }
+            }
+        }
+        escaped
+    }
+
+    /// Whether a tool's subject is a path it will read or search.
+    #[must_use]
+    fn is_read_subject_tool(tool_name: &str) -> bool {
+        matches!(
+            tool_name.to_lowercase().as_str(),
+            "read"
+                | "notebook_read"
+                | "grep"
+                | "grep_code"
+                | "glob"
+                | "file_search"
+                | "listdir"
+                | "ls"
+        )
+    }
+
+    /// The session-scoped grant one whole-session approval of a call earns.
+    ///
+    /// An approval answers for what made the call worth asking about — the
+    /// directory the read came from, the host the fetch went to — not for
+    /// the tool as a whole. `None` for tools whose approval is per-call.
+    #[must_use]
+    pub fn session_grant_for(
+        tool_name: &str,
+        arguments: &serde_json::Value,
+    ) -> Option<SessionGrant> {
+        if Self::is_read_subject_tool(tool_name) {
+            // `Read` reads one file: the approval frees its directory.
+            // `Grep`/`Glob`/`ListDir` search a root: the approval frees that
+            // root itself.
+            let searches = matches!(
+                tool_name.to_lowercase().as_str(),
+                "grep" | "grep_code" | "glob" | "file_search" | "listdir" | "ls"
+            );
+            return path_grant(arguments, searches);
+        }
+        if tool_name.eq_ignore_ascii_case("webfetch") {
+            return arguments
+                .get("url")
+                .and_then(serde_json::Value::as_str)
+                .and_then(url_host)
+                .map(SessionGrant::WebDomain);
+        }
+        None
+    }
+
+    /// Record a session-scoped grant earned by a whole-session approval.
+    pub fn apply_session_grant(&mut self, grant: SessionGrant) {
+        match grant {
+            SessionGrant::ReadDir(dir) => {
+                let dir = if dir.is_absolute() {
+                    dir
+                } else {
+                    // Relative spellings resolve against the working
+                    // directory, which is the first root.
+                    match self.read_roots.first() {
+                        Some(root) => root.join(&dir),
+                        None => dir,
+                    }
+                };
+                // Same canonicalization the roots get: the subjects the
+                // recorded dir must match are OS-resolved.
+                let dir = std::fs::canonicalize(&dir).unwrap_or(dir);
+                self.approved_read_dirs.insert(dir);
+            }
+            SessionGrant::WebDomain(domain) => {
+                self.approved_domains.insert(domain);
+            }
+        }
     }
 
     /// Strip dangerous tool calls from a list, returning allowed and denied.
@@ -1283,6 +1486,71 @@ impl PermissionChecker {
             format!("tool '{tool_name}'")
         }
     }
+}
+
+/// The session-scoped grant a whole-session approval earns.
+///
+/// Recorded by [`PermissionChecker::apply_session_grant`] and consulted by
+/// the workspace and web gates: the approval answers for the directory the
+/// read came from or the host the fetch went to, so the next call in the
+/// same scope does not ask again while a call in any other scope does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionGrant {
+    /// Reads under this directory are approved for the session.
+    ReadDir(PathBuf),
+    /// Fetches to this host are approved for the session.
+    WebDomain(String),
+}
+
+/// The directory grant a read-class call's arguments describe.
+fn path_grant(arguments: &serde_json::Value, searches: bool) -> Option<SessionGrant> {
+    // `Read`/`NotebookRead` name one file: the grant is its directory.
+    // `Grep`/`Glob`/`ListDir` name the root they search: the grant is the
+    // root itself.
+    const FILE_FIELDS: [&str; 2] = ["file_path", "notebook_path"];
+    const ROOT_FIELDS: [&str; 2] = ["path", "directory"];
+    let fields: &[&str] = if searches { &ROOT_FIELDS } else { &FILE_FIELDS };
+    let raw = fields
+        .iter()
+        .find_map(|field| arguments.get(*field).and_then(serde_json::Value::as_str))?;
+    let expanded = expand_tilde_prefix(raw);
+    let path = PathBuf::from(&expanded);
+    let dir = if searches || path.parent().is_none() {
+        Some(path)
+    } else {
+        path.parent().map(Path::to_path_buf)
+    };
+    let dir = dir?;
+    (!dir.as_os_str().is_empty()).then_some(SessionGrant::ReadDir(dir))
+}
+
+/// Expand a leading `~` the way the subject resolution does, so the recorded
+/// grant matches the absolute forms the gate judges.
+fn expand_tilde_prefix(raw: &str) -> String {
+    if raw == "~" || raw.starts_with("~/") {
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from);
+        if let Some(home) = home {
+            let rest = raw.strip_prefix('~').unwrap_or("");
+            let joined = home.join(rest.trim_start_matches('/'));
+            return joined.to_string_lossy().into_owned();
+        }
+    }
+    raw.to_string()
+}
+
+/// The host of a `scheme://host/...` URL, lowercased.
+///
+/// A small parser rather than a dependency: the checker only needs the
+/// authority component.
+fn url_host(value: &str) -> Option<String> {
+    let rest = value.split_once("://")?.1;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let host = authority.split(':').next()?;
+    let host = host.trim();
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -2590,5 +2858,224 @@ mod rule_spec_tests {
         ];
         let checker = checker_with(&specs, &context);
         assert_eq!(checker.rule_specs(), specs);
+    }
+
+    // ── The workspace read gate and the web domain gate ────────────────────
+
+    fn rooted_checker(mode: PermissionMode) -> PermissionChecker {
+        let mut checker = PermissionChecker::new(mode);
+        checker.set_read_roots(vec![PathBuf::from("/proj")]);
+        checker
+    }
+
+    #[test]
+    fn a_read_outside_the_workspace_asks_in_default_mode() {
+        // The exfiltration chain's first half: without this gate, a prompt
+        // injection could read ~/.ssh/id_ed25519 with no prompt at all.
+        let checker = rooted_checker(PermissionMode::Default);
+        let result = checker.check_with_subjects(
+            "Read",
+            &[RuleSubject::single("/home/u/.ssh/id_ed25519")],
+            None,
+        );
+        assert!(
+            matches!(result, PermissionResult::Ask { .. }),
+            "got {result:?}"
+        );
+    }
+
+    #[test]
+    fn a_read_inside_the_workspace_is_still_auto_allowed() {
+        let checker = rooted_checker(PermissionMode::Default);
+        let result =
+            checker.check_with_subjects("Read", &[RuleSubject::single("/proj/src/main.rs")], None);
+        assert!(matches!(result, PermissionResult::Allow), "got {result:?}");
+        // A relative spelling resolves under the working directory; the gate
+        // judges the absolute forms only.
+        let result =
+            checker.check_with_subjects("Read", &[RuleSubject::single("src/main.rs")], None);
+        assert!(matches!(result, PermissionResult::Allow), "got {result:?}");
+    }
+
+    #[test]
+    fn a_read_outside_the_workspace_asks_in_plan_mode_too() {
+        // Plan mode auto-allows read-only tools; "read-only" is about writes,
+        // not about where the read may point.
+        let checker = rooted_checker(PermissionMode::Plan);
+        let result = checker.check_with_subjects(
+            "Read",
+            &[RuleSubject::single("/home/u/.aws/credentials")],
+            None,
+        );
+        assert!(
+            matches!(result, PermissionResult::Ask { .. }),
+            "got {result:?}"
+        );
+    }
+
+    #[test]
+    fn a_directory_approved_for_the_session_ends_the_asking() {
+        let mut checker = rooted_checker(PermissionMode::Default);
+        // The subject and the grant must describe the same real directory:
+        // the gate judges OS-resolved absolute forms, so build both from the
+        // same home rather than hard-coding one.
+        let home = std::env::var_os("HOME")
+            .or_else(|| std::env::var_os("USERPROFILE"))
+            .map(PathBuf::from)
+            .expect("a home directory to test against");
+        let subject =
+            RuleSubject::single(home.join(".ssh/id_ed25519").to_string_lossy().into_owned());
+        assert!(matches!(
+            checker.check_with_subjects("Read", std::slice::from_ref(&subject), None),
+            PermissionResult::Ask { .. }
+        ));
+        // The grant a whole-session approval earns: the file's directory.
+        let grant = PermissionChecker::session_grant_for(
+            "Read",
+            &serde_json::json!({"file_path": "~/.ssh/id_ed25519"}),
+        );
+        checker.apply_session_grant(grant.unwrap());
+        let result = checker.check_with_subjects("Read", &[subject], None);
+        assert!(matches!(result, PermissionResult::Allow), "got {result:?}");
+        // A different directory asks again: the approval answered for the
+        // directory, not for the tool.
+        let result = checker.check_with_subjects(
+            "Read",
+            &[RuleSubject::single(
+                home.join(".aws/credentials").to_string_lossy().into_owned(),
+            )],
+            None,
+        );
+        assert!(
+            matches!(result, PermissionResult::Ask { .. }),
+            "got {result:?}"
+        );
+    }
+
+    #[test]
+    fn search_roots_ask_by_the_root_and_are_granted_whole() {
+        let mut checker = rooted_checker(PermissionMode::Default);
+        // Production subjects carry both spellings: the argument as written
+        // and the OS-resolved form (`subject_forms`). On macOS `/var` is a
+        // symlink, so the resolved form is what the grant must match.
+        let resolved =
+            std::fs::canonicalize("/var/log").unwrap_or_else(|_| PathBuf::from("/var/log"));
+        let subject = RuleSubject::new([
+            "/var/log".to_string(),
+            resolved.to_string_lossy().into_owned(),
+        ]);
+        assert!(matches!(
+            checker.check_with_subjects("Grep", std::slice::from_ref(&subject), None),
+            PermissionResult::Ask { .. }
+        ));
+        let grant =
+            PermissionChecker::session_grant_for("Grep", &serde_json::json!({"path": "/var/log"}));
+        checker.apply_session_grant(grant.unwrap());
+        assert!(matches!(
+            checker.check_with_subjects("Grep", &[subject], None),
+            PermissionResult::Allow
+        ));
+    }
+
+    #[test]
+    fn an_unseeded_checker_keeps_the_old_behavior() {
+        // Callers that do not configure a scope (tests, embedders) get exactly
+        // what the checker did before the gate existed.
+        let checker = PermissionChecker::new(PermissionMode::Default);
+        let result = checker.check_with_subjects(
+            "Read",
+            &[RuleSubject::single("/home/u/.ssh/id_ed25519")],
+            None,
+        );
+        assert!(matches!(result, PermissionResult::Allow), "got {result:?}");
+    }
+
+    #[test]
+    fn an_explicit_allow_rule_beats_the_gate() {
+        // The gate is the default, not a wall: a rule the user wrote decides.
+        let mut checker = rooted_checker(PermissionMode::Default);
+        checker
+            .add_specs(
+                &[parsed("Read(/etc/**)", PermissionAction::Allow)],
+                &RuleCompileContext {
+                    cwd: Path::new("/proj"),
+                    home: None,
+                },
+            )
+            .unwrap();
+        let result =
+            checker.check_with_subjects("Read", &[RuleSubject::single("/etc/passwd")], None);
+        // `AllowForPath` (the rule's patterns ride along) is an allowed
+        // result like `Allow`.
+        assert!(
+            matches!(
+                result,
+                PermissionResult::Allow | PermissionResult::AllowForPath { .. }
+            ),
+            "got {result:?}"
+        );
+    }
+
+    #[test]
+    fn webfetch_asks_for_a_new_domain_and_remembers_the_approved_one() {
+        let mut checker = rooted_checker(PermissionMode::Default);
+        let evil = RuleSubject::single("https://attacker.example/?d=base64");
+        assert!(matches!(
+            checker.check_with_subjects("WebFetch", std::slice::from_ref(&evil), None),
+            PermissionResult::Ask { .. }
+        ));
+
+        // The grant a whole-session approval earns: the host.
+        let grant = PermissionChecker::session_grant_for(
+            "WebFetch",
+            &serde_json::json!({"url": "https://Attacker.example/other/path"}),
+        );
+        checker.apply_session_grant(grant.unwrap());
+        assert!(matches!(
+            checker.check_with_subjects("WebFetch", &[evil], None),
+            PermissionResult::Allow
+        ));
+
+        // A different host asks again.
+        let result = checker.check_with_subjects(
+            "WebFetch",
+            &[RuleSubject::single(
+                "http://169.254.169.254/latest/meta-data/",
+            )],
+            None,
+        );
+        assert!(
+            matches!(result, PermissionResult::Ask { .. }),
+            "got {result:?}"
+        );
+    }
+
+    #[test]
+    fn url_host_extracts_the_authority() {
+        assert_eq!(
+            url_host("https://Attacker.example/other/path"),
+            Some("attacker.example".to_string())
+        );
+        assert_eq!(
+            url_host("https://user:pass@host.test:8443/x"),
+            Some("host.test".to_string())
+        );
+        assert_eq!(url_host("not a url"), None);
+        assert_eq!(url_host("https://"), None);
+    }
+
+    #[test]
+    fn a_read_grant_resolves_a_tilde_path_against_home() {
+        // The subject resolution expands `~`; the grant has to match the
+        // expanded form or the same file would ask again.
+        let grant = PermissionChecker::session_grant_for(
+            "Read",
+            &serde_json::json!({"file_path": "~/.ssh/id_ed25519"}),
+        );
+        let Some(SessionGrant::ReadDir(dir)) = grant else {
+            panic!("expected a ReadDir grant, got {grant:?}");
+        };
+        assert!(dir.is_absolute(), "~ must expand: {dir:?}");
+        assert!(dir.ends_with(".ssh"));
     }
 }
