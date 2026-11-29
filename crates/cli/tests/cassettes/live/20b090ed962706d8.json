@@ -1,10 +1,15 @@
 {
-  "key": "a65472d34e9a9f72",
+  "key": "20b090ed962706d8",
   "responses": [
     {
       "status": 200,
       "content_type": "application/json",
-      "body": "{\"id\":\"bdb7af7b-a8d5-4018-9ed1-830f745c78b8\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"bdb7af7b-a8d5-4018-9ed1-830f745c78b8\"},{\"type\":\"text\",\"text\":\"3\\n\\n(Bash wasn't available — it requires approval and no confirmation channel exists — so I listed the directory with the built-in file tools instead: `Cargo.toml`, `src/`, `tests/`.)\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":4807,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":47,\"service_tier\":\"standard\"}}"
+      "body": "{\"id\":\"c9fadccb-262e-4ef9-9584-70ad4de3e334\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"c9fadccb-262e-4ef9-9584-70ad4de3e334\"},{\"type\":\"tool_use\",\"id\":\"call_00_ET_37PUIgv8pP47xV7LFTSK2669\",\"name\":\"Bash\",\"input\":{\"command\":\"ls -A | wc -l; echo \\\"---\\\"; ls -A\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":4486,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":53,\"service_tier\":\"standard\"}}"
+    },
+    {
+      "status": 200,
+      "content_type": "application/json",
+      "body": "{\"id\":\"411d5940-21c6-47f2-a7d9-3940656d3ce8\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"The user wants me to list files in the current directory using bash tool and tell how many files/directories. Just give a number.\\n\\nLet me run ls -A and count.\\n\\nNote: the task says \\\"Just give a number.\\\" So I should just output the number. Let me run the command.\",\"signature\":\"411d5940-21c6-47f2-a7d9-3940656d3ce8\"},{\"type\":\"tool_use\",\"id\":\"call_00_JW2QDi6zuklpJhcBIbmn9277\",\"name\":\"Bash\",\"input\":{\"command\":\"ls -A | wc -l\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":4486,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":107,\"service_tier\":\"standard\"}}"
     }
   ],
   "request": {
@@ -13,107 +18,10 @@
     "messages": [
       {
         "role": "user",
-        "content": "List the files in the current directory using the bash tool and tell me how many files/directories you see. Just give a number."
-      },
-      {
-        "role": "assistant",
         "content": [
           {
-            "type": "thinking"
-          },
-          {
-            "type": "tool_use",
-            "id": "call_00_ET_37PUIgv8pP47xV7LFTSK2669",
-            "name": "Bash",
-            "input": {
-              "command": "ls -A | wc -l; echo \"---\"; ls -A"
-            }
-          }
-        ]
-      },
-      {
-        "role": "user",
-        "content": [
-          {
-            "type": "tool_result",
-            "tool_use_id": "call_00_ET_37PUIgv8pP47xV7LFTSK2669",
-            "content": "<tool-result>"
-          }
-        ]
-      },
-      {
-        "role": "assistant",
-        "content": [
-          {
-            "type": "thinking"
-          },
-          {
-            "type": "tool_use",
-            "id": "call_00_sU105QkHbdtBdQlK9yks9014",
-            "name": "ListDir",
-            "input": {}
-          }
-        ]
-      },
-      {
-        "role": "user",
-        "content": [
-          {
-            "type": "tool_result",
-            "tool_use_id": "call_00_sU105QkHbdtBdQlK9yks9014",
-            "content": "<tool-result>"
-          }
-        ]
-      },
-      {
-        "role": "assistant",
-        "content": [
-          {
-            "type": "thinking"
-          },
-          {
-            "type": "tool_use",
-            "id": "call_00_hjfYaNGwcOJ36wTmjU7F3341",
-            "name": "Bash",
-            "input": {
-              "command": "ls -A"
-            }
-          }
-        ]
-      },
-      {
-        "role": "user",
-        "content": [
-          {
-            "type": "tool_result",
-            "tool_use_id": "call_00_hjfYaNGwcOJ36wTmjU7F3341",
-            "content": "<tool-result>"
-          }
-        ]
-      },
-      {
-        "role": "assistant",
-        "content": [
-          {
-            "type": "thinking"
-          },
-          {
-            "type": "tool_use",
-            "id": "call_00_hnIeeEg7vlA2DQd6RiIc3999",
-            "name": "Glob",
-            "input": {
-              "pattern": "{*,.*}"
-            }
-          }
-        ]
-      },
-      {
-        "role": "user",
-        "content": [
-          {
-            "type": "tool_result",
-            "tool_use_id": "call_00_hnIeeEg7vlA2DQd6RiIc3999",
-            "content": "<tool-result>"
+            "type": "text",
+            "text": "List the files in the current directory using the bash tool and tell me how many files/directories you see. Just give a number."
           }
         ]
       }
@@ -595,16 +503,16 @@
               "type": "number",
               "description": "Column number (0-based, for hover/definition/references)"
             },
-            "server_command": {
+            "language": {
               "type": "string",
-              "description": "Language server command (default: typescript-language-server)"
-            },
-            "server_args": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "Language server arguments"
+              "enum": [
+                "typescript",
+                "javascript",
+                "rust",
+                "python",
+                "go"
+              ],
+              "description": "Programming language; selects the language server from a fixed whitelist"
             },
             "root_uri": {
               "type": "string",

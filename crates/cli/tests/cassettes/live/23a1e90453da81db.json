@@ -1,10 +1,10 @@
 {
-  "key": "d8b94707ba10dc80",
+  "key": "23a1e90453da81db",
   "responses": [
     {
       "status": 200,
       "content_type": "application/json",
-      "body": "{\"id\":\"a7c80f80-3605-4f48-97d4-5d581876e6b9\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"ListDir shows 3 entries. But hidden files may be excluded. Let me check with Glob for hidden files too.\",\"signature\":\"a7c80f80-3605-4f48-97d4-5d581876e6b9\"},{\"type\":\"tool_use\",\"id\":\"call_00_hjfYaNGwcOJ36wTmjU7F3341\",\"name\":\"Bash\",\"input\":{\"command\":\"ls -A\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":4638,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":64,\"service_tier\":\"standard\"}}"
+      "body": "{\"id\":\"bdb7af7b-a8d5-4018-9ed1-830f745c78b8\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"bdb7af7b-a8d5-4018-9ed1-830f745c78b8\"},{\"type\":\"text\",\"text\":\"3\\n\\n(Bash wasn't available — it requires approval and no confirmation channel exists — so I listed the directory with the built-in file tools instead: `Cargo.toml`, `src/`, `tests/`.)\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":4807,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":47,\"service_tier\":\"standard\"}}"
     }
   ],
   "request": {
@@ -61,6 +61,58 @@
           {
             "type": "tool_result",
             "tool_use_id": "call_00_sU105QkHbdtBdQlK9yks9014",
+            "content": "<tool-result>"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking"
+          },
+          {
+            "type": "tool_use",
+            "id": "call_00_hjfYaNGwcOJ36wTmjU7F3341",
+            "name": "Bash",
+            "input": {
+              "command": "ls -A"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_00_hjfYaNGwcOJ36wTmjU7F3341",
+            "content": "<tool-result>"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking"
+          },
+          {
+            "type": "tool_use",
+            "id": "call_00_hnIeeEg7vlA2DQd6RiIc3999",
+            "name": "Glob",
+            "input": {
+              "pattern": "{*,.*}"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_00_hnIeeEg7vlA2DQd6RiIc3999",
             "content": "<tool-result>"
           }
         ]
@@ -543,16 +595,16 @@
               "type": "number",
               "description": "Column number (0-based, for hover/definition/references)"
             },
-            "server_command": {
+            "language": {
               "type": "string",
-              "description": "Language server command (default: typescript-language-server)"
-            },
-            "server_args": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "Language server arguments"
+              "enum": [
+                "typescript",
+                "javascript",
+                "rust",
+                "python",
+                "go"
+              ],
+              "description": "Programming language; selects the language server from a fixed whitelist"
             },
             "root_uri": {
               "type": "string",
