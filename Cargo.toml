@@ -160,7 +160,7 @@ lsp-types = "0.97"
 libc = "0.2"
 
 # Testing
-mockall = "0.13"
+mockall = "0.15"
 wiremock = "0.6"
 proptest = "1"
 assert_cmd = "2"
