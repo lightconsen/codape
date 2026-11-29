@@ -4376,6 +4376,25 @@ impl StartupOrchestrator {
     #[allow(clippy::unused_async)]
     async fn run_plugin(&self, action: Option<crate::cli::PluginAction>) -> Result<()> {
         let install_dir = std::path::Path::new(&self.ctx.cwd).join(".codape/plugins");
+        // Installing is an explicit act of trust in the workspace: the person
+        // named the source themselves. Record it, or the session that follows
+        // the install — headless runs cannot answer the trust prompt — skips
+        // the plugin the install just wrote, and "installed but never runs"
+        // is the worse half of the consent gate.
+        if matches!(action, Some(crate::cli::PluginAction::Install { .. })) {
+            let record_path = codape_config::trust_record_path(&codape_config::config_home());
+            let mut record = codape_config::TrustRecord::load(&record_path);
+            let key = self.ctx.cwd.clone();
+            if record.decision(&key) != Some(true) {
+                record.set(&key, true);
+                if let Err(error) = record.save(&record_path) {
+                    tracing::warn!(
+                        %error,
+                        "could not record the workspace trust the install implies"
+                    );
+                }
+            }
+        }
         match action {
             Some(crate::cli::PluginAction::List) => {
                 if let Some(ref pm) = self.ctx.plugin_manager {

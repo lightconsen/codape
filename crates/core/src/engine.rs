@@ -4043,11 +4043,26 @@ impl QueryEngine {
     /// pricing leaves `known_total_cost` at `None`; enforcement is skipped
     /// rather than guessed.
     fn usd_budget_spent(&self, options: &SubmitOptions) -> bool {
-        options.max_budget_usd > 0.0
-            && self
-                .cost_tracker
-                .known_total_cost()
-                .is_some_and(|spent| spent >= options.max_budget_usd)
+        if options.max_budget_usd <= 0.0 {
+            return false;
+        }
+        // A model whose price is unknown makes the metered total `None`.
+        // Enforcement then falls back to a flat $3/M token estimate rather
+        // than silently doing nothing: a governance ceiling that
+        // disappears on unpriced models is fail-open. The estimate is an
+        // approximation by construction and errs on the cheap side for
+        // expensive models — the honest reading of "unknown".
+        let spent = self.cost_tracker.known_total_cost().unwrap_or_else(|| {
+            let usage = self.cost_tracker.session_usage();
+            let tokens = usage.input_tokens
+                + usage.output_tokens
+                + usage.cache_read_tokens
+                + usage.cache_creation_tokens;
+            #[allow(clippy::cast_precision_loss)]
+            let total = tokens as f64;
+            total * 3.0 / 1_000_000.0
+        });
+        spent >= options.max_budget_usd
     }
 
     /// Get the total token usage accumulated across all completed turns.
