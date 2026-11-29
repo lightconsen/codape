@@ -200,51 +200,6 @@ impl ModelRouter {
         filtered
     }
 
-    fn response_to_stream_events(resp: ApiResponse) -> Vec<StreamEvent> {
-        let mut events = Vec::new();
-        if let Some(block) = resp.thinking {
-            if !block.thinking.is_empty() {
-                events.push(StreamEvent::ThinkingDelta(block.thinking));
-            }
-            if !block.signature.is_empty() {
-                events.push(StreamEvent::SignatureDelta(block.signature));
-            }
-        }
-        // Text and provider-run tool blocks go out in the order the provider
-        // produced them: a search result precedes the text that cites it, and
-        // replaying it afterwards would be a turn the provider never emitted.
-        let mut cursor = 0usize;
-        for (offset, block) in resp.server_blocks {
-            let mut offset = offset.min(resp.content.len());
-            while offset > cursor && !resp.content.is_char_boundary(offset) {
-                offset -= 1;
-            }
-            if offset > cursor {
-                events.push(StreamEvent::TextDelta(
-                    resp.content[cursor..offset].to_string(),
-                ));
-                cursor = offset;
-            }
-            events.push(StreamEvent::ServerBlock(block));
-        }
-        if cursor < resp.content.len() {
-            events.push(StreamEvent::TextDelta(resp.content[cursor..].to_string()));
-        }
-        for tc in resp.tool_calls {
-            events.push(StreamEvent::ToolCallBlockStart {
-                id: tc.id.clone(),
-                name: tc.name.clone(),
-            });
-            events.push(StreamEvent::ToolCallBlockEnd {
-                id: tc.id,
-                input: tc.input,
-            });
-        }
-        events.push(StreamEvent::UsageSummary(resp.usage));
-        events.push(StreamEvent::StreamEnd);
-        events
-    }
-
     /// Try each eligible provider in order, falling back on eligible errors.
     async fn route_create_message(
         &self,
@@ -391,7 +346,7 @@ impl ApiClient for ModelRouter {
                         .await
                     {
                         Ok(response) => {
-                            for event in Self::response_to_stream_events(response) {
+                            for event in crate::api_client::response_to_stream_events(response) {
                                 yield event;
                             }
                             break;

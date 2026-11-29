@@ -1112,6 +1112,22 @@ impl AnthropicApiClient {
         )
     }
 
+    /// Cloud providers whose streaming endpoint is not Server-Sent Events.
+    ///
+    /// Bedrock and Mantle answer `/invoke-with-response-stream` with the AWS
+    /// binary event-stream framing; the SSE parser read it line by line and
+    /// produced an empty answer reported as a clean `end_turn`. Until a
+    /// frame decoder exists, these providers run on the non-streaming
+    /// endpoint, whose JSON the blocking parser understands.
+    #[must_use]
+    const fn cloud_lacks_sse_streaming(kind: crate::providers::cloud::ProviderKind) -> bool {
+        matches!(
+            kind,
+            crate::providers::cloud::ProviderKind::Bedrock
+                | crate::providers::cloud::ProviderKind::Mantle
+        )
+    }
+
     /// The URL a request goes to.
     ///
     /// A cloud provider puts the model in a path of its own — Bedrock names it
@@ -1124,7 +1140,7 @@ impl AnthropicApiClient {
         };
 
         let shape = crate::providers::cloud::RequestShape::for_provider(cloud.kind);
-        let shape = if streaming {
+        let shape = if streaming && !Self::cloud_lacks_sse_streaming(cloud.kind) {
             shape.streaming(cloud.kind)
         } else {
             shape
@@ -1680,105 +1696,7 @@ impl ApiClient for AnthropicApiClient {
                 }
 
                 let json: serde_json::Value = resp.json().await.map_err(ApiError::from)?;
-
-                let content_blocks = json["content"].as_array();
-                let mut text_parts = Vec::new();
-                let mut text_len = 0usize;
-                let mut tool_calls = Vec::new();
-                let mut thinking = None;
-                let mut server_blocks = Vec::new();
-                if let Some(blocks) = content_blocks {
-                    for block in blocks {
-                        match block.get("type").and_then(|v| v.as_str()) {
-                            Some("text") => {
-                                if let Some(t) = block["text"].as_str() {
-                                    text_parts.push(t);
-                                    text_len += t.len();
-                                }
-                            }
-                            Some("tool_use") => {
-                                if let (Some(id), Some(name)) =
-                                    (block["id"].as_str(), block["name"].as_str())
-                                {
-                                    tool_calls.push(ToolCall {
-                                        id: id.to_string(),
-                                        name: name.to_string(),
-                                        input: block["input"].clone(),
-                                    });
-                                }
-                            }
-                            Some("thinking") => {
-                                // Providers in thinking mode require the block
-                                // — including its opaque signature — to be
-                                // passed back on the next request.
-                                thinking = Some(ThinkingBlock {
-                                    thinking: block["thinking"]
-                                        .as_str()
-                                        .unwrap_or_default()
-                                        .to_string(),
-                                    signature: block["signature"]
-                                        .as_str()
-                                        .unwrap_or_default()
-                                        .to_string(),
-                                });
-                            }
-                            Some(block_type) if is_server_block_type(block_type) => {
-                                // The provider ran this one itself. Keep the
-                                // block whole — the next request is validated
-                                // against exactly the shape that came out —
-                                // and remember where in the text it sat.
-                                server_blocks.push((text_len, block.clone()));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                let content = text_parts.join("");
-
-                let stop_reason = json["stop_reason"]
-                    .as_str()
-                    .unwrap_or("unknown")
-                    .to_string();
-
-                #[allow(clippy::cast_possible_truncation)]
-                let usage = UsageSummary {
-                    input_tokens: json["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize,
-                    output_tokens: json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
-                    cache_read_tokens: json["usage"]["cache_read_input_tokens"]
-                        .as_u64()
-                        .unwrap_or(0) as usize,
-                    cache_creation_tokens: json["usage"]["cache_creation_input_tokens"]
-                        .as_u64()
-                        .unwrap_or(0) as usize,
-                };
-
-                tracing::info!(
-                    provider = "anthropic",
-                    profile = self.profile_name(),
-                    request_id = %request_id,
-                    status,
-                    server_request_id = server_request_id.as_deref().unwrap_or(""),
-                    tool_fallback,
-                    "provider response received"
-                );
-                if usage.cache_read_tokens > 0 {
-                    tracing::debug!(
-                        provider = "anthropic",
-                        request_id = %request_id,
-                        cache_read_input_tokens = usage.cache_read_tokens,
-                        cache_creation_input_tokens = usage.cache_creation_tokens,
-                        "prompt cache hit"
-                    );
-                }
-
-                Ok(ApiResponse {
-                    content,
-                    tool_calls,
-                    usage,
-                    stop_reason,
-                    thinking,
-                    server_blocks,
-                })
+                Ok(parse_anthropic_json(&json))
             })
             .await?;
 
@@ -1804,6 +1722,16 @@ impl ApiClient for AnthropicApiClient {
         }
 
         let model_name = Self::resolve_model(model).to_string();
+        // Bedrock and Mantle stream over the AWS event-stream framing, which
+        // the SSE parser cannot read — its answer arrived as an empty, clean
+        // "end_turn". Until a frame decoder exists, these run the
+        // non-streaming endpoint and the JSON response is converted to the
+        // same events; the engine's view does not change.
+        let lacks_sse = self
+            .config
+            .cloud
+            .as_ref()
+            .is_some_and(|cloud| Self::cloud_lacks_sse_streaming(cloud.kind));
         let url = self.request_url(&model_name, true);
         let request_id = Uuid::new_v4().to_string();
         let mut body = serde_json::json!({
@@ -1811,7 +1739,7 @@ impl ApiClient for AnthropicApiClient {
             "system": system,
             "messages": messages,
             "max_tokens": max_tokens,
-            "stream": true,
+            "stream": !lacks_sse,
         });
         self.attach_metadata(&mut body, &request_id);
         self.shape_body(&mut body, &model_name);
@@ -1933,6 +1861,35 @@ impl ApiClient for AnthropicApiClient {
                             tool_fallback,
                             "streaming provider response started"
                         );
+
+                        if Self::cloud_lacks_sse_streaming(
+                            temp_client
+                                .config
+                                .cloud
+                                .as_ref()
+                                .map_or(crate::providers::cloud::ProviderKind::FirstParty, |c| {
+                                    c.kind
+                                }),
+                        ) {
+                            // The non-streaming endpoint answered with the
+                            // complete JSON; convert it to the same events a
+                            // stream would have produced.
+                            let json: serde_json::Value = match resp.json().await {
+                                Ok(json) => json,
+                                Err(error) => {
+                                    return futures::stream::once(async move {
+                                        StreamEvent::Error(ApiError::from(error))
+                                    })
+                                    .chain(futures::stream::once(
+                                        async move { StreamEvent::StreamEnd },
+                                    ))
+                                    .boxed();
+                                }
+                            };
+                            let response = parse_anthropic_json(&json);
+                            let events = response_to_stream_events(response);
+                            return futures::stream::iter(events).boxed();
+                        }
 
                         parse_sse_stream(resp.bytes_stream()).boxed()
                     }
@@ -2293,6 +2250,141 @@ fn split_first(events: Vec<StreamEvent>) -> Option<(StreamEvent, Vec<StreamEvent
     let mut it = events.into_iter();
     let first = it.next()?;
     Some((first, it.collect()))
+}
+
+/// Parse an Anthropic-shaped response body into an [`ApiResponse`].
+///
+/// Shared by the blocking request and the Bedrock/Mantle streaming
+/// mitigation, which runs the non-streaming endpoint and converts the
+/// complete JSON to stream events — one parser, so the two transports
+/// cannot drift.
+#[must_use]
+pub(crate) fn parse_anthropic_json(json: &serde_json::Value) -> ApiResponse {
+    let content_blocks = json["content"].as_array();
+    let mut text_parts = Vec::new();
+    let mut text_len = 0usize;
+    let mut tool_calls = Vec::new();
+    let mut thinking = None;
+    let mut server_blocks = Vec::new();
+    if let Some(blocks) = content_blocks {
+        for block in blocks {
+            match block.get("type").and_then(|v| v.as_str()) {
+                Some("text") => {
+                    if let Some(t) = block["text"].as_str() {
+                        text_parts.push(t);
+                        text_len += t.len();
+                    }
+                }
+                Some("tool_use") => {
+                    if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
+                        tool_calls.push(ToolCall {
+                            id: id.to_string(),
+                            name: name.to_string(),
+                            input: block["input"].clone(),
+                        });
+                    }
+                }
+                Some("thinking") => {
+                    // Providers in thinking mode require the block
+                    // — including its opaque signature — to be
+                    // passed back on the next request.
+                    thinking = Some(ThinkingBlock {
+                        thinking: block["thinking"].as_str().unwrap_or_default().to_string(),
+                        signature: block["signature"].as_str().unwrap_or_default().to_string(),
+                    });
+                }
+                Some(block_type) if is_server_block_type(block_type) => {
+                    // The provider ran this one itself. Keep the
+                    // block whole — the next request is validated
+                    // against exactly the shape that came out —
+                    // and remember where in the text it sat.
+                    server_blocks.push((text_len, block.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    let content = text_parts.join("");
+
+    let stop_reason = json["stop_reason"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_string();
+
+    #[allow(clippy::cast_possible_truncation)]
+    let usage = UsageSummary {
+        input_tokens: json["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize,
+        output_tokens: json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
+        cache_read_tokens: json["usage"]["cache_read_input_tokens"]
+            .as_u64()
+            .unwrap_or(0) as usize,
+        cache_creation_tokens: json["usage"]["cache_creation_input_tokens"]
+            .as_u64()
+            .unwrap_or(0) as usize,
+    };
+
+    ApiResponse {
+        content,
+        tool_calls,
+        usage,
+        stop_reason,
+        thinking,
+        server_blocks,
+    }
+}
+
+/// Convert a complete response into the stream events the engine consumes.
+///
+/// Providers whose streaming transport is not SSE (Bedrock and Mantle answer
+/// with the AWS event-stream framing) run their non-streaming endpoint and
+/// convert here, so the engine's view does not change with the transport.
+/// `StopReason` rides after the blocks, mirroring the order a stream emits
+/// them in.
+#[must_use]
+pub fn response_to_stream_events(resp: ApiResponse) -> Vec<StreamEvent> {
+    let mut events = Vec::new();
+    if let Some(block) = resp.thinking {
+        if !block.thinking.is_empty() {
+            events.push(StreamEvent::ThinkingDelta(block.thinking));
+        }
+        if !block.signature.is_empty() {
+            events.push(StreamEvent::SignatureDelta(block.signature));
+        }
+    }
+    // Text and provider-run tool blocks go out in the order the provider
+    // produced them: a search result precedes the text that cites it, and
+    // replaying it afterwards would be a turn the provider never emitted.
+    let mut cursor = 0usize;
+    for (offset, block) in resp.server_blocks {
+        let mut offset = offset.min(resp.content.len());
+        while offset > cursor && !resp.content.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        if offset > cursor {
+            events.push(StreamEvent::TextDelta(
+                resp.content[cursor..offset].to_string(),
+            ));
+            cursor = offset;
+        }
+        events.push(StreamEvent::ServerBlock(block));
+    }
+    if cursor < resp.content.len() {
+        events.push(StreamEvent::TextDelta(resp.content[cursor..].to_string()));
+    }
+    for tc in resp.tool_calls {
+        events.push(StreamEvent::ToolCallBlockStart {
+            id: tc.id.clone(),
+            name: tc.name.clone(),
+        });
+        events.push(StreamEvent::ToolCallBlockEnd {
+            id: tc.id,
+            input: tc.input,
+        });
+    }
+    events.push(StreamEvent::UsageSummary(resp.usage));
+    events.push(StreamEvent::StopReason(resp.stop_reason));
+    events.push(StreamEvent::StreamEnd);
+    events
 }
 
 fn parse_sse_stream(
@@ -3317,10 +3409,13 @@ mod tests {
             client.request_url("claude-sonnet-4-6", false),
             "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude-sonnet-4-6/invoke"
         );
+        // The streaming URL is the same as the blocking one: the Bedrock
+        // stream endpoint speaks the AWS event-stream framing, which the SSE
+        // parser cannot read, so Bedrock runs on the non-streaming endpoint
+        // and converts the JSON to stream events.
         assert_eq!(
             client.request_url("claude-sonnet-4-6", true),
-            "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude-sonnet-4-6/\
-             invoke-with-response-stream"
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude-sonnet-4-6/invoke"
         );
 
         let mut body = serde_json::json!({"model": "claude-sonnet-4-6", "max_tokens": 10});
