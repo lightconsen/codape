@@ -149,6 +149,10 @@ impl Tool for WebFetchTool {
             // host (`WebFetch(https://example.com/*)`), and the checker's
             // first-visit-per-domain gate reads it.
             rule_content_field: Some(RuleContentField::Scalar("url")),
+            // A URL's body is the one answer in the tool set that really is a
+            // function of its arguments over five minutes; the cache is what
+            // makes a model that re-fetches the same page cheap.
+            cacheable: true,
             ..ToolCapabilities::default()
         }
     }

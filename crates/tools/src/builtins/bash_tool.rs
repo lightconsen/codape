@@ -432,7 +432,11 @@ impl Tool for BashTool {
             requires_approval: false,
             is_enabled: true,
             is_read_only: false,
-            is_concurrency_safe: true,
+            // Two Bash calls in one batch share the session's shell cwd and
+            // the world the commands act on; the executor's per-name lock
+            // does not help, because both calls have the same name. The
+            // scheduler runs a non-safe call as a barrier instead.
+            is_concurrency_safe: false,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
         }
     }

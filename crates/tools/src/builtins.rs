@@ -433,7 +433,9 @@ mod tests {
     fn bash_tool_is_not_read_only() {
         let desc = BashTool::new().descriptor();
         assert!(!desc.is_read_only);
-        assert!(desc.is_concurrency_safe);
+        // Two Bash calls in one batch share the session's shell cwd; the
+        // scheduler runs the second as a barrier.
+        assert!(!desc.is_concurrency_safe);
     }
 
     #[test]

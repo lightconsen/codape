@@ -500,6 +500,12 @@ fn subject_key(value: &str) -> String {
 
 #[async_trait::async_trait]
 impl CoreToolExecutor for RegistryToolDispatcher {
+    fn concurrency_safe(&self, tool_name: &str) -> bool {
+        self.registry
+            .get_tool(tool_name)
+            .is_ok_and(|tool| tool.descriptor().is_concurrency_safe)
+    }
+
     fn list_tools(&self) -> Vec<codape_core::tool_executor::ToolInfo> {
         // What the model is told about is what it can call. `all_descriptors`
         // is every registered tool, including disabled ones; a tool the model

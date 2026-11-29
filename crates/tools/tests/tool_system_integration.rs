@@ -412,7 +412,7 @@ fn every_builtin_tool_declares_its_attributes() {
     const MATRIX: &[(&str, bool, bool, bool)] = &[
         ("Agent", false, false, false),
         ("AskUserQuestion", true, false, false),
-        ("Bash", false, true, false),
+        ("Bash", false, false, false),
         ("Brief", true, true, false),
         ("Config", false, false, false),
         ("CronCreate", false, false, false),
@@ -586,10 +586,12 @@ async fn read_only_tool_result_cached() {
         .await;
     assert!(!outcome1.result.is_error);
 
-    // Modify file behind the cache
+    // Modify the file. The result cache is opt-in and Read does not declare
+    // itself cacheable — the old default cached this call, so a repeat after
+    // the file changed returned the pre-edit content and the model concluded
+    // its edit had not taken.
     std::fs::write(tmp.path().join("cache.txt"), "modified content").unwrap();
 
-    // Second call should return cached result (old content)
     let outcome2 = dispatcher
         .execute(
             "tc-17b",
@@ -598,8 +600,37 @@ async fn read_only_tool_result_cached() {
         )
         .await;
     assert!(!outcome2.result.is_error);
-    // Should still have original content due to caching
-    assert!(outcome2.result.output.contains("cached content"));
+    assert!(
+        outcome2.result.output.contains("modified content"),
+        "a file read must see the file as it is, not the five-minute-old cache"
+    );
+}
+
+/// The cache is opt-in and the declaration matches the tool: fetching a URL
+/// is a function of its arguments, reading a file is not.
+#[test]
+fn the_result_cache_opt_in_matches_the_tools() {
+    let registry = test_registry();
+    let caps = |name: &str| {
+        registry
+            .get_tool(name)
+            .expect("the tool is registered")
+            .capabilities()
+    };
+    assert!(
+        !caps("Read").cacheable,
+        "Read must not be cached: its answer is the file, which anything can \
+         change underneath the cache"
+    );
+    assert!(
+        !caps("Grep").cacheable && !caps("Glob").cacheable,
+        "a listing is stale the moment a write lands"
+    );
+    assert!(
+        caps("WebFetch").cacheable,
+        "a URL's body is a function of its arguments; the cache is what makes \
+         a repeat fetch cheap"
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

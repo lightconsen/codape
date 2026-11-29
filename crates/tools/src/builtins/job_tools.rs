@@ -231,10 +231,6 @@ impl Tool for JobListTool {
     fn capabilities(&self) -> ToolCapabilities {
         ToolCapabilities {
             max_result_size_chars: MaxResultSizeChars::Tiny,
-            // The set of jobs and their states change between calls, and a
-            // cached listing would keep saying "running" long after the job
-            // exited.
-            skip_result_cache: true,
             ..ToolCapabilities::default()
         }
     }
@@ -354,9 +350,6 @@ impl Tool for JobOutputTool {
     fn capabilities(&self) -> ToolCapabilities {
         ToolCapabilities {
             max_result_size_chars: MaxResultSizeChars::Small,
-            // Polling is the point: the same call must see output written
-            // since the last one.
-            skip_result_cache: true,
             // `wait_secs` blocks for up to ten minutes, so the executor's 60 s
             // default would cut it off with a `ToolError::Timeout` the tool
             // never asked for. `wait_for_settle` owns its deadline instead.

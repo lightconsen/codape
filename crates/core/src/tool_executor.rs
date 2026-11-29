@@ -167,6 +167,17 @@ pub trait ToolExecutor: Send + Sync {
 
     /// Forget any per-call subjects the dispatcher still holds.
     fn clear_permission_subjects(&self) {}
+
+    /// Whether two calls to this tool may run at the same time.
+    ///
+    /// Defaults to `false` — the scheduler then runs the call as a barrier,
+    /// alone and in the order the model wrote it, so a batch like
+    /// `[Bash "git checkout other", Edit src/a.rs]` cannot interleave.
+    /// Overriding requires the tool to be a genuine function of its input
+    /// that touches no shared state: two `Read`s, two web fetches.
+    fn concurrency_safe(&self, _tool_name: &str) -> bool {
+        false
+    }
 }
 
 /// No-op tool executor — used when no concrete tool registry is wired.

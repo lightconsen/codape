@@ -45,7 +45,9 @@ impl Tool for PowerShellTool {
             requires_approval: false,
             is_enabled: true,
             is_read_only: false,
-            is_concurrency_safe: true,
+            // Same reasoning as Bash: two PowerShell calls in one batch must
+            // not interleave.
+            is_concurrency_safe: false,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
         }
     }
@@ -192,7 +194,9 @@ mod tests {
         assert_eq!(desc.name, "PowerShell");
         assert!(matches!(desc.tier, ToolTier::Baseline));
         assert!(!desc.is_read_only);
-        assert!(desc.is_concurrency_safe);
+        // Two PowerShell calls in one batch must not interleave; the
+        // scheduler runs the second as a barrier.
+        assert!(!desc.is_concurrency_safe);
     }
 
     #[test]
