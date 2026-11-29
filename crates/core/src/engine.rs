@@ -37,7 +37,7 @@ use crate::types::{
     CompactionEvent, ContextWindowResolver, EngineEvent, LearnedTokenRatio, Message, ModelId,
     ThinkingBlock, TokenRatioStore, ToolCall, ToolResult, UsageSummary,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ─── Structured Output Validation ───────────────────────────────────────────
 
@@ -712,6 +712,122 @@ impl TimeBudgetClock {
         }
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         due.map(|milestone| (milestone * 100.0) as u32)
+    }
+}
+
+/// One required path that is not yet a deliverable: missing, an empty file,
+/// or an empty directory (the deliverable is a file inside it).
+fn artifact_missing(path: &Path) -> bool {
+    match std::fs::metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            std::fs::read_dir(path).is_ok_and(|mut entries| entries.next().is_none())
+        }
+        Ok(meta) => meta.len() == 0,
+        Err(_) => true,
+    }
+}
+
+/// Watches the deliverable paths a run owes against its turn budget.
+///
+/// A model that never hears the budget cannot pace itself, and a headless run
+/// has nobody to notice that the measurements are done and the file is not
+/// written. The reminder fires between turns at the 50 % and 90 % marks while
+/// any required path is still missing, and goes quiet once every path exists.
+struct ArtifactWatch {
+    /// The deliverables the run must leave on disk.
+    paths: Vec<PathBuf>,
+    /// Milestones already told to the model: 50 % and 90 % of the turn budget.
+    announced: [bool; 2],
+}
+
+impl ArtifactWatch {
+    /// The reminder due at this turn boundary, if any.
+    ///
+    /// Fires once per milestone and only while a required path is missing — a
+    /// deliverable already on disk does not need guarding. The path check is
+    /// the CLI's own rule, so the reminder and the end-of-run guard agree on
+    /// what "missing" means.
+    fn reminder(&mut self, turn_number: u32, max_turns: u32) -> Option<String> {
+        const MILESTONES: [u32; 2] = [50, 90];
+        if max_turns == 0 {
+            return None;
+        }
+        #[allow(clippy::cast_possible_truncation)]
+        let used_percent = (u64::from(turn_number) * 100 / u64::from(max_turns)) as u32;
+        let due = MILESTONES
+            .iter()
+            .enumerate()
+            .find(|(index, milestone)| used_percent >= **milestone && !self.announced[*index])
+            .map(|(index, _)| index)?;
+        let missing: Vec<String> = self
+            .paths
+            .iter()
+            .filter(|path| artifact_missing(path))
+            .map(|path| path.display().to_string())
+            .collect();
+        if missing.is_empty() {
+            return None;
+        }
+        self.announced[due] = true;
+        Some(format!(
+            "Budget check ({used_percent}% of the turn budget used): the required deliverable \
+             is still missing: {}. Write the best version you have now, then keep improving \
+             it — do not keep measuring instead of delivering.",
+            missing.join("; ")
+        ))
+    }
+}
+
+#[cfg(test)]
+mod artifact_watch_tests {
+    use super::ArtifactWatch;
+    use std::io::Write as _;
+    use std::path::PathBuf;
+
+    #[test]
+    fn fires_at_half_and_ninety_percent_while_missing() {
+        let dir = std::env::temp_dir().join(format!("codape-aw-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let missing = dir.join("nope.py");
+        let mut watch = ArtifactWatch {
+            paths: vec![missing],
+            announced: [false; 2],
+        };
+        assert!(watch.reminder(10, 100).is_none());
+        let first = watch.reminder(50, 100).expect("halfway reminder");
+        assert!(first.contains("50%"), "{first}");
+        assert!(first.contains("nope.py"), "{first}");
+        assert!(
+            watch.reminder(60, 100).is_none(),
+            "fires once per milestone"
+        );
+        assert!(watch.reminder(90, 100).is_some());
+        assert!(watch.reminder(95, 100).is_none(), "both milestones spent");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn goes_quiet_once_the_deliverable_exists() {
+        let dir = std::env::temp_dir().join(format!("codape-aw2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let present = dir.join("part.FCStd");
+        let mut file = std::fs::File::create(&present).unwrap();
+        file.write_all(b"x").unwrap();
+        let mut watch = ArtifactWatch {
+            paths: vec![present],
+            announced: [false; 2],
+        };
+        assert!(watch.reminder(90, 100).is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_turn_budget_means_no_reminder() {
+        let mut watch = ArtifactWatch {
+            paths: vec![PathBuf::from("/definitely/missing.py")],
+            announced: [false; 2],
+        };
+        assert!(watch.reminder(9999, 0).is_none());
     }
 }
 
@@ -2298,6 +2414,12 @@ pub struct QueryEngine {
     /// is — but a model that never hears the clock cannot budget. The
     /// reminder is injected between turns, at fixed fractions of the budget.
     time_budget: Option<TimeBudgetClock>,
+    /// Deliverables the run owes, watched against the turn budget.
+    ///
+    /// Set by the caller from the same paths the end-of-run artifact guard
+    /// checks, so the model hears about a missing deliverable at the 50 % and
+    /// 90 % marks instead of only after the turn budget is spent.
+    artifact_watch: Option<ArtifactWatch>,
     /// Last successful response content and usage (for graceful degradation).
     last_successful_response: Option<(String, UsageSummary)>,
     /// Optional team context for multi-agent collaboration.
@@ -2749,6 +2871,7 @@ impl QueryEngine {
             usage_anchor: None,
             loop_detector: std::sync::Mutex::new(Some(LoopDetector::new())),
             time_budget: None,
+            artifact_watch: None,
             last_successful_response: None,
             team_context: None,
             streaming_tool_execution: false,
@@ -3058,6 +3181,23 @@ impl QueryEngine {
             "Time check ({percent} % of the budget used): {used} s of {budget} s have passed, \
              about {left} s remain. {urgency}."
         ))
+    }
+
+    /// Register the deliverable paths a run owes.
+    ///
+    /// Pass the same paths the caller's end-of-run artifact guard checks. With
+    /// a turn budget set, the model is reminded between turns at the 50 % and
+    /// 90 % marks while any of them is still missing; without required paths
+    /// or without a budget this stays silent.
+    pub fn set_required_artifacts(&mut self, paths: Vec<PathBuf>) {
+        self.artifact_watch = if paths.is_empty() {
+            None
+        } else {
+            Some(ArtifactWatch {
+                paths,
+                announced: [false; 2],
+            })
+        };
     }
 
     /// Set the transcript base path for persisting compact boundaries.
@@ -3996,6 +4136,14 @@ impl QueryEngine {
             if let Some(reminder) = self.take_time_budget_reminder() {
                 self.session.messages.push(Message::user(reminder));
             }
+            // Same boundary, different budget: a run that owes deliverables
+            // and has spent half its turns without writing them hears about
+            // it here rather than only after the budget is gone.
+            if let Some(watch) = self.artifact_watch.as_mut()
+                && let Some(reminder) = watch.reminder(turn_number, options.max_turns)
+            {
+                self.session.messages.push(Message::user(reminder));
+            }
 
             // Execute the turn
             match self.execute_turn(&mut turn, &options, turn_number).await {
@@ -4180,6 +4328,14 @@ impl QueryEngine {
             // milestones. The message is part of the next request, so the
             // model reads it before deciding what this turn should be.
             if let Some(reminder) = self.take_time_budget_reminder() {
+                self.session.messages.push(Message::user(reminder));
+            }
+            // Same boundary, different budget: a run that owes deliverables
+            // and has spent half its turns without writing them hears about
+            // it here rather than only after the budget is gone.
+            if let Some(watch) = self.artifact_watch.as_mut()
+                && let Some(reminder) = watch.reminder(turn_number, options.max_turns)
+            {
                 self.session.messages.push(Message::user(reminder));
             }
 

@@ -88,13 +88,16 @@ fn message_token_estimate(msg: &Message) -> usize {
                 + PromptCompiler::estimate_tokens(&block.signature)
         }
         MessageContent::Image(image) => {
-            // The base64 payload does not go on the wire as text, so counting
-            // it character for character would over-report by roughly a third.
-            // Anthropic bills an image by its tile count, and a screen-sized
-            // capture lands near 1.5k tokens; the estimate is the placeholder
-            // text plus that floor, which keeps a pasted screenshot from
-            // looking free to the compactor.
-            PromptCompiler::estimate_tokens(&image.media_type) + IMAGE_TOKEN_ESTIMATE
+            // Two budgets, not one. The provider bills the image by its pixel
+            // tiles, which is what IMAGE_TOKEN_ESTIMATE floors at — but the
+            // wire carries the base64 payload and gateways cap the request in
+            // *bytes*. A run that accumulates screenshots can sit far under
+            // the token window while the request body has long crossed a byte
+            // ceiling, and a byte-blind estimate is how a session walks into a
+            // 413 with the context meter reading "fine". Charge the larger of
+            // the two measures so the compactor sees both budgets.
+            PromptCompiler::estimate_tokens(&image.media_type)
+                + IMAGE_TOKEN_ESTIMATE.max(PromptCompiler::estimate_tokens(&image.data))
         }
         MessageContent::ServerBlock(server) => {
             // Search results and code-execution output are round-tripped, so
@@ -1438,6 +1441,7 @@ pub fn file_restore_message(paths: &[String]) -> Option<Message> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::types::ImageBlock;
     use proptest::prelude::*;
 
     fn make_tool_result(output: &str) -> Message {
@@ -1447,6 +1451,40 @@ mod tests {
             is_error: false,
             images: Vec::new(),
         })
+    }
+
+    #[test]
+    fn a_large_image_costs_more_than_the_tile_floor() {
+        // The wire carries the base64 payload and gateways cap requests in
+        // bytes, so a 40 KB base64 image must read as more than the flat
+        // tile-based floor — otherwise the compactor cannot see the byte
+        // budget at all.
+        let image = Message {
+            role: Role::User,
+            content: MessageContent::Image(ImageBlock {
+                media_type: "image/png".into(),
+                data: "a".repeat(40_000),
+            }),
+        };
+        assert!(
+            message_token_estimate(&image) > IMAGE_TOKEN_ESTIMATE,
+            "a large image must exceed the flat floor"
+        );
+    }
+
+    #[test]
+    fn a_small_image_keeps_the_tile_floor() {
+        let image = Message {
+            role: Role::User,
+            content: MessageContent::Image(ImageBlock {
+                media_type: "image/png".into(),
+                data: "a".repeat(400),
+            }),
+        };
+        assert!(
+            message_token_estimate(&image) >= IMAGE_TOKEN_ESTIMATE,
+            "the floor still applies to small images"
+        );
     }
 
     /// A stable rendering of a message's content, for assertions. `Message`
