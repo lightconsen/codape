@@ -1112,7 +1112,7 @@ fn normalize_text(text: &str, key: Option<&str>) -> String {
     let mut out = replace_pattern(&out, is_timestamp, "<time>");
     out = replace_pattern(&out, is_uuid, "<uuid>");
     if key == Some("input") && out.len() > 2000 {
-        out.truncate(2000);
+        codape_core::text_utils::truncate_string_on_char_boundary(&mut out, 2000);
     }
     out
 }

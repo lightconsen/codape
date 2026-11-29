@@ -4704,12 +4704,7 @@ impl StartupOrchestrator {
         println!("User messages in session: {}", user_msgs.len());
         for (i, msg) in user_msgs.iter().enumerate() {
             if let codape_core::types::MessageContent::Text(s) = &msg.content {
-                let preview = if s.len() > 80 {
-                    format!("{}...", &s[..77])
-                } else {
-                    s.clone()
-                };
-                println!("  {i}. {preview}");
+                println!("  {i}. {}", resume_message_preview(s));
             }
         }
 
@@ -4752,6 +4747,22 @@ impl StartupOrchestrator {
     /// Find the most recent session ID from the transcripts directory.
     fn find_latest_session(&self) -> Option<String> {
         session_resume::latest_session_id(&self.ctx.cwd)
+    }
+}
+
+/// One-line preview of a user message for the `--resume` summary.
+///
+/// The 77-byte budget can land inside a multi-byte character; a raw byte
+/// slice panics, and the release profile aborts on panic — so any CJK
+/// message over 80 bytes made sessions unrecoverable.
+fn resume_message_preview(text: &str) -> String {
+    if text.len() > 80 {
+        format!(
+            "{}...",
+            codape_core::text_utils::truncate_on_char_boundary(text, 77)
+        )
+    } else {
+        text.to_string()
     }
 }
 
@@ -4826,6 +4837,22 @@ async fn run_gateway(port: u16) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resume_message_preview_does_not_panic_on_multibyte_boundary() {
+        // 30 个汉字 = 90 字节 > 80，字节下标 77 落在汉字中间；
+        // 按字节切片会 panic（release 下 abort 整个进程），
+        // 会话因此无法 resume。
+        let long_cjk = "汉".repeat(30);
+        let preview = resume_message_preview(&long_cjk);
+        assert!(preview.ends_with("..."));
+        assert!(!preview.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn resume_message_preview_keeps_short_messages() {
+        assert_eq!(resume_message_preview("hello"), "hello");
+    }
 
     #[test]
     fn the_permission_control_gate_needs_print_stream_json_and_a_positional_prompt() {

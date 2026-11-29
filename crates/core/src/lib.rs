@@ -56,6 +56,7 @@ pub mod task;
 pub mod team;
 pub mod team_context;
 pub mod test_guard;
+pub mod text_utils;
 pub mod tool_executor;
 pub mod tool_scheduler;
 pub mod transcript;
