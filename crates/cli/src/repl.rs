@@ -2756,6 +2756,11 @@ fn apply_snapshot_job(
 struct SnapshotWriter {
     jobs: std::sync::mpsc::Sender<(String, SnapshotJob)>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Set by the writer thread when a job fails on disk. The sink reads it
+    /// before its next job: an append that failed left the file missing the
+    /// messages it claimed to have written, so the next job must be a
+    /// rewrite or the gap stays on disk forever, silently.
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SnapshotWriter {
@@ -2765,12 +2770,19 @@ impl SnapshotWriter {
     fn start(dir: std::path::PathBuf) -> Option<Self> {
         let store = codape_memory::transcript::TranscriptStore::new(dir);
         let (jobs, inbox) = std::sync::mpsc::channel::<(String, SnapshotJob)>();
+        let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let handle = std::thread::Builder::new()
             .name("codape-transcript".into())
-            .spawn(move || {
-                for (session_id, job) in inbox {
-                    if let Err(error) = apply_snapshot_job(&store, &session_id, &job) {
-                        tracing::warn!("failed to persist transcript for {session_id}: {error}");
+            .spawn({
+                let failed = std::sync::Arc::clone(&failed);
+                move || {
+                    for (session_id, job) in inbox {
+                        if let Err(error) = apply_snapshot_job(&store, &session_id, &job) {
+                            tracing::warn!(
+                                "failed to persist transcript for {session_id}: {error}"
+                            );
+                            failed.store(true, std::sync::atomic::Ordering::Release);
+                        }
                     }
                 }
             });
@@ -2778,12 +2790,18 @@ impl SnapshotWriter {
             Ok(thread) => Some(Self {
                 jobs,
                 thread: Some(thread),
+                failed,
             }),
             Err(error) => {
                 tracing::warn!("could not start the transcript writer, writing inline: {error}");
                 None
             }
         }
+    }
+
+    /// Whether any queued job failed since the flag was last cleared.
+    fn take_failure(&self) -> bool {
+        self.failed.swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 
     fn send(&self, session_id: &str, job: SnapshotJob) {
@@ -2820,6 +2838,9 @@ struct TranscriptSink {
     written: usize,
     store: codape_memory::transcript::TranscriptStore,
     writer: Writer,
+    /// An inline write failed: the next persist must rewrite. (The threaded
+    /// writer reports through its own shared flag.)
+    inline_failed: bool,
 }
 
 /// Where the jobs go. Decided once, on the first write.
@@ -2845,6 +2866,7 @@ impl TranscriptSink {
                         "failed to persist transcript for {}: {error}",
                         self.session_id
                     );
+                    self.inline_failed = true;
                 }
             }
         }
@@ -6184,6 +6206,7 @@ impl ReplLoop {
             written: 0,
             store,
             writer: Writer::Unstarted,
+            inline_failed: false,
         });
 
         let moved_to_another_session = sink.session_id != session_id;
@@ -6191,9 +6214,18 @@ impl ReplLoop {
             sink.session_id = session_id.to_string();
         }
 
-        if moved_to_another_session || messages.len() < sink.written {
-            // Another session's file, or a history that shrank (compaction,
-            // rewind): only a rewrite describes it.
+        // A write that failed on disk left the file without the messages the
+        // count says it has: the next job must be a rewrite or the gap stays
+        // forever, with `/resume` reading a broken history and no hint why.
+        let mut write_failed = match &mut sink.writer {
+            Writer::Thread(writer) => writer.take_failure(),
+            _ => false,
+        };
+        write_failed |= sink.inline_failed;
+        sink.inline_failed = false;
+        if moved_to_another_session || messages.len() < sink.written || write_failed {
+            // Another session's file, a history that shrank (compaction,
+            // rewind), or a failed append: only a rewrite describes it.
             sink.written = messages.len();
             sink.write(SnapshotJob::Rewrite {
                 messages: messages.to_vec(),
@@ -6757,6 +6789,20 @@ impl ReplLoop {
                     }
                 }
                 self.persist_interactive_snapshot(ui_state);
+            }
+            EngineEvent::HistoryRewritten { .. } => {
+                // The engine replaced the history (compaction, rewind) and is
+                // no longer a transcript writer: the session's sink owns the
+                // file, and the shrunken count below `written` is what turns
+                // its next job into a rewrite. The engine handed the list
+                // over with the event; reading it from the engine keeps one
+                // copy of the rule.
+                if !self.options.no_persistence
+                    && let Some(engine) = self.session.engine.as_ref()
+                {
+                    let session = engine.session();
+                    self.persist_transcript(&session.session_id.to_string(), &session.messages);
+                }
             }
             _ => {}
         }
@@ -17308,6 +17354,40 @@ mod tests {
         *repl.transcript.lock().unwrap() = None;
 
         assert_eq!(store.read_all("s").expect("transcript reads back").len(), 2);
+    }
+
+    /// A queued write that failed on disk is reported back to the sink, and
+    /// the next persist is a rewrite instead of an append: an append that
+    /// failed left the file missing the messages the count says it has, and
+    /// the gap used to stay on disk forever — `/resume` read a broken
+    /// history with no hint why.
+    #[test]
+    fn a_failed_write_upgrades_the_next_persist_to_a_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = SnapshotWriter::start(dir.path().to_path_buf()).expect("the thread starts");
+        // A session id with a path separator fails `sanitize_session_id`, so
+        // the job cannot land on disk.
+        writer.send(
+            "bad/id",
+            SnapshotJob::Append {
+                messages: vec![Message::user("never lands")],
+            },
+        );
+        // The queue is synchronous from here on only if the thread has
+        // processed it; the send happens on another thread, so poll the flag.
+        let mut failed = false;
+        for _ in 0..100 {
+            if writer.take_failure() {
+                failed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(failed, "the disk failure was not reported back to the sink");
+        // The flag clears on read: one failure upgrades exactly one persist.
+        assert!(!writer.take_failure());
+        // Drop the sender so the thread ends.
+        drop(writer);
     }
 
     /// A workspace that grants nothing is never asked about, so `/trust` says

@@ -33,7 +33,10 @@ pub fn engine_event_to_wire(event: &EngineEvent) -> Option<WireEvent> {
         // The summary is a local display hint for the interactive renderer;
         // it rides in front of a `ToolCallStart` whose `summary` field already
         // carries the same text, so it needs no frame.
-        EngineEvent::ToolUseSummary { .. } => return None,
+        // The summary is a local display hint (see above) and a history
+        // replacement belongs to the session owner's transcript writer;
+        // neither needs a wire frame.
+        EngineEvent::ToolUseSummary { .. } | EngineEvent::HistoryRewritten { .. } => return None,
         // Mod UI is part of the surface contract: an out-of-process surface
         // (IDE, web, chat) renders the same tree the terminal does.
         EngineEvent::ModUi(elements) => WireEvent::ModUi {

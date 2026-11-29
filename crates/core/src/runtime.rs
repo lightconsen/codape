@@ -257,10 +257,10 @@ impl UiState {
                 self.active_tool_calls.clear();
                 self.transcript.push(TranscriptEntry::SessionEnd);
             }
-            EngineEvent::AgentEvent { .. } => {
-                // Sub-agent events are handled by the parent engine / AgentManager.
-                // The REPL runtime does not need to render them directly.
-            }
+            // Agent lifecycle events are handled by the parent engine /
+            // AgentManager, and a history replacement is consumed by the
+            // session owner's transcript writer — neither is rendered here.
+            EngineEvent::AgentEvent { .. } | EngineEvent::HistoryRewritten { .. } => {}
             EngineEvent::Notification { message } => {
                 // Notifications are advisory; log them but don't change state.
                 tracing::info!("engine notification: {message}");

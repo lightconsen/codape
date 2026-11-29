@@ -6362,12 +6362,18 @@ impl QueryEngine {
             // loop.
             self.reset_loop_history();
 
-            // Persist compact to transcript file on disk
+            // Persist compact to the transcript — through the session owner,
+            // not by writing the file here. The transcript has exactly one
+            // writer (the owner's sink, which appends by count between
+            // events); the engine rewriting it mid-stream left the sink
+            // appending its stale count after the rewritten prefix, losing
+            // every message between the two. The backup still happens here:
+            // it writes a sibling file and does not touch the transcript.
             if let Some(ref base_path) = self.transcript_path {
                 let session_id_str = self.session.session_id.to_string();
                 let transcript_file = base_path.join(format!("{session_id_str}.jsonl"));
 
-                // Back up first: compaction overwrites the transcript, and the
+                // Back up first: compaction replaces the transcript, and the
                 // messages it drops are gone from the live file with no undo.
                 match Self::write_transcript_backup(&transcript_file) {
                     Ok(Some(path)) => {
@@ -6377,20 +6383,9 @@ impl QueryEngine {
                     Err(e) => tracing::warn!("PreCompact: could not back up transcript: {e}"),
                 }
 
-                // Write the compacted session — the same list the next turn
-                // builds from — so the file and the session cannot disagree.
-                if let Err(e) =
-                    Self::write_transcript_replacement(&transcript_file, &self.session.messages)
-                {
-                    tracing::warn!("Failed to update transcript after compact: {e}");
-                }
-
-                // Append boundary marker if one was inserted
-                if result.boundary_inserted
-                    && let Err(e) = Self::append_transcript_boundary(&transcript_file)
-                {
-                    tracing::warn!("Failed to write compact boundary to transcript: {e}");
-                }
+                let _ = self.event_tx.send(EngineEvent::HistoryRewritten {
+                    messages: self.session.messages.clone(),
+                });
             }
 
             // The measurement described the history that was just replaced. It
@@ -7118,39 +7113,6 @@ impl QueryEngine {
             .await;
         // The caller moves on to StartRequest; the graph allows it from here.
         Some(outcome)
-    }
-
-    /// Write a full replacement to the transcript file with the given messages.
-    ///
-    /// Uses a temp file + atomic rename for crash safety.
-    fn write_transcript_replacement(path: &PathBuf, messages: &[Message]) -> std::io::Result<()> {
-        use std::io::Write;
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let temp_path = path.with_extension("jsonl.tmp");
-        let mut file = std::fs::File::create(&temp_path)?;
-        for msg in messages {
-            let line = serde_json::to_string(msg).map_err(std::io::Error::other)?;
-            writeln!(file, "{line}")?;
-        }
-        std::fs::rename(&temp_path, path)
-    }
-
-    /// Append a compact boundary marker to the transcript file.
-    fn append_transcript_boundary(path: &PathBuf) -> std::io::Result<()> {
-        use std::io::Write;
-
-        let boundary = compact::compact_boundary_message();
-        let line = serde_json::to_string(&boundary).map_err(std::io::Error::other)?;
-
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
-        writeln!(file, "{line}")
     }
 
     /// Format denied tool calls into a system prompt summary.
@@ -12919,6 +12881,85 @@ mod tests {
         );
     }
 
+    /// Compaction hands the replacement history to the session owner instead
+    /// of writing the transcript itself. The owner's sink appends by count
+    /// between turns; the engine rewriting the file underneath it made the
+    /// sink append its stale tail after the rewritten prefix, losing every
+    /// message between the two counts — and the `tool_use`/`tool_result`
+    /// pairs they held — from disk.
+    #[tokio::test]
+    async fn compaction_hands_the_history_to_the_owner_not_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut engine, mut rx, _session) = make_test_engine();
+        engine.set_transcript_path(tmp.path().to_path_buf());
+
+        // A transcript the sink has "written": four lines on disk.
+        let session_id = engine.session().session_id.to_string();
+        let transcript = tmp.path().join(format!("{session_id}.jsonl"));
+        let on_disk: Vec<Message> = (0..4).map(|i| Message::user(format!("kept {i}"))).collect();
+        seed_transcript(&transcript, &on_disk);
+
+        let mut turn = TurnRuntime::new(TokenBudget::with_defaults());
+        turn.messages = vec![Message::user("x".repeat(400_000))];
+        turn.set_history_range(0, turn.messages.len());
+
+        let replacement = vec![Message::user("compacted"), Message::assistant("summary")];
+        let outcome = engine
+            .finish_compaction(
+                &mut turn,
+                CompactResult {
+                    strategy: CompactStrategy::Auto,
+                    effective: CompactStrategy::Auto,
+                    messages: replacement.clone(),
+                    tokens_removed: 0,
+                    boundary_inserted: false,
+                    boundary_index: None,
+                },
+                CompactTrigger::TokenThreshold,
+                SummaryOutcome::NotRequested,
+            )
+            .await;
+        assert!(
+            matches!(outcome, CompactOutcome::Compacted { .. }),
+            "{outcome:?}"
+        );
+
+        // The engine did not touch the file: the owner's sink still owns it.
+        assert_eq!(
+            std::fs::read_to_string(&transcript)
+                .unwrap()
+                .lines()
+                .count(),
+            4,
+            "compaction must not write the transcript directly"
+        );
+        // The replacement went out as an event instead, and the backup the
+        // owner's rewrite can lean on was still taken.
+        let mut history_event = None;
+        while let Ok(event) = rx.try_recv() {
+            if let EngineEvent::HistoryRewritten { messages } = event {
+                history_event = Some(messages);
+            }
+        }
+        let announced = history_event.expect("the replacement was announced");
+        let announced: Vec<String> = announced
+            .iter()
+            .map(|message| serde_json::to_string(message).unwrap())
+            .collect();
+        let replacement: Vec<String> = replacement
+            .iter()
+            .map(|message| serde_json::to_string(message).unwrap())
+            .collect();
+        assert_eq!(announced, replacement);
+        assert!(
+            std::fs::read_dir(tmp.path())
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().contains(".backup.")),
+            "the pre-compact backup was still taken"
+        );
+    }
+
     /// `Reactive` compaction is reachable from the engine, not dead code: a
     /// response that stopped on `max_tokens` while the context is over the
     /// compact line selects it.
@@ -13387,59 +13428,6 @@ mod tests {
     fn transcript_path_defaults_to_none() {
         let (engine, _rx, _session) = make_test_engine();
         assert!(engine.transcript_path.is_none());
-    }
-
-    #[test]
-    fn write_transcript_replacement_creates_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.jsonl");
-
-        let messages = vec![Message::user("hello"), Message::assistant("world")];
-
-        QueryEngine::write_transcript_replacement(&path, &messages).unwrap();
-        assert!(path.exists());
-
-        // Verify content
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(content.lines().count(), 2);
-    }
-
-    #[test]
-    fn write_transcript_replacement_overwrites() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.jsonl");
-
-        // Write initial messages
-        QueryEngine::write_transcript_replacement(
-            &path,
-            &[
-                Message::user("old1"),
-                Message::user("old2"),
-                Message::user("old3"),
-            ],
-        )
-        .unwrap();
-
-        // Replace with fewer messages
-        QueryEngine::write_transcript_replacement(&path, &[Message::user("new")]).unwrap();
-
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(content.lines().count(), 1);
-    }
-
-    #[test]
-    fn append_transcript_boundary_adds_marker() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.jsonl");
-
-        QueryEngine::write_transcript_replacement(&path, &[Message::user("before")]).unwrap();
-
-        QueryEngine::append_transcript_boundary(&path).unwrap();
-
-        let content = std::fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = content.lines().collect();
-        assert_eq!(lines.len(), 2);
-        assert!(lines[1].contains("codape_compact_boundary"));
     }
 
     // ─── Provider stop reasons ─────────────────────────────────────────────
@@ -14536,13 +14524,27 @@ mod tests {
 
     // ─── Pre-compaction backup ─────────────────────────────────────────────
 
+    /// Seed a transcript file with messages, the way a session's writer
+    /// would have.
+    fn seed_transcript(path: &PathBuf, messages: &[Message]) {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let mut file = std::fs::File::create(path).unwrap();
+        for message in messages {
+            let line = serde_json::to_string(message).unwrap();
+            writeln!(file, "{line}").unwrap();
+        }
+    }
+
     /// The transcript is copied aside before compaction overwrites it, and a
     /// second compaction does not overwrite the first backup.
     #[test]
     fn a_backup_keeps_what_compaction_is_about_to_discard() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("session.jsonl");
-        QueryEngine::write_transcript_replacement(&path, &[Message::user("the history")]).unwrap();
+        seed_transcript(&path, &[Message::user("the history")]);
 
         let first = QueryEngine::write_transcript_backup(&path)
             .unwrap()
@@ -14554,7 +14556,7 @@ mod tests {
         );
 
         std::thread::sleep(std::time::Duration::from_millis(2));
-        QueryEngine::write_transcript_replacement(&path, &[Message::user("compacted")]).unwrap();
+        seed_transcript(&path, &[Message::user("compacted")]);
         let second = QueryEngine::write_transcript_backup(&path)
             .unwrap()
             .expect("a second backup");
@@ -14580,16 +14582,16 @@ mod tests {
     }
 
     /// Compacting a session with a transcript on disk leaves a backup holding
-    /// the pre-compaction history.
+    /// the pre-compaction history, announces the replacement to the session
+    /// owner, and leaves the file itself to the owner's writer.
     #[tokio::test]
     async fn compaction_backs_up_the_transcript_before_overwriting_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mut engine, _rx, session) = make_test_engine();
+        let (mut engine, mut rx, session) = make_test_engine();
         engine.set_transcript_path(tmp.path().to_path_buf());
 
         let transcript = tmp.path().join(format!("{}.jsonl", session.session_id));
-        QueryEngine::write_transcript_replacement(&transcript, &[Message::user("the history")])
-            .unwrap();
+        seed_transcript(&transcript, &[Message::user("the history")]);
 
         let mut turn = TurnRuntime::new(TokenBudget::with_defaults());
         turn.messages = vec![Message::user("a much longer history than this")];
@@ -14614,12 +14616,21 @@ mod tests {
             matches!(outcome, CompactOutcome::Compacted { .. }),
             "{outcome:?}"
         );
+        // The engine is not a transcript writer any more: the file still
+        // holds what the sink wrote, and the replacement travels as an event.
         assert!(
             std::fs::read_to_string(&transcript)
                 .unwrap()
-                .contains("short"),
-            "the live transcript should hold the compacted messages"
+                .contains("the history"),
+            "compaction must not write the transcript directly"
         );
+        let mut announced = None;
+        while let Ok(event) = rx.try_recv() {
+            if let EngineEvent::HistoryRewritten { messages } = event {
+                announced = Some(messages.len());
+            }
+        }
+        assert_eq!(announced, Some(1), "the replacement was announced");
 
         let backups: Vec<PathBuf> = std::fs::read_dir(tmp.path())
             .unwrap()
@@ -16361,8 +16372,7 @@ mod tests {
         let (mut engine, _rx, session) = make_test_engine();
         engine.set_transcript_path(tmp.path().to_path_buf());
         let transcript = tmp.path().join(format!("{}.jsonl", session.session_id));
-        QueryEngine::write_transcript_replacement(&transcript, &[Message::user("earlier history")])
-            .unwrap();
+        seed_transcript(&transcript, &[Message::user("earlier history")]);
 
         // A cold cache below the line runs the lightest pass. Give it
         // something to shrink: a no-op would (correctly) leave the transcript
@@ -16380,8 +16390,9 @@ mod tests {
             .unwrap();
         assert!(matches!(reason, TerminalReason::Completed), "{reason:?}");
 
-        // The pass ran: the transcript was rewritten, and a backup of what it
-        // held before is on disk.
+        // The pass ran: the pre-compact backup is on disk, and the
+        // replacement history was announced to the session owner rather than
+        // written into the transcript by the engine.
         let backups: Vec<PathBuf> = std::fs::read_dir(tmp.path())
             .unwrap()
             .filter_map(Result::ok)
@@ -16389,6 +16400,12 @@ mod tests {
             .filter(|p| p.to_string_lossy().contains(".backup."))
             .collect();
         assert_eq!(backups.len(), 1, "the cold cache should have compacted");
+        assert!(
+            std::fs::read_to_string(&transcript)
+                .unwrap()
+                .contains("earlier history"),
+            "the engine must not rewrite the sink's file"
+        );
     }
 
     /// The idle timer's rule, without a clock: nothing before a request has
