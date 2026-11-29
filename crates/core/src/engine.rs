@@ -7477,10 +7477,13 @@ impl QueryEngine {
                 // Stream ended — finalize any remaining pending calls. The
                 // assembler must see `StreamEnd` either way; whether the
                 // finalized calls execute now or after the stream is what
-                // `streaming_tool_execution` decides.
+                // `streaming_tool_execution` decides. An interrupt changes
+                // that: the person asked for the side effects to stop, so the
+                // finalized calls stay deferred — and the deferred executor
+                // checks the interrupt again before running any of them.
                 let finalized = assembler.process_event(StreamEvent::StreamEnd);
                 for call in finalized {
-                    if !self.streaming_tool_execution {
+                    if !self.streaming_tool_execution || self.interrupt.is_interrupted() {
                         continue;
                     }
                     let recorded = call.clone();
@@ -7811,6 +7814,13 @@ impl QueryEngine {
         call: ToolCall,
         options: &SubmitOptions,
     ) -> Result<Option<ToolResult>, String> {
+        // The interrupt may have arrived while the previous early call was
+        // running: no further side effects once the person has asked to stop.
+        // The call stays deferred, where the same check records it as an
+        // interrupted result instead of running it.
+        if self.interrupt.is_interrupted() {
+            return Ok(None);
+        }
         // 1. allowed_tools_override
         if let Some(ref allowed) = options.allowed_tools_override
             && !allowed.iter().any(|t| t.eq_ignore_ascii_case(&call.name))
@@ -10466,6 +10476,160 @@ mod tests {
                 to.as_str()
             );
         }
+    }
+
+    /// An interrupt that arrives after a tool call has streamed in but before
+    /// the stream ends must not run the tool. The call is finalized on the
+    /// way out of the loop, and the old path executed it right there — a
+    /// person pressing Ctrl+C over a proposed `Bash` call watched it run
+    /// anyway. It stays deferred, where the same interrupt check records it
+    /// as an interrupted result without side effects.
+    #[tokio::test]
+    async fn an_interrupt_stops_a_streamed_tool_call_from_running() {
+        struct InterruptStreamMock {
+            gate: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl ApiClient for InterruptStreamMock {
+            fn clone_box(&self) -> Box<dyn ApiClient> {
+                Box::new(Self {
+                    gate: Arc::clone(&self.gate),
+                })
+            }
+
+            async fn create_message(
+                &self,
+                _system: &str,
+                _messages: &[serde_json::Value],
+                _model: &ModelId,
+                _max_tokens: u32,
+                _tools: &[crate::tool_executor::ToolInfo],
+            ) -> Result<ApiResponse, crate::api_client::ApiError> {
+                Err(crate::api_client::ApiError::Http(
+                    "not used in this test".into(),
+                ))
+            }
+
+            async fn create_message_streaming(
+                &self,
+                _system: &str,
+                _messages: &[serde_json::Value],
+                _model: &ModelId,
+                _max_tokens: u32,
+                _tools: &[crate::tool_executor::ToolInfo],
+            ) -> std::pin::Pin<Box<dyn futures::Stream<Item = StreamEvent> + Send + 'static>>
+            {
+                // A complete tool call block, then a hold: the interrupt is
+                // set while the stream is parked here, and the next event
+                // (the end) trips the loop's interrupt check.
+                let gate = Arc::clone(&self.gate);
+                Box::pin(futures::stream::unfold(0_u8, move |state| {
+                    let gate = Arc::clone(&gate);
+                    async move {
+                        match state {
+                            0 => Some((
+                                StreamEvent::ToolCallBlockStart {
+                                    id: "call_i".into(),
+                                    name: "Echo".into(),
+                                },
+                                1_u8,
+                            )),
+                            1 => Some((
+                                StreamEvent::ToolCallInputDelta {
+                                    id: "call_i".into(),
+                                    delta: "{}".into(),
+                                },
+                                2_u8,
+                            )),
+                            // The block never completes: the assembler
+                            // holds it as pending, the stream parks here,
+                            // and the interrupt is set while parked. The end
+                            // that follows trips the loop's interrupt check,
+                            // so the pending call is only ever seen by the
+                            // post-loop finalize — the path the fix keeps
+                            // from executing it.
+                            2 => {
+                                gate.notified().await;
+                                Some((StreamEvent::StreamEnd, 3_u8))
+                            }
+                            _ => None,
+                        }
+                    }
+                }))
+            }
+        }
+
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
+        let checker = PermissionChecker::new(PermissionMode::BypassPermissions);
+        let mut engine = QueryEngine::new(
+            Box::new(InterruptStreamMock {
+                gate: Arc::clone(&gate),
+            }),
+            ModelId::sonnet(),
+            session,
+            PermissionEngine::new(checker),
+            tx,
+        );
+        engine.set_tool_executor(Box::new(StubOkToolExecutor));
+        engine.set_streaming_tool_execution(true);
+        let handle = engine.interrupt_handle();
+
+        let run =
+            tokio::spawn(async move {
+                let reason = engine
+                    .submit_streaming("read then interrupt".into(), SubmitOptions::default())
+                    .await
+                    .unwrap();
+                // The deferred executor records the interrupt on the call instead
+                // of running it; the result lands in the session history.
+                let recorded = engine.session().messages.iter().rev().find_map(|message| {
+                    match &message.content {
+                        crate::types::MessageContent::ToolResult(result) => {
+                            Some(result.output.clone())
+                        }
+                        _ => None,
+                    }
+                });
+                (reason, recorded)
+            });
+
+        // Let the stream deliver the tool-call block and park on the gate.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        handle.interrupt();
+        gate.notify_one();
+
+        let (reason, recorded) = run.await.unwrap();
+        // The call never executed: no `ToolCallStart` for it, and no
+        // `ToolCallEnd` carrying the executor's output.
+        let mut started = 0;
+        let mut ended: Vec<String> = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                EngineEvent::ToolCallStart { .. } => started += 1,
+                EngineEvent::ToolCallEnd { result, .. } => ended.push(result.output),
+                _ => {}
+            }
+        }
+        assert_eq!(started, 0, "an interrupted call must not start");
+        assert!(
+            ended.iter().all(|output| !output.contains("stub ok")),
+            "the executor never ran: {ended:?}"
+        );
+        assert_eq!(
+            recorded.as_deref(),
+            Some("the turn was interrupted"),
+            "the call is recorded as interrupted, not run"
+        );
+        assert!(
+            matches!(
+                reason,
+                TerminalReason::UserInterrupted | TerminalReason::Completed
+            ),
+            "{reason:?}"
+        );
     }
 
     /// A model that keeps calling tools on a spent budget cannot keep the run
