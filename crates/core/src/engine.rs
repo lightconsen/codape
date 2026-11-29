@@ -3702,6 +3702,20 @@ impl QueryEngine {
             .map(LoopDetector::len)
     }
 
+    /// Take the drift detector's pending warning, if one fired.
+    ///
+    /// The drift detector watches Bash commands for "same script, drifting
+    /// parameters" loops that exact-repeat fingerprints cannot see; its
+    /// warning is a reminder, not a terminal reason, and is injected at the
+    /// turn boundary like the artifact reminder.
+    fn take_drift_warning(&self) -> Option<String> {
+        self.loop_detector
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_mut()
+            .and_then(LoopDetector::take_drift_warning)
+    }
+
     /// Record tool calls from a turn and check for loops.
     ///
     /// Returns `Some(TerminalReason::LoopDetected)` if a loop is detected.
@@ -4144,6 +4158,12 @@ impl QueryEngine {
             {
                 self.session.messages.push(Message::user(reminder));
             }
+            // The drift detector's warning belongs on the same boundary: a
+            // measurement that keeps being re-run with new parameters hears
+            // about it here rather than only after the budget is gone.
+            if let Some(warning) = self.take_drift_warning() {
+                self.session.messages.push(Message::user(warning));
+            }
 
             // Execute the turn
             match self.execute_turn(&mut turn, &options, turn_number).await {
@@ -4337,6 +4357,12 @@ impl QueryEngine {
                 && let Some(reminder) = watch.reminder(turn_number, options.max_turns)
             {
                 self.session.messages.push(Message::user(reminder));
+            }
+            // The drift detector's warning belongs on the same boundary: a
+            // measurement that keeps being re-run with new parameters hears
+            // about it here rather than only after the budget is gone.
+            if let Some(warning) = self.take_drift_warning() {
+                self.session.messages.push(Message::user(warning));
             }
 
             // Execute the turn using streaming
