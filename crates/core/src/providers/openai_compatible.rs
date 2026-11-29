@@ -186,13 +186,30 @@ impl OpenAiCompatibleProvider {
         let mut last_error = None;
         for attempt in 0..=self.max_retries {
             if attempt > 0 {
-                let backoff = self.retry_backoff * 2_u32.pow(attempt - 1);
-                sleep(backoff).await;
+                // The shared backoff, not a private exponential: a 429 the
+                // triage recognizes comes back after the rate-limit floor,
+                // not the raw doubling this path used to run — which
+                // re-hit the limit at attempt 1 and gave up sooner than the
+                // Anthropic path treating the same response.
+                let triage = crate::api_client::triage(
+                    last_error.as_ref().expect("a retry implies a prior error"),
+                );
+                sleep(crate::api_client::retry_backoff_for(
+                    attempt,
+                    self.retry_backoff,
+                    &triage,
+                ))
+                .await;
             }
             match operation().await {
                 Ok(v) => return Ok(v),
                 Err(e) => {
-                    if is_retryable(&e) {
+                    // One retry decision, shared with the Anthropic client:
+                    // the private copy here only matched `Http(_)` and a
+                    // status list, so a transport timeout or a dropped
+                    // connection on this path never retried at all while the
+                    // same failure on the Anthropic path did.
+                    if crate::api_client::is_retryable(&e) {
                         last_error = Some(e);
                     } else {
                         return Err(e);
@@ -674,17 +691,6 @@ impl OpenAiCompatibleProvider {
     }
 }
 
-const fn is_retryable(err: &ApiError) -> bool {
-    matches!(
-        err,
-        ApiError::Http(_)
-            | ApiError::Response {
-                status: 429 | 500 | 502 | 503 | 504,
-                ..
-            }
-    )
-}
-
 #[async_trait]
 impl Provider for OpenAiCompatibleProvider {
     fn name(&self) -> &str {
@@ -862,22 +868,42 @@ impl Provider for OpenAiCompatibleProvider {
                     }
                 }
                 Ok(resp) => {
-                    used_fallback = true;
+                    // A non-2xx on the stream request is an error, not a
+                    // "streaming unsupported" signal: a 400 (bad parameter,
+                    // over-length context) or a 401 re-sent the same request
+                    // and re-billed it, and a 429 immediately doubled the
+                    // pressure on a rate limit. Only a response that says
+                    // streaming is not available here (a 4xx whose body
+                    // mentions it, or 404/405 on the stream route) may
+                    // trigger the non-streaming retry; everything else
+                    // surfaces as the error it is, through the shared
+                    // triage.
+                    let status = resp.status().as_u16();
                     let server_request_id = resp
                         .headers()
                         .get("x-request-id")
                         .or_else(|| resp.headers().get("request-id"))
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_string);
-                    tracing::debug!(
-                        provider = provider.name(),
-                        profile = provider.resolved_profile().name,
-                        request_id = %request_id,
-                        status = resp.status().as_u16(),
-                        server_request_id = server_request_id.as_deref().unwrap_or(""),
-                        fallback_reason = "streaming_start_failed",
-                        "falling back to non-streaming OpenAI-compatible request"
-                    );
+                    let body = resp.text().await.unwrap_or_default();
+                    if may_fall_back_to_non_streaming(status, &body) {
+                        used_fallback = true;
+                        tracing::debug!(
+                            provider = provider.name(),
+                            profile = provider.resolved_profile().name,
+                            request_id = %request_id,
+                            status,
+                            server_request_id = server_request_id.as_deref().unwrap_or(""),
+                            fallback_reason = "streaming_start_failed",
+                            "falling back to non-streaming OpenAI-compatible request"
+                        );
+                    } else {
+                        yield StreamEvent::Error(ApiError::Response {
+                            status,
+                            message: body,
+                        });
+                        yield StreamEvent::StreamEnd;
+                    }
                 }
                 Err(err) => {
                     used_fallback = true;
@@ -1154,6 +1180,22 @@ struct OpenAiToolCallState {
     name: Option<String>,
     buffered_arguments: String,
     start_emitted: bool,
+}
+
+/// Whether a non-success status on the streaming request may trigger the
+/// non-streaming retry.
+///
+/// A non-2xx is an error, not a "streaming unsupported" signal: a 400 (bad
+/// parameter, over-length context) or a 401 re-sent the same request and
+/// re-billed it, and a 429 immediately doubled the pressure on a rate
+/// limit. Only a response that says streaming is not available here — a
+/// 404/405 on the stream route, or a 4xx whose body mentions it — may
+/// trigger the fallback; everything else surfaces as the error it is,
+/// through the shared triage.
+#[must_use]
+fn may_fall_back_to_non_streaming(status: u16, body: &str) -> bool {
+    matches!(status, 404 | 405)
+        || ((400..=499).contains(&status) && body.to_ascii_lowercase().contains("stream"))
 }
 
 fn parse_openai_chat_sse_stream(
@@ -1952,6 +1994,29 @@ mod tests {
         assert!(
             matches!(&events[3], StreamEvent::UsageSummary(usage) if usage.input_tokens == 2 && usage.output_tokens == 3)
         );
+    }
+
+    /// Only "streaming is not available here" may trigger the non-streaming
+    /// retry; every other non-2xx is the error it is, so a 400 does not
+    /// re-bill the same request and a 429 does not double the limit
+    /// pressure.
+    #[test]
+    fn only_streaming_unsupported_may_fall_back() {
+        // A 4xx that names the stream is the documented shape.
+        assert!(may_fall_back_to_non_streaming(
+            400,
+            r#"{"error":{"message":"stream is not supported here"}}"#
+        ));
+        assert!(may_fall_back_to_non_streaming(404, "not found"));
+        assert!(may_fall_back_to_non_streaming(405, "method not allowed"));
+        // Everything else is the error itself.
+        assert!(!may_fall_back_to_non_streaming(
+            400,
+            "max_tokens is too large"
+        ));
+        assert!(!may_fall_back_to_non_streaming(401, "invalid api key"));
+        assert!(!may_fall_back_to_non_streaming(429, "rate limited"));
+        assert!(!may_fall_back_to_non_streaming(500, "boom"));
     }
 
     /// A gateway's in-stream failure — a top-level `error` object, the shape
