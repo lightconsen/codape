@@ -11638,12 +11638,12 @@ impl ReplLoop {
         if let Some(budget_usd) = self.options.max_budget_usd
             && budget_usd > 0.0
         {
-            // Convert USD to tokens using a conservative rate ($3 per 1M tokens)
-            // `budget_usd > 0.0` and `.max(1.0)` guarantee a positive value,
-            // and the cast saturates for very large budgets, so this is safe.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let tokens = ((budget_usd / 3.0) * 1_000_000.0).max(1.0) as u64;
-            options.task_budget_tokens = tokens;
+            // The ceiling is enforced in dollars, against the metered total
+            // (`CostTracker::known_total_cost`), priced at each model's real
+            // rates. The old conversion to a $3/M output-token budget both
+            // mispriced it by an order of magnitude and — through the
+            // compact-on-exhaustion loop — could not stop the run at all.
+            options.max_budget_usd = budget_usd;
         }
         if let Some(turns) = self.options.max_turns {
             options.max_turns = turns;

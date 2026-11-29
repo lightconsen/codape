@@ -1824,21 +1824,6 @@ impl CompactOutcome {
     }
 }
 
-/// The terminal reason a failed compaction leaves a budget-exhausted turn.
-///
-/// The breaker is compaction's stop signal, not the turn's reason. The budget
-/// is still spent, and `BudgetExhausted` is what the caller can act on;
-/// reporting compaction's message instead named a remedy ("/compact manually")
-/// that a headless run does not have.
-#[must_use]
-fn budget_terminal_reason(outcome: &CompactOutcome) -> Option<TerminalReason> {
-    if outcome.is_circuit_breaker_open() {
-        Some(TerminalReason::BudgetExhausted)
-    } else {
-        outcome.failure_message().map(TerminalReason::Error)
-    }
-}
-
 /// The next, heavier rung of the rule-based compaction ladder.
 ///
 /// The ladder is monotone in what it removes, so stepping down is the move
@@ -4026,6 +4011,24 @@ impl QueryEngine {
         self.last_usage
     }
 
+    /// Whether the submission's dollar ceiling has been reached.
+    ///
+    /// The ceiling used to be converted to an output-token budget at a fixed
+    /// $3/M — a rate the real prices outrun by an order of magnitude, on a
+    /// budget that counted only output tokens and (worse) could not stop the
+    /// loop at all. The enforcement now reads the metered total, which the
+    /// cost tracker prices at each model's real rates and which includes the
+    /// input and cache tokens every request pays for. A model with unknown
+    /// pricing leaves `known_total_cost` at `None`; enforcement is skipped
+    /// rather than guessed.
+    fn usd_budget_spent(&self, options: &SubmitOptions) -> bool {
+        options.max_budget_usd > 0.0
+            && self
+                .cost_tracker
+                .known_total_cost()
+                .is_some_and(|spent| spent >= options.max_budget_usd)
+    }
+
     /// Get the total token usage accumulated across all completed turns.
     ///
     /// Read from the cost tracker's own accumulator rather than summed over
@@ -4637,79 +4640,13 @@ impl QueryEngine {
         if tool_calls.is_empty() {
             // No tool calls — turn is complete
             turn.transition_to(TurnState::EvaluateContinuation);
-            if !turn.budget.should_continue() {
-                // Try compact recovery before giving up
-                if turn.recovery_count < self.compact_config.max_recovery_retries {
-                    turn.transition_to(TurnState::CompactRecovery);
-                    let outcome = self
-                        .run_compact_recovery(
-                            turn,
-                            options,
-                            turn_number,
-                            CompactTrigger::TokenThreshold,
-                        )
-                        .await;
-                    if let Some(reason) = budget_terminal_reason(&outcome) {
-                        return Ok(self
-                            .finish_turn(
-                                turn,
-                                turn_number,
-                                &api_response.stop_reason,
-                                &api_response.usage,
-                                &[],
-                                reason,
-                            )
-                            .await);
-                    }
-                    // Retry the request with compacted context
-                    turn.transition_to(TurnState::StartRequest);
-                    let api_response = self.send_request(turn, options).await?;
-                    turn.budget.record_tokens(&api_response.usage);
-                    self.cost_tracker
-                        .record_usage(&api_response.usage, &self.model);
-                    self.last_usage = Some(api_response.usage);
-                    let content = self.validate_structured_output(api_response.content.clone());
-                    self.push_thinking_message(turn, api_response.thinking.clone());
-                    self.push_assistant_content_with_server_blocks(
-                        turn,
-                        content,
-                        &api_response.server_blocks,
-                    );
-
-                    // After recovery retry, check if we still need to compact
-                    if !turn.budget.should_continue() {
-                        return Ok(self
-                            .finish_turn(
-                                turn,
-                                turn_number,
-                                "budget_exhausted",
-                                &api_response.usage,
-                                &[],
-                                TerminalReason::BudgetExhausted,
-                            )
-                            .await);
-                    }
-
-                    if let Some(reason) = self
-                        .close_turn(
-                            turn,
-                            turn_number,
-                            &api_response.stop_reason,
-                            &api_response.usage,
-                            &[],
-                        )
-                        .await
-                    {
-                        return Ok(reason);
-                    }
-                    // Inside `tool_calls.is_empty()`: no call was made, so
-                    // text is the only thing that could have produced output.
-                    return Ok(Self::reason_for(
-                        &api_response.stop_reason,
-                        produced_output(&api_response.content, 0),
-                    ));
-                }
-
+            if !turn.budget.should_continue() || self.usd_budget_spent(options) {
+                // The answer is already in the history and the budget is
+                // spent. Compaction cannot help — it shrinks the *input*
+                // history and `session_tokens` counts only output — so the
+                // old retry here resent the whole request after an existing
+                // assistant message, dropped the retry's tool calls, and
+                // billed twice for a turn that ended over budget anyway.
                 return Ok(self
                     .finish_turn(
                         turn,
@@ -4766,44 +4703,22 @@ impl QueryEngine {
 
         // Phase 7: Evaluate continuation
         turn.transition_to(TurnState::EvaluateContinuation);
-        if !turn.budget.should_continue() {
-            // Try compact recovery before giving up
-            if turn.recovery_count < self.compact_config.max_recovery_retries {
-                turn.transition_to(TurnState::CompactRecovery);
-                let outcome = self
-                    .run_compact_recovery(
-                        turn,
-                        options,
-                        turn_number,
-                        CompactTrigger::TokenThreshold,
-                    )
-                    .await;
-                if let Some(reason) = budget_terminal_reason(&outcome) {
-                    return Ok(self
-                        .finish_turn(
-                            turn,
-                            turn_number,
-                            &api_response.stop_reason,
-                            &api_response.usage,
-                            &pending_for_loop,
-                            reason,
-                        )
-                        .await);
-                }
-                // After compact, tool results are still pending — the caller
-                // will start the next turn with the compacted context
-            } else {
-                return Ok(self
-                    .finish_turn(
-                        turn,
-                        turn_number,
-                        "budget_exhausted",
-                        &api_response.usage,
-                        &pending_for_loop,
-                        TerminalReason::BudgetExhausted,
-                    )
-                    .await);
-            }
+        if !turn.budget.should_continue() || self.usd_budget_spent(options) {
+            // The budget counts only output tokens; compaction shrinks the
+            // input history and cannot bring the count down, so "compact and
+            // continue" here was a loop: every further turn re-triggered it,
+            // degrading the context while never stopping. An exhausted
+            // budget is a stop, not a context problem.
+            return Ok(self
+                .finish_turn(
+                    turn,
+                    turn_number,
+                    "budget_exhausted",
+                    &api_response.usage,
+                    &pending_for_loop,
+                    TerminalReason::BudgetExhausted,
+                )
+                .await);
         }
 
         if let Some(reason) = self
@@ -5057,66 +4972,12 @@ impl QueryEngine {
         if tool_calls.is_empty() {
             // No tool calls — turn complete
             turn.transition_to(TurnState::EvaluateContinuation);
-            if !turn.budget.should_continue() {
-                if turn.recovery_count < self.compact_config.max_recovery_retries {
-                    turn.transition_to(TurnState::CompactRecovery);
-                    let outcome = self
-                        .run_compact_recovery(
-                            turn,
-                            options,
-                            turn_number,
-                            CompactTrigger::TokenThreshold,
-                        )
-                        .await;
-                    if let Some(reason) = budget_terminal_reason(&outcome) {
-                        return Ok(self
-                            .finish_turn(
-                                turn,
-                                turn_number,
-                                &stop_reason,
-                                &usage,
-                                &pending_for_loop,
-                                reason,
-                            )
-                            .await);
-                    }
-                    turn.transition_to(TurnState::StartRequest);
-                    let retried = self.send_request_streaming(turn, options).await?;
-                    turn.budget.record_tokens(&retried.usage);
-                    self.cost_tracker.record_usage(&retried.usage, &self.model);
-                    self.last_usage = Some(retried.usage);
-                    // Whether the re-ask produced anything, read before the
-                    // content is moved into the history. Its tool calls are
-                    // not carried into the loop (the original answer made
-                    // none), so only its text can count as output here.
-                    let produced = produced_output(&retried.content, 0);
-                    self.push_thinking_message(turn, retried.thinking);
-                    self.push_visible_assistant_message(turn, retried.content);
-                    let usage = retried.usage;
-
-                    if !turn.budget.should_continue() {
-                        return Ok(self
-                            .finish_turn(
-                                turn,
-                                turn_number,
-                                "budget_exhausted",
-                                &usage,
-                                &pending_for_loop,
-                                TerminalReason::BudgetExhausted,
-                            )
-                            .await);
-                    }
-
-                    let stop_reason = retried.stop_reason.clone();
-                    turn.last_stop_reason = Some(stop_reason.clone());
-                    if let Some(reason) = self
-                        .close_turn(turn, turn_number, &stop_reason, &usage, &pending_for_loop)
-                        .await
-                    {
-                        return Ok(reason);
-                    }
-                    return Ok(Self::reason_for(&stop_reason, produced));
-                }
+            if !turn.budget.should_continue() || self.usd_budget_spent(options) {
+                // Same as the blocking path: the answer is already in the
+                // history, and compaction cannot lower an output-token
+                // count. The old re-ask here sent a second request after an
+                // existing assistant message and dropped whatever tools it
+                // called.
                 return Ok(self
                     .finish_turn(
                         turn,
@@ -5186,41 +5047,19 @@ impl QueryEngine {
 
         // Phase 7: Evaluate continuation
         turn.transition_to(TurnState::EvaluateContinuation);
-        if !turn.budget.should_continue() {
-            if turn.recovery_count < self.compact_config.max_recovery_retries {
-                turn.transition_to(TurnState::CompactRecovery);
-                let outcome = self
-                    .run_compact_recovery(
-                        turn,
-                        options,
-                        turn_number,
-                        CompactTrigger::TokenThreshold,
-                    )
-                    .await;
-                if let Some(reason) = budget_terminal_reason(&outcome) {
-                    return Ok(self
-                        .finish_turn(
-                            turn,
-                            turn_number,
-                            &stop_reason,
-                            &usage,
-                            &pending_for_loop,
-                            reason,
-                        )
-                        .await);
-                }
-            } else {
-                return Ok(self
-                    .finish_turn(
-                        turn,
-                        turn_number,
-                        "budget_exhausted",
-                        &usage,
-                        &pending_for_loop,
-                        TerminalReason::BudgetExhausted,
-                    )
-                    .await);
-            }
+        if !turn.budget.should_continue() || self.usd_budget_spent(options) {
+            // Same as the blocking tool path: an output-token budget cannot
+            // be lowered by compacting the input history, so this is a stop.
+            return Ok(self
+                .finish_turn(
+                    turn,
+                    turn_number,
+                    "budget_exhausted",
+                    &usage,
+                    &pending_for_loop,
+                    TerminalReason::BudgetExhausted,
+                )
+                .await);
         }
 
         if let Some(reason) = self
@@ -8793,6 +8632,77 @@ mod tests {
         }
     }
 
+    /// A streaming mock that answers with one tool call and nothing else: the
+    /// shape that used to keep a spent-budget run alive through the compaction
+    /// retry loop.
+    struct ToolCallStreamMock;
+
+    #[async_trait::async_trait]
+    impl ApiClient for ToolCallStreamMock {
+        fn clone_box(&self) -> Box<dyn ApiClient> {
+            Box::new(Self)
+        }
+
+        async fn create_message(
+            &self,
+            _system: &str,
+            _messages: &[serde_json::Value],
+            _model: &ModelId,
+            _max_tokens: u32,
+            _tools: &[crate::tool_executor::ToolInfo],
+        ) -> Result<ApiResponse, crate::api_client::ApiError> {
+            Ok(ApiResponse {
+                content: String::new(),
+                tool_calls: vec![crate::types::ToolCall {
+                    id: "call_1".into(),
+                    name: "Echo".into(),
+                    input: serde_json::json!({}),
+                }],
+                usage: UsageSummary {
+                    input_tokens: 10,
+                    output_tokens: 50,
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
+                },
+                stop_reason: "tool_use".into(),
+                thinking: None,
+                server_blocks: Vec::new(),
+            })
+        }
+
+        async fn create_message_streaming(
+            &self,
+            _system: &str,
+            _messages: &[serde_json::Value],
+            _model: &ModelId,
+            _max_tokens: u32,
+            _tools: &[crate::tool_executor::ToolInfo],
+        ) -> std::pin::Pin<Box<dyn futures::Stream<Item = StreamEvent> + Send + 'static>> {
+            Box::pin(futures::stream::iter(vec![
+                StreamEvent::ToolCallBlockStart {
+                    id: "call_1".into(),
+                    name: "Echo".into(),
+                },
+                StreamEvent::ToolCallInputDelta {
+                    id: "call_1".into(),
+                    delta: "{}".into(),
+                },
+                StreamEvent::ToolCallBlockEnd {
+                    id: "call_1".into(),
+                    input: serde_json::json!({}),
+                },
+                StreamEvent::UsageSummary(UsageSummary {
+                    input_tokens: 10,
+                    output_tokens: 50,
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
+                }),
+                StreamEvent::StopReason("tool_use".into()),
+                StreamEvent::StreamEnd,
+            ]))
+        }
+    }
+
     /// Test-only tool executor that echoes back a successful result so
     /// permission/elevation flow tests can observe the allow path.
     struct StubOkToolExecutor;
@@ -10512,12 +10422,15 @@ mod tests {
         }
     }
 
-    /// A real turn that goes through `CompactRecovery` also only makes legal
-    /// moves. The recorder test above only exercised the tool loop; the
-    /// compaction edges (`CompactRecovery -> StartRequest`,
-    /// `StartRequest -> StopHooks`) are what this covers.
+    /// A budget-exhausted streaming turn terminates directly: no compaction
+    /// recovery. The old path retried the request after an existing answer
+    /// and — on the tool path — degraded the context every turn without ever
+    /// stopping, because compaction shrinks the input history and the budget
+    /// counts only output tokens. The `CompactRecovery` edges the graph still
+    /// has belong to the context-overflow path, which `budget_spent_turn`
+    /// exercises.
     #[tokio::test]
-    async fn a_real_turn_through_compaction_only_makes_legal_moves() {
+    async fn a_budget_spent_turn_terminates_without_compaction_recovery() {
         let (tx, _rx) = mpsc::unbounded_channel();
         let session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
         let checker = PermissionChecker::new(PermissionMode::BypassPermissions);
@@ -10542,11 +10455,10 @@ mod tests {
 
         let recorded = take_recorded_transitions();
         assert!(
-            recorded
+            !recorded
                 .iter()
-                .any(|(from, to)| matches!(from, TurnState::CompactRecovery)
-                    && matches!(to, TurnState::StartRequest)),
-            "the turn never took the compaction-retry edge: {recorded:?}"
+                .any(|(from, _)| matches!(from, TurnState::CompactRecovery)),
+            "a spent budget must not enter compaction recovery: {recorded:?}"
         );
         assert!(
             recorded
@@ -10560,6 +10472,96 @@ mod tests {
                 "a real turn went {} → {}, which the graph refuses",
                 from.as_str(),
                 to.as_str()
+            );
+        }
+    }
+
+    /// A model that keeps calling tools on a spent budget cannot keep the run
+    /// alive: the stop happens at the continuation check, after the first
+    /// turn, and the stop hooks still run.
+    #[tokio::test]
+    async fn a_tool_loop_on_a_spent_budget_terminates() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
+        let checker = PermissionChecker::new(PermissionMode::BypassPermissions);
+        let mut engine = QueryEngine::new(
+            Box::new(ToolCallStreamMock),
+            ModelId::sonnet(),
+            session,
+            PermissionEngine::new(checker),
+            tx,
+        );
+        engine.set_tool_executor(Box::new(StubOkToolExecutor));
+
+        let options = SubmitOptions {
+            task_budget_tokens: 1,
+            ..SubmitOptions::default()
+        };
+        let reason = engine
+            .submit_streaming("keep calling tools".into(), options)
+            .await
+            .unwrap();
+
+        assert_eq!(reason, TerminalReason::BudgetExhausted);
+        // One turn's worth of history: prompt, assistant tool_use, tool
+        // result — not a loop that ran to `max_turns`.
+        assert!(
+            engine.session().messages.len() <= 4,
+            "the loop ran on: {:?}",
+            engine.session().messages.len()
+        );
+    }
+
+    /// The dollar ceiling stops the run on its own, priced at the model's
+    /// real rates — not through the output-token conversion that outran it by
+    /// an order of magnitude and could not stop the loop at all.
+    #[tokio::test]
+    async fn a_dollar_budget_stops_the_run_and_zero_disables_it() {
+        // First: a run with no configured ceiling completes normally.
+        let (mut engine, _rx, _session) = make_test_engine();
+        let reason = engine
+            .submit("plain question".into(), SubmitOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(reason, TerminalReason::Completed);
+
+        // Then the same spend with a ceiling below it stops the next turn.
+        let (mut engine, _rx, _session) = make_test_engine();
+        let options = SubmitOptions {
+            max_budget_usd: 0.000_000_1,
+            ..SubmitOptions::default()
+        };
+        let reason = engine
+            .submit("plain question".into(), options)
+            .await
+            .unwrap();
+        assert_eq!(reason, TerminalReason::BudgetExhausted);
+    }
+
+    /// Ending a turn on a spent budget does not resend the request after the
+    /// answer is already in the history — the old retry produced two
+    /// consecutive assistant messages and billed the turn twice.
+    #[tokio::test]
+    async fn a_budget_exhausted_answer_leaves_one_assistant_message() {
+        let (mut engine, _rx, _session) = make_test_engine();
+        engine.compact_config.max_recovery_retries = 3;
+
+        let options = SubmitOptions {
+            task_budget_tokens: 1,
+            ..SubmitOptions::default()
+        };
+        let reason = engine
+            .submit("plain question".into(), options)
+            .await
+            .unwrap();
+
+        assert_eq!(reason, TerminalReason::BudgetExhausted);
+        let messages = &engine.session().messages;
+        for pair in messages.windows(2) {
+            assert!(
+                !(matches!(pair[0].role, crate::types::Role::Assistant)
+                    && matches!(pair[1].role, crate::types::Role::Assistant)),
+                "two consecutive assistant messages: the turn re-sent after answering"
             );
         }
     }
