@@ -15,6 +15,7 @@
 use crate::context::ToolError;
 use crate::tool::ToolContext;
 use std::fs::{File, OpenOptions};
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 /// A file handle whose real path has been verified.
@@ -314,6 +315,69 @@ fn fd_path(_file: &File) -> Option<PathBuf> {
     None
 }
 
+/// Distinguishes concurrent temp files; never reused within a process.
+static ATOMIC_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Replace a verified file's contents atomically.
+///
+/// The bytes go to a unique temp file in the *same directory* (so the rename
+/// never crosses a filesystem), are synced, and the rename lands before the
+/// call returns; the directory entry is synced after. A crash or ENOSPC
+/// mid-write leaves the original file untouched — the in-place
+/// `set_len(0)`-then-`write_all` this replaces left the original truncated
+/// and empty on any failure after the truncation, which is how an editor or
+/// a `cargo watch` reader saw a half-written file.
+///
+/// The rename replaces the directory entry, so a hard link to the target
+/// keeps its own copy of the old contents; the target path here is the
+/// OS-resolved one ([`VerifiedFile::path`]), so a symlink's *target file* is
+/// what is replaced, never the symlink itself.
+///
+/// # Errors
+/// [`ToolError::InvalidInput`] when creating, writing or syncing the temp
+/// file fails (the original is untouched), or the rename fails.
+pub fn atomic_replace(verified: &VerifiedFile, bytes: &[u8]) -> Result<(), ToolError> {
+    let path = verified.path.as_path();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let name = path
+        .file_name()
+        .unwrap_or_else(|| std::ffi::OsStr::new("file"));
+    let temp_path = parent.join(format!(
+        ".{}.tmp-{}",
+        name.to_string_lossy(),
+        ATOMIC_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ));
+
+    let write = || -> std::io::Result<()> {
+        {
+            let mut temp = File::create(&temp_path)?;
+            temp.write_all(bytes)?;
+            temp.sync_all()?;
+        }
+        // The original's permissions are the replacement's permissions — a
+        // fresh file would come out with the process umask, and a script that
+        // was executable stays executable.
+        if let Ok(metadata) = std::fs::metadata(path) {
+            let _ = std::fs::set_permissions(&temp_path, metadata.permissions());
+        }
+        std::fs::rename(&temp_path, path)?;
+        // Sync the directory so the rename itself is durable.
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    };
+    match write() {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp_path);
+            Err(ToolError::InvalidInput {
+                message: format!("failed to write file: {error}"),
+            })
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -547,5 +611,48 @@ mod tests {
                 entry.relative == Path::new("sub") && entry.kind == EntryKind::Dir
             })
         );
+    }
+
+    /// The atomic replace goes through a same-directory temp file; a
+    /// completed write must leave no temp residue behind, and the content
+    /// must land under the file's own permissions.
+    #[test]
+    fn an_atomic_replace_leaves_no_temp_residue_and_keeps_permissions() {
+        let root = tempfile::tempdir().unwrap();
+        let target = root.path().join("script.sh");
+        std::fs::write(
+            &target,
+            "#!/bin/sh
+old
+",
+        )
+        .unwrap();
+        // Make the original executable, as a script would be.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        let ctx = ctx(root.path());
+        let verified = open_read_write(&target, &ctx).unwrap();
+        atomic_replace(&verified, b"#!/bin/sh\nnew\n").unwrap();
+
+        assert_eq!(std::fs::read(&target).unwrap(), b"#!/bin/sh\nnew\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(
+                std::fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+                0o755,
+                "the replacement keeps the original's permissions"
+            );
+        }
+        let residue: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(residue.is_empty(), "no temp files may remain: {residue:?}");
     }
 }

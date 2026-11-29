@@ -3,7 +3,6 @@
 use crate::context::{ToolError, ToolOutput};
 use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
-use std::io::{Seek, SeekFrom, Write as _};
 
 /// Write file contents, creating parent directories if needed.
 #[derive(Debug)]
@@ -86,7 +85,7 @@ impl Tool for WriteTool {
         // Open first, then verify the handle's real path. Truncation happens
         // only after the path the OS resolved has passed the permission check,
         // so a retargeted symlink cannot redirect this write.
-        let mut verified = crate::verified_fs::open_write(&path_buf, &ctx)?;
+        let verified = crate::verified_fs::open_write(&path_buf, &ctx)?;
         let actual = verified.path.clone();
         if let Some(config) = ctx
             .extra
@@ -109,14 +108,7 @@ impl Tool for WriteTool {
             }
         }
 
-        verified
-            .file
-            .set_len(0)
-            .and_then(|()| verified.file.seek(SeekFrom::Start(0)).map(|_| ()))
-            .and_then(|()| verified.file.write_all(content.as_bytes()))
-            .map_err(|e| ToolError::InvalidInput {
-                message: format!("failed to write file: {e}"),
-            })?;
+        crate::verified_fs::atomic_replace(&verified, content.as_bytes())?;
 
         let bytes = content.len();
         // The content just came back in the request, so echoing it would spend
