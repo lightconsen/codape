@@ -45,6 +45,7 @@ pub mod runtime_snapshot;
 pub mod sandbox;
 pub mod sandbox_windows;
 pub mod scheduler;
+pub mod session_id;
 pub mod session_memory;
 pub mod shell_security;
 pub mod state;
