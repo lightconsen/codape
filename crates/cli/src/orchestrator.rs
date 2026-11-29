@@ -3592,10 +3592,22 @@ impl StartupOrchestrator {
         // Write PID file before starting
         daemon::write_pid_file().map_err(|e| anyhow::anyhow!("Failed to write PID file: {e}"))?;
 
-        // Build server config from environment
+        // Build server config from environment. Trim and drop empty entries:
+        // `CODAPE_API_KEYS="k1,"` used to leave an empty string in the list,
+        // which then authenticated any client that sent no token at all
+        // (the exposure check saw only `k1` and allowed a public bind), and
+        // `"a, b"` refused the correctly-spelled `b`. The exposure check
+        // already parses this variable through `ServiceAuth::from_env`;
+        // the daemon must see the same list it does.
         let mut valid_keys: Vec<String> = std::env::var("CODAPE_API_KEYS")
             .ok()
-            .map(|s| s.split(',').map(String::from).collect())
+            .map(|s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
             .unwrap_or_default();
 
         // The listener address and the exposure check come from one place, so
