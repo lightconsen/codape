@@ -20,13 +20,17 @@ pub struct ContextOverflow {
 }
 
 impl ContextOverflow {
-    /// A window learned from the provider, honouring the reported input size
-    /// when it is larger than the stated limit (providers round, and the
-    /// difference is the real headroom).
+    /// A window learned from the provider: the limit it stated.
+    ///
+    /// The reported input size is *not* the window — it is the size the
+    /// provider just rejected, which can be larger than the window
+    /// (`213462 tokens > 200000 maximum`). Learning the rejected size raised
+    /// the window above reality and made the next request more likely to
+    /// overflow again, not less. `actual` is for sizing the cut, and the
+    /// token-ratio calibration reads it separately.
     #[must_use]
-    pub fn learned_window(&self) -> usize {
-        self.actual
-            .map_or(self.limit, |actual| actual.max(self.limit))
+    pub const fn learned_window(&self) -> usize {
+        self.limit
     }
 }
 
@@ -67,13 +71,75 @@ pub fn detect(message: &str) -> Option<ContextOverflow> {
         return Some(overflow);
     }
 
-    // The marker matched but nothing could be parsed. Pair it with the first
-    // plausible token count if there is one; otherwise report zero, which
-    // callers treat as "overflow, limit unknown".
+    if let Some(limit) = parse_stated_limit(&lowered) {
+        return Some(ContextOverflow {
+            actual: None,
+            limit,
+        });
+    }
+
+    // The marker matched but no number is attributable to the limit. The
+    // first number in the sentence is not the limit: callers prefix errors
+    // with their own HTTP status (`API error (400): ...`), and that prefix
+    // used to be learned as a 400-token window and persisted across
+    // sessions. Report zero, which callers treat as "overflow, limit
+    // unknown" — the turn still recovers through compaction.
     Some(ContextOverflow {
         actual: None,
-        limit: first_number(&lowered).unwrap_or(0),
+        limit: 0,
     })
+}
+
+/// Recognise a context-overflow error from the provider's own message.
+///
+/// Detection runs against the raw message the provider sent, not the
+/// `ApiError` Display: the Display prefixes every body with the caller's own
+/// status (`API error (400): ...`), and the fallback reader used to take the
+/// first number in the sentence — the status code — as the context window.
+/// That value was learned, persisted, and kept every later request small
+/// enough to compact again until the user deleted the override by hand.
+#[must_use]
+pub fn detect_from_error(error: &crate::api_client::ApiError) -> Option<ContextOverflow> {
+    use crate::api_client::ApiError;
+    let raw = match error {
+        ApiError::Http(message)
+        | ApiError::Auth(message)
+        | ApiError::AccessPolicy(message)
+        | ApiError::InvalidModel(message)
+        | ApiError::Transport { message, .. }
+        | ApiError::Response { message, .. } => message,
+        ApiError::RetryExhausted {
+            last_error_message, ..
+        } => last_error_message,
+    };
+    detect(raw)
+}
+
+/// Phrases that name the limit itself, with the number that follows.
+const LIMIT_PHRASES: &[&str] = &[
+    "maximum context length is ",
+    "maximum context length of ",
+    "context window is ",
+    "context length is ",
+    "maximum context size is ",
+];
+
+/// `... maximum context length is 128000 tokens ...` — the limit named in
+/// prose, without a `>` comparison.
+///
+/// Matched against the phrase, not "first number in the sentence": the
+/// sentence can open with the caller's own status code, and the measured
+/// input may follow the limit.
+fn parse_stated_limit(message: &str) -> Option<usize> {
+    for phrase in LIMIT_PHRASES {
+        if let Some(position) = message.find(phrase) {
+            let after = &message[position + phrase.len()..];
+            if let Some(limit) = first_number(after) {
+                return Some(limit);
+            }
+        }
+    }
+    None
 }
 
 /// `... <size> > <limit>`, in either of the two shapes providers use:
@@ -164,7 +230,9 @@ mod tests {
         let overflow = detect("prompt is too long: 213462 tokens > 200000 maximum").unwrap();
         assert_eq!(overflow.actual, Some(213_462));
         assert_eq!(overflow.limit, 200_000);
-        assert_eq!(overflow.learned_window(), 213_462);
+        // The rejected size is not the window: learning it raised the window
+        // above reality and made the next request more likely to overflow.
+        assert_eq!(overflow.learned_window(), 200_000);
     }
 
     #[test]
@@ -205,5 +273,29 @@ mod tests {
         assert!(detect("invalid api key").is_none());
         assert!(detect("rate limit exceeded, retry later").is_none());
         assert!(detect("max_tokens must be at least 1").is_none());
+    }
+
+    #[test]
+    fn the_status_code_prefix_is_never_learned_as_a_window() {
+        // The Display form carries the caller's own status in front of the
+        // provider's message; the first number in it used to become the
+        // learned window — 400 tokens, persisted across sessions.
+        let error = crate::api_client::ApiError::Response {
+            status: 400,
+            message: "This model's maximum context length is 128000 tokens. \
+                      However, your messages resulted in 140000 tokens."
+                .into(),
+        };
+        let overflow = detect_from_error(&error).expect("an overflow");
+        assert_eq!(overflow.limit, 128_000);
+
+        // And a body whose limit is not stated at all teaches nothing,
+        // rather than teaching "400".
+        let error = crate::api_client::ApiError::Response {
+            status: 400,
+            message: "input is too long for requested model".into(),
+        };
+        let overflow = detect_from_error(&error).expect("an overflow");
+        assert_eq!(overflow.limit, 0);
     }
 }

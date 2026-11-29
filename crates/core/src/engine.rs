@@ -3007,7 +3007,10 @@ impl QueryEngine {
                 ) =>
             {
                 let message = error.to_string();
-                let overflow = crate::context_overflow::detect(&message);
+                // Parse the provider's own message, not the Display: the
+                // Display's `API error (400): ` prefix used to become the
+                // learned window when the body named no limit.
+                let overflow = crate::context_overflow::detect_from_error(&error);
                 TurnError::ContextOverflow {
                     message,
                     actual: overflow.and_then(|o| o.actual),
@@ -3312,16 +3315,34 @@ impl QueryEngine {
     /// `persist_learned_context_window`), so the next session does not have to
     /// be rejected once to learn the same thing.
     pub fn learn_context_window(&mut self, window: usize) {
-        if window > 0 && self.learned_context_window != Some(window) {
-            tracing::info!(
-                model = %self.model.0,
-                previous = ?self.context_window(),
-                learned = window,
-                "provider reported the real context window"
+        // Two guards against a misread message teaching nonsense:
+        // a real window is at least 4096 tokens (a smaller "window" is a
+        // status code or a fragment of prose), and a lesson may only shrink
+        // the learned value — the size a provider just rejected is not the
+        // window, and taking the larger number re-inflated it after every
+        // overflow.
+        const MIN_PLAUSIBLE_WINDOW: usize = 4096;
+        if window < MIN_PLAUSIBLE_WINDOW {
+            tracing::debug!(
+                window,
+                "not learning a context window below the plausible minimum"
             );
-            self.learned_context_window = Some(window);
-            self.persist_window_override(window);
+            return;
         }
+        if self
+            .learned_context_window
+            .is_some_and(|previous| window >= previous)
+        {
+            return;
+        }
+        tracing::info!(
+            model = %self.model.0,
+            previous = ?self.context_window(),
+            learned = window,
+            "provider reported the real context window"
+        );
+        self.learned_context_window = Some(window);
+        self.persist_window_override(window);
     }
 
     /// Remember a learned window for the next session.
@@ -5559,12 +5580,15 @@ impl QueryEngine {
         options: &SubmitOptions,
         turn_number: u32,
     ) -> Result<(), TurnError> {
-        let TurnError::ContextOverflow { actual, limit, .. } = &error else {
+        let TurnError::ContextOverflow { limit, .. } = &error else {
             return Err(error);
         };
+        // The limit is the lesson; the measured input was the size just
+        // rejected, and learning `max(actual, limit)` raised the window above
+        // reality after every overflow. `learn_context_window` applies its
+        // own plausibility floor and shrink-only rule.
         if *limit > 0 {
-            let learned = actual.map_or(*limit, |a| a.max(*limit));
-            self.learn_context_window(learned);
+            self.learn_context_window(*limit);
         }
         if turn.recovery_count >= self.compact_config.max_recovery_retries {
             tracing::warn!(
@@ -7632,7 +7656,13 @@ impl QueryEngine {
                 // A stream that failed because the prompt does not fit is not
                 // a malformed request: the provider stated its limit, and the
                 // turn can retry after compacting.
-                if let Some(overflow) = crate::context_overflow::detect(&message) {
+                // Parse the provider's own error, not the rendered sentence:
+                // the sentence carries the same Display prefix the blocking
+                // path used to.
+                if let Some(overflow) = stream_failure
+                    .as_ref()
+                    .and_then(crate::context_overflow::detect_from_error)
+                {
                     return Err(TurnError::ContextOverflow {
                         message,
                         actual: overflow.actual,
@@ -15676,9 +15706,12 @@ mod tests {
             .await
             .expect("compacting makes room for the retry");
 
-        // The provider measured 213 462; that is the window this session uses
-        // from now on, not the table's 200 000.
-        assert_eq!(engine.context_window().tokens, 213_462);
+        // The limit is the lesson, not the measured input: 213 462 is the
+        // size the provider just rejected, and learning it as the window
+        // raised the ceiling above reality and made the next request more
+        // likely to overflow again. The stated 200 000 is what the session
+        // uses from now on.
+        assert_eq!(engine.context_window().tokens, 200_000);
         assert!(!engine.context_window().source.is_guess());
     }
 

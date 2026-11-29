@@ -707,9 +707,20 @@ impl PromptCompiler {
                 Self::estimate_tokens(&json)
             }
             crate::types::MessageContent::ToolResult(tr) => {
-                // Estimate tool result JSON
-                let json = serde_json::to_string(tr).unwrap_or_default();
-                Self::estimate_tokens(&json)
+                // The text is estimated from its bytes like any other prose.
+                // The images are NOT: they travel to the model as image
+                // blocks, and their base64 sits inside the JSON — counting
+                // the bytes made a 1 MB screenshot worth ~350k tokens, which
+                // read as "context full" and triggered a destructive
+                // compaction pass before the next request went out. An image
+                // block costs the same wherever it travels, so a tool result
+                // image is estimated like one in a user message.
+                let text_only = crate::types::ToolResult {
+                    images: Vec::new(),
+                    ..tr.clone()
+                };
+                let json = serde_json::to_string(&text_only).unwrap_or_default();
+                Self::estimate_tokens(&json) + tr.images.len() * crate::types::IMAGE_TOKEN_ESTIMATE
             }
             crate::types::MessageContent::Thinking(block) => {
                 Self::estimate_tokens(&block.thinking) + Self::estimate_tokens(&block.signature)
@@ -1130,6 +1141,31 @@ mod tests {
         assert!(
             after.contains("Current branch:"),
             "the branch is still reported: {after}"
+        );
+    }
+
+    #[test]
+    fn a_tool_result_image_costs_an_image_not_its_base64_bytes() {
+        // One 1 MB screenshot rides in the JSON as base64 (~1.4 MB of
+        // characters ≈ 350k tokens at the len/4 heuristic). The same image in
+        // a user message costs `IMAGE_TOKEN_ESTIMATE` — a tool result is the
+        // same block on the wire, and the inflated estimate read as "context
+        // full" and triggered destructive compaction before the next request.
+        let result = crate::types::ToolResult {
+            tool_call_id: "call_1".into(),
+            output: String::new(),
+            is_error: false,
+            images: vec![crate::types::ImageBlock {
+                media_type: "image/png".into(),
+                data: "A".repeat(1_400_000),
+            }],
+        };
+        let estimate = PromptCompiler::estimate_message_content_tokens(
+            &crate::types::MessageContent::ToolResult(result),
+        );
+        assert!(
+            estimate < 5_000,
+            "an image must not cost its base64 bytes: {estimate}"
         );
     }
 }
