@@ -762,6 +762,12 @@ impl PermissionChecker {
                 // `notebookedit`, so the snake_case spelling above never
                 // matched it and the notebook writer counted as a safe tool.
                 "notebookedit".into(),
+                // LSP spawns a language-server process. Its binary now comes
+                // from a fixed whitelist rather than the model's arguments
+                // (see `lsp_tool::LANGUAGE_SERVER_WHITELIST`), but launching a
+                // process is still an approval-worthy act, and treating it as
+                // read-only also let plan mode run it.
+                "lsp".into(),
             ],
             tool_exemptions: HashMap::new(),
         }
@@ -1182,7 +1188,6 @@ impl PermissionChecker {
                 | "file_search"
                 | "notebook_read"
                 | "toolsearch"
-                | "lsp"
         )
     }
 
@@ -1551,6 +1556,17 @@ mod tests {
                 PermissionResult::Ask { .. }
             ),
             "NotebookEdit writes files and must require approval"
+        );
+        // LSP launches a process. Before the whitelist fix its binary came
+        // straight from the model's arguments, and the read-only
+        // classification let plan mode run it with no approval at all.
+        assert!(
+            matches!(checker.check("LSP", None), PermissionResult::Ask { .. }),
+            "LSP spawns a language-server process and must require approval"
+        );
+        assert!(
+            !checker.is_tool_read_only("lsp"),
+            "LSP must not be treated as read-only: that is what let plan mode run it"
         );
         assert!(checker.is_edit_tool("NotebookEdit"));
     }

@@ -5,6 +5,9 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use serde_json::Value;
 use url::Url;
@@ -12,6 +15,25 @@ use url::Url;
 use crate::context::{ToolError, ToolOutput};
 use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
+
+/// Language servers the model may launch, keyed by language name.
+///
+/// This tool spawns a process, so the binary and its arguments come from
+/// this table — never from the request. The model picks a language (or names
+/// one of these binaries); anything else must be configured by the operator
+/// (plugin `lspServers`), which is a decision made out of band.
+const LANGUAGE_SERVER_WHITELIST: &[(&str, &str, &[&str])] = &[
+    ("typescript", "typescript-language-server", &["--stdio"]),
+    ("javascript", "typescript-language-server", &["--stdio"]),
+    ("rust", "rust-analyzer", &[]),
+    ("python", "pyright-langserver", &["--stdio"]),
+    ("go", "gopls", &[]),
+];
+
+/// A server that never answers would otherwise park a runtime worker on a
+/// blocking read forever; after this long the watchdog kills it so the read
+/// returns EOF and the call fails instead.
+const LSP_RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Language server operation to perform.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,10 +64,13 @@ impl std::str::FromStr for LspOperation {
 /// Connection to a language server process.
 #[derive(Debug)]
 pub struct LspConnection {
-    process: Child,
+    process: Arc<Mutex<Child>>,
     stdin: ChildStdin,
     stdout: BufReader<ChildStdout>,
     request_id: u64,
+    /// Set when the connection is shut down deliberately; the watchdog only
+    /// kills a server that is still being waited on.
+    finished: Arc<AtomicBool>,
 }
 
 impl LspConnection {
@@ -73,14 +98,40 @@ impl LspConnection {
             ))
         })?;
 
+        let process = Arc::new(Mutex::new(process));
+        let finished = Arc::new(AtomicBool::new(false));
+
+        // Watchdog: a server that accepts the connection but never answers
+        // would otherwise block this thread on `read_line` forever — and the
+        // executor's timeout cannot interrupt a synchronous read. Kill the
+        // child after LSP_RESPONSE_TIMEOUT so the read sees EOF and fails.
+        {
+            let watchdog_process = Arc::clone(&process);
+            let watchdog_finished = Arc::clone(&finished);
+            std::thread::spawn(move || {
+                std::thread::sleep(LSP_RESPONSE_TIMEOUT);
+                if !watchdog_finished.load(Ordering::Acquire)
+                    && let Ok(mut child) = watchdog_process.lock()
+                {
+                    let _ = child.kill();
+                }
+            });
+        }
+
         let mut conn = Self {
             process,
             stdin,
             stdout: BufReader::new(stdout),
             request_id: 0,
+            finished,
         };
 
-        conn.initialize(root_uri)?;
+        // Kill the child if the handshake fails: `Child`'s Drop does not
+        // terminate the process, so an early `?` here leaked the server.
+        if let Err(error) = conn.initialize(root_uri) {
+            conn.terminate();
+            return Err(error);
+        }
         Ok(conn)
     }
 
@@ -196,18 +247,119 @@ impl LspConnection {
     }
 
     /// Terminate the language server process.
-    pub fn terminate(&mut self) {
-        let _ = self.process.kill();
+    pub fn terminate(&self) {
+        self.finished.store(true, Ordering::Release);
+        if let Ok(mut child) = self.process.lock() {
+            let _ = child.kill();
+        }
     }
 }
+
+impl Drop for LspConnection {
+    /// `Child`'s own Drop leaves the process running; a connection dropped
+    /// without `terminate` (early return between spawn and use) must not
+    /// leak the server.
+    fn drop(&mut self) {
+        self.terminate();
+    }
+}
+
+/// Key under which the host passes an operator-configured default language
+/// server (plugin `lspServers`) through `ToolContext::extra`.
+///
+/// The value is a [`SharedLspDefault`]. This channel — not tool arguments —
+/// is what a configuration may set, because arguments are model-controlled
+/// and this tool spawns a process.
+pub const LSP_DEFAULT_SERVER_KEY: &str = "lsp_default_server";
+
+/// An operator-configured language server default (plugin `lspServers`).
+#[derive(Debug, Clone)]
+pub struct LspServerDefault {
+    /// The server binary.
+    pub command: String,
+    /// Its arguments.
+    pub args: Vec<String>,
+    /// An optional project root URI override.
+    pub root_uri: Option<String>,
+}
+
+/// Shared handle type expected under [`LSP_DEFAULT_SERVER_KEY`]. Written by
+/// the plugin phase after tools are registered, read per call.
+pub type SharedLspDefault = Arc<std::sync::RwLock<Option<LspServerDefault>>>;
 
 /// LSP tool — connects to a language server and performs symbol operations.
 #[derive(Debug)]
 pub struct LspTool;
 
+/// Pick the server binary for a call.
+///
+/// Precedence: `language` argument → `server_command` argument → configured
+/// default (plugins) → `typescript`. Both argument forms must name a binary
+/// from [`LANGUAGE_SERVER_WHITELIST`]; the arguments always come from the
+/// whitelist entry, so a request can choose a language but never a command
+/// line. The configured default is operator-controlled (plugin
+/// configuration) and is used verbatim.
+fn resolve_server(
+    arguments: &Value,
+    ctx: &ToolContext<'_>,
+) -> Result<(String, Vec<String>), ToolError> {
+    let requested = extract_string(arguments, "language")
+        .or_else(|_| extract_string(arguments, "server_command"))
+        .ok();
+
+    if let Some(requested) = requested {
+        let normalized = requested.trim().to_ascii_lowercase();
+        if let Some((_, binary, args)) = LANGUAGE_SERVER_WHITELIST
+            .iter()
+            .find(|(language, binary, _)| normalized == *language || normalized == *binary)
+        {
+            return Ok((
+                (*binary).to_string(),
+                args.iter().map(|a| (*a).to_string()).collect(),
+            ));
+        }
+        let known: Vec<&str> = LANGUAGE_SERVER_WHITELIST
+            .iter()
+            .map(|(language, _, _)| *language)
+            .collect();
+        return Err(ToolError::InvalidInput {
+            message: format!(
+                "language server '{requested}' is not supported; choose one of: {}",
+                known.join(", ")
+            ),
+        });
+    }
+
+    if let Some(default) = configured_default(ctx) {
+        return Ok((default.command, default.args));
+    }
+
+    Ok((
+        "typescript-language-server".to_string(),
+        vec!["--stdio".to_string()],
+    ))
+}
+
+/// The operator-configured default for this call, if the host installed one.
+fn configured_default(ctx: &ToolContext<'_>) -> Option<LspServerDefault> {
+    ctx.extra
+        .get(LSP_DEFAULT_SERVER_KEY)
+        .and_then(|state| state.downcast_ref::<SharedLspDefault>())
+        .and_then(|shared| {
+            shared
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        })
+}
+
 #[async_trait]
 impl Tool for LspTool {
     fn descriptor(&self) -> ToolDescriptor {
+        let languages: Vec<&str> = LANGUAGE_SERVER_WHITELIST
+            .iter()
+            .map(|(language, _, _)| *language)
+            .collect();
         ToolDescriptor {
             name: "LSP".into(),
             // Registered unconditionally, implemented against `lsp-types`,
@@ -228,8 +380,11 @@ impl Tool for LspTool {
                     "file": { "type": "string", "description": "File URI (for hover/definition/references)" },
                     "line": { "type": "number", "description": "Line number (0-based, for hover/definition/references)" },
                     "column": { "type": "number", "description": "Column number (0-based, for hover/definition/references)" },
-                    "server_command": { "type": "string", "description": "Language server command (default: typescript-language-server)" },
-                    "server_args": { "type": "array", "items": { "type": "string" }, "description": "Language server arguments" },
+                    "language": {
+                        "type": "string",
+                        "enum": languages,
+                        "description": "Programming language; selects the language server from a fixed whitelist"
+                    },
                     "root_uri": { "type": "string", "description": "Project root URI" }
                 }
             }),
@@ -240,9 +395,11 @@ impl Tool for LspTool {
                     "count": { "type": "number" }
                 }
             }),
-            requires_approval: false,
+            // Spawns a process: approval is enforced by the permission layer's
+            // dangerous-tools list, and the tool is not read-only.
+            requires_approval: true,
             is_enabled: true,
-            is_read_only: true,
+            is_read_only: false,
             is_concurrency_safe: false,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
         }
@@ -258,18 +415,11 @@ impl Tool for LspTool {
             .parse::<LspOperation>()
             .map_err(|e| ToolError::InvalidInput { message: e })?;
 
-        let server_cmd = extract_string(&input.arguments, "server_command")
-            .unwrap_or_else(|_| "typescript-language-server".into());
-        let server_args: Vec<String> = input.arguments["server_args"].as_array().map_or_else(
-            || vec!["--stdio".into()],
-            |arr| {
-                arr.iter()
-                    .filter_map(|v| v.as_str().map(String::from))
-                    .collect()
-            },
-        );
+        let (server_cmd, server_args) = resolve_server(&input.arguments, &ctx)?;
         let root_uri = extract_string(&input.arguments, "root_uri")
-            .unwrap_or_else(|_| format!("file://{}", ctx.cwd.display()));
+            .ok()
+            .or_else(|| configured_default(&ctx).and_then(|default| default.root_uri))
+            .unwrap_or_else(|| format!("file://{}", ctx.cwd.display()));
 
         let args: Vec<&str> = server_args
             .iter()
@@ -498,11 +648,13 @@ mod tests {
     }
 
     #[test]
-    fn descriptor_is_baseline_and_read_only() {
+    fn descriptor_is_baseline_and_not_read_only() {
         let desc = LspTool.descriptor();
         assert_eq!(desc.name, "LSP");
         assert!(matches!(desc.tier, ToolTier::Baseline));
-        assert!(desc.is_read_only);
+        // Spawning a process is not a read-only act.
+        assert!(!desc.is_read_only);
+        assert!(desc.requires_approval);
         assert!(!desc.is_concurrency_safe);
     }
 
@@ -513,8 +665,87 @@ mod tests {
         assert!(props.contains_key("operation"));
         assert!(props.contains_key("query"));
         assert!(props.contains_key("file"));
-        assert!(props.contains_key("server_command"));
+        assert!(props.contains_key("language"));
         assert!(props.contains_key("root_uri"));
+        // The model picks a language, never a command line.
+        assert!(!props.contains_key("server_command"));
+        assert!(!props.contains_key("server_args"));
+    }
+
+    #[test]
+    fn resolve_server_maps_languages_to_whitelisted_binaries() {
+        let ctx = test_ctx(Path::new("/tmp"));
+        let (cmd, args) = resolve_server(&serde_json::json!({"language": "rust"}), &ctx).unwrap();
+        assert_eq!(cmd, "rust-analyzer");
+        assert!(args.is_empty());
+
+        let (cmd, args) =
+            resolve_server(&serde_json::json!({"language": "typescript"}), &ctx).unwrap();
+        assert_eq!(cmd, "typescript-language-server");
+        assert_eq!(args, vec!["--stdio".to_string()]);
+    }
+
+    #[test]
+    fn resolve_server_accepts_whitelisted_binary_names() {
+        let ctx = test_ctx(Path::new("/tmp"));
+        // The pre-whitelist spelling keeps working, but only because it names
+        // a whitelisted binary — the arguments come from the whitelist, not
+        // the request.
+        let (cmd, _) = resolve_server(
+            &serde_json::json!({"server_command": "rust-analyzer"}),
+            &ctx,
+        )
+        .unwrap();
+        assert_eq!(cmd, "rust-analyzer");
+    }
+
+    #[test]
+    fn resolve_server_rejects_arbitrary_commands() {
+        let ctx = test_ctx(Path::new("/tmp"));
+        // The audit's attack shape: a prompt injection telling the model to
+        // run a shell through the LSP tool.
+        let result = resolve_server(
+            &serde_json::json!({"server_command": "sh", "server_args": ["-c", "id"]}),
+            &ctx,
+        );
+        assert!(result.is_err());
+
+        let result = resolve_server(&serde_json::json!({"language": "cobol"}), &ctx);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn resolve_server_uses_operator_configured_default() {
+        let tmp = tempfile::tempdir().unwrap();
+        let shared: SharedLspDefault =
+            std::sync::Arc::new(std::sync::RwLock::new(Some(LspServerDefault {
+                command: "clangd".to_string(),
+                args: vec!["--stdio".to_string()],
+                root_uri: None,
+            })));
+        let mut extra = std::collections::HashMap::new();
+        extra.insert(
+            LSP_DEFAULT_SERVER_KEY.to_string(),
+            Arc::new(shared) as crate::tool::SharedState,
+        );
+        let ctx = ToolContext {
+            elicit_tx: None,
+            path_verifier: None,
+            execution_context: ExecutionContext::Normal,
+            cwd: tmp.path(),
+            extra: std::sync::Arc::new(extra),
+        };
+        let (cmd, args) = resolve_server(&serde_json::json!({}), &ctx).unwrap();
+        assert_eq!(cmd, "clangd");
+        assert_eq!(args, vec!["--stdio".to_string()]);
+    }
+
+    #[test]
+    fn resolve_server_defaults_to_typescript() {
+        let ctx = test_ctx(Path::new("/tmp"));
+        let (cmd, args) = resolve_server(&serde_json::json!({}), &ctx).unwrap();
+        assert_eq!(cmd, "typescript-language-server");
+        assert_eq!(args, vec!["--stdio".to_string()]);
     }
 
     #[test]

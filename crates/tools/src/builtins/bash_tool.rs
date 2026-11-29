@@ -651,6 +651,7 @@ mod tests {
     use crate::context::ExecutionContext;
     use crate::tool::ToolContext;
     use std::path::Path;
+    use std::sync::Arc;
 
     fn test_ctx(cwd: &Path) -> ToolContext<'_> {
         ToolContext::new(ExecutionContext::Normal, cwd)
@@ -801,7 +802,7 @@ mod tests {
         let mut extra = HashMap::new();
         extra.insert(
             "sandbox_config".to_string(),
-            Box::new(codape_core::sandbox::SandboxConfig {
+            Arc::new(codape_core::sandbox::SandboxConfig {
                 allowed_read_paths: vec![PathBuf::from("/tmp")],
                 allowed_write_paths: vec![PathBuf::from("/tmp")],
                 allow_network: false,
@@ -854,7 +855,7 @@ mod tests {
         let mut extra = HashMap::new();
         extra.insert(
             "sandbox_config".to_string(),
-            Box::new(codape_core::sandbox::SandboxConfig {
+            Arc::new(codape_core::sandbox::SandboxConfig {
                 allowed_read_paths: vec![dir_buf.clone()],
                 allowed_write_paths: vec![dir_buf.clone()],
                 additional_working_dirs: vec![dir_buf],
@@ -912,7 +913,7 @@ mod tests {
         let mut extra = HashMap::new();
         extra.insert(
             "sandbox_config".to_string(),
-            Box::new(codape_core::sandbox::SandboxConfig {
+            Arc::new(codape_core::sandbox::SandboxConfig {
                 allowed_read_paths: vec![dir_buf.clone()],
                 allowed_write_paths: vec![dir_buf.clone()],
                 additional_working_dirs: vec![dir_buf],
@@ -1084,7 +1085,7 @@ mod tests {
         let mut extra = std::collections::HashMap::<String, crate::tool::SharedState>::new();
         extra.insert(
             crate::tool::SESSION_CWD_KEY.to_string(),
-            Box::new(std::sync::Arc::clone(shared)),
+            Arc::new(std::sync::Arc::clone(shared)),
         );
         ToolContext::new(ExecutionContext::Normal, cwd).with_extra(extra)
     }
@@ -1101,7 +1102,7 @@ mod tests {
         let mut extra = std::collections::HashMap::<String, crate::tool::SharedState>::new();
         extra.insert(
             crate::tool::SETTLED_JOBS_KEY.to_string(),
-            Box::new(inbox.clone()),
+            Arc::new(inbox.clone()),
         );
         let ctx = ToolContext::new(ExecutionContext::Normal, dir.path()).with_extra(extra);
 
@@ -1138,7 +1139,7 @@ mod tests {
         let mut extra = std::collections::HashMap::<String, crate::tool::SharedState>::new();
         extra.insert(
             crate::tool::SETTLED_JOBS_KEY.to_string(),
-            Box::new(inbox.clone()),
+            Arc::new(inbox.clone()),
         );
         let ctx = ToolContext::new(ExecutionContext::Normal, dir.path()).with_extra(extra);
 

@@ -430,7 +430,7 @@ fn every_builtin_tool_declares_its_attributes() {
         ("JobKill", false, false, false),
         ("JobList", true, true, false),
         ("JobOutput", true, true, false),
-        ("LSP", true, false, false),
+        ("LSP", false, false, true),
         ("ListDir", true, true, false),
         ("ListMcpPrompts", true, true, false),
         ("ListMcpResources", true, true, false),

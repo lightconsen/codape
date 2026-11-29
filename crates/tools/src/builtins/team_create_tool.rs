@@ -112,7 +112,7 @@ mod tests {
     async fn team_create_returns_id() {
         let handle: Arc<dyn TeamManagerHandle> = Arc::new(StubManager(Mutex::new(0)));
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(TEAM_MANAGER_KEY.into(), Box::new(handle));
+        extra.insert(TEAM_MANAGER_KEY.into(), Arc::new(handle));
         let ctx = ToolContext {
             elicit_tx: None,
             path_verifier: None,

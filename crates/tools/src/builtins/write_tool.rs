@@ -158,6 +158,7 @@ mod tests {
     use crate::context::ExecutionContext;
     use crate::tool::ToolContext;
     use std::path::Path;
+    use std::sync::Arc;
 
     fn test_ctx(cwd: &Path) -> ToolContext<'_> {
         ToolContext::new(ExecutionContext::Normal, cwd)
@@ -177,7 +178,7 @@ mod tests {
         let mut extra = std::collections::HashMap::new();
         extra.insert(
             crate::tool::CHECKPOINT_STORE_KEY.to_string(),
-            Box::new(std::sync::Arc::clone(&store)) as crate::tool::SharedState,
+            Arc::new(std::sync::Arc::clone(&store)) as crate::tool::SharedState,
         );
         let ctx = ToolContext::new(ExecutionContext::Normal, tmp.path()).with_extra(extra);
 

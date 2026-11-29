@@ -96,7 +96,7 @@ mod tests {
     async fn team_delete_succeeds() {
         let handle: Arc<dyn TeamManagerHandle> = Arc::new(StubManager);
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(TEAM_MANAGER_KEY.into(), Box::new(handle));
+        extra.insert(TEAM_MANAGER_KEY.into(), Arc::new(handle));
         let ctx = ToolContext {
             elicit_tx: None,
             path_verifier: None,

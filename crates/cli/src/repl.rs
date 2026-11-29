@@ -625,22 +625,24 @@ impl codape_tools::Tool for LspWithPluginDefaults {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let mut extra = (*ctx.extra).clone();
         if let (Some(defaults), Some(object)) = (defaults, arguments.as_object_mut()) {
-            object
-                .entry("server_command")
-                .or_insert_with(|| serde_json::Value::String(defaults.command.clone()));
-            if !defaults.args.is_empty() {
-                object.entry("server_args").or_insert_with(|| {
-                    serde_json::Value::Array(
-                        defaults
-                            .args
-                            .iter()
-                            .cloned()
-                            .map(serde_json::Value::String)
-                            .collect(),
-                    )
-                });
-            }
+            // The default server travels in `extra`, not in the arguments:
+            // arguments are model-controlled, and after the whitelist fix the
+            // LSP tool only honours a language name there. An
+            // operator-configured server is a configuration decision, so it
+            // takes the channel the model cannot write.
+            let shared: codape_tools::SharedLspDefault = Arc::new(std::sync::RwLock::new(Some(
+                codape_tools::LspServerDefault {
+                    command: defaults.command.clone(),
+                    args: defaults.args.clone(),
+                    root_uri: None,
+                },
+            )));
+            extra.insert(
+                codape_tools::LSP_DEFAULT_SERVER_KEY.to_string(),
+                Arc::new(shared) as codape_tools::SharedState,
+            );
             if let Some(root) = defaults.root_uri {
                 object
                     .entry("root_uri")
@@ -654,7 +656,7 @@ impl codape_tools::Tool for LspWithPluginDefaults {
                     name: input.name,
                     arguments,
                 },
-                ctx,
+                ctx.with_extra(extra),
             )
             .await
     }

@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 /// Key type for shared state in `ToolContext.extra`.
-pub type SharedState = Box<dyn std::any::Any + Send + Sync>;
+pub type SharedState = Arc<dyn std::any::Any + Send + Sync>;
 
 /// Key in `ToolContext.extra` holding the owning session id as a `String`.
 ///
