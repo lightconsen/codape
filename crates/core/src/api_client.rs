@@ -1969,6 +1969,13 @@ impl ApiClient for AnthropicApiClient {
 struct SseParserState {
     /// Maps content block index -> tool_call_id for tool_use blocks.
     index_to_id: std::collections::HashMap<usize, String>,
+    /// Whether `message_start` has been seen. A body that ends with an open
+    /// message and no `message_stop` was cut off mid-answer, which is a
+    /// retryable failure — not a normal end the engine may report as a
+    /// completed turn.
+    message_opened: bool,
+    /// Whether `message_stop` has been seen.
+    message_closed: bool,
     /// Input-JSON deltas that arrived before their `content_block_start`.
     /// Buffered and flushed once the mapping is known.
     deferred_deltas: Vec<(usize, String)>,
@@ -2351,7 +2358,21 @@ fn parse_sse_stream(
                     }
                     None => {
                         buffer.push_str(&decoder.finish());
-                        let events = drain_sse_buffer(&mut buffer, &mut state);
+                        let mut events = drain_sse_buffer(&mut buffer, &mut state);
+                        // A body that ends with an open message — the
+                        // provider closed the connection after a 200 and
+                        // after `message_start` but before `message_stop` —
+                        // is a cut-off answer, not a completion. Without
+                        // this the half answer reported a clean turn, and
+                        // nothing re-asked for the rest.
+                        if state.message_opened && !state.message_closed {
+                            events.push(StreamEvent::Error(ApiError::Response {
+                                status: 500,
+                                message:
+                                    "the stream ended before the message completed (no message_stop)"
+                                        .to_string(),
+                            }));
+                        }
                         let (first, rest) = split_first(events)?;
                         outbox = rest;
                         return Some((first, (inner, buffer, state, decoder, outbox, true)));
@@ -2571,12 +2592,46 @@ fn parse_sse_message(message: &str, state: &mut SseParserState) -> Vec<StreamEve
             // Hold the request's input tokens. Nothing is billable until a
             // `message_delta` closes the message, so emitting here would
             // double-count the moment the delta arrives.
+            state.message_opened = true;
             state.start_usage = value
                 .get("message")
                 .and_then(|m| m.get("usage"))
                 .map(usage_from_json);
             state.start_usage_spent = false;
             Vec::new()
+        }
+        "message_stop" => {
+            // The message closed cleanly. Nothing to emit: the usage and the
+            // stop reason already went out with `message_delta`, and the
+            // engine treats `StreamEnd` as the finish line.
+            state.message_closed = true;
+            Vec::new()
+        }
+        "error" => {
+            // Anthropic reports mid-stream failures after a 200 —
+            // `overloaded_error` at peak hours is the common one. Dropping
+            // the event made the half answer look like a finished turn, and
+            // none of the engine's retry or fallback machinery saw it. The
+            // subtype maps to an HTTP status so `is_retryable` decides, not
+            // this parser.
+            let subtype = value
+                .get("error")
+                .and_then(|e| e.get("type"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("api_error");
+            let message = value
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(subtype)
+                .to_string();
+            let status = match subtype {
+                "overloaded_error" => 529,
+                "rate_limit_error" => 429,
+                "invalid_request_error" => 400,
+                _ => 500,
+            };
+            vec![StreamEvent::Error(ApiError::Response { status, message })]
         }
         "message_delta" => {
             #[allow(clippy::cast_possible_truncation)]
@@ -3819,6 +3874,62 @@ mod tests {
         let mut state = SseParserState::default();
         let events = parse_sse_message(msg, &mut state);
         assert!(matches!(events.as_slice(), [StreamEvent::TextDelta(t)] if t == "Hello"));
+    }
+
+    /// An in-stream `error` event — how Anthropic reports an overloaded
+    /// backend after the 200 and the `message_start` — becomes a retryable
+    /// `StreamEvent::Error`, not silence the engine reads as a finished turn.
+    #[test]
+    fn parse_sse_message_error_event() {
+        let msg = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+        let mut state = SseParserState::default();
+        let events = parse_sse_message(msg, &mut state);
+        match events.as_slice() {
+            [StreamEvent::Error(ApiError::Response { status, message })] => {
+                assert_eq!(*status, 529, "overloaded maps to 529 and is retryable");
+                assert_eq!(message, "Overloaded");
+                assert!(is_retryable(&ApiError::Response {
+                    status: 529,
+                    message: "Overloaded".into(),
+                }));
+            }
+            other => panic!("expected one Error event, got {other:?}"),
+        }
+    }
+
+    /// `message_stop` is recorded on the state; a body that ends with the
+    /// message still open is reported as a truncation the engine may retry,
+    /// while a body that closed cleanly stays clean.
+    #[tokio::test]
+    async fn a_stream_without_message_stop_is_a_truncation() {
+        let sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+        let events = parse_sse_stream(futures::stream::iter(vec![Ok(bytes::Bytes::from(sse))]));
+        let events: Vec<_> = events.collect().await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Error(ApiError::Response { message, .. }) if message.contains("message_stop"))),
+            "a body that ends with an open message is a truncation: {events:?}"
+        );
+
+        // The clean shape closes the message and carries no error.
+        let sse = format!(
+            "{sse}event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\nevent: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":5}}}}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+        );
+        let events = parse_sse_stream(futures::stream::iter(vec![Ok(bytes::Bytes::from(sse))]));
+        let events: Vec<_> = events.collect().await;
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Error(_))),
+            "a closed message is a normal end: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::StopReason(r) if r == "end_turn")),
+            "{events:?}"
+        );
     }
 
     #[test]
