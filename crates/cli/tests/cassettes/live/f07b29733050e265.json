@@ -1,10 +1,10 @@
 {
-  "key": "0eb72e831281a643",
+  "key": "f07b29733050e265",
   "responses": [
     {
       "status": 200,
       "content_type": "application/json",
-      "body": "{\"id\":\"1818ad8d-f350-4c4d-840d-ff2642e5bd4d\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"The user asked me to remember the secret word 'apple' and to just say 'ok'. Now they're asking what the secret word was. I should reply with just the word: apple.\",\"signature\":\"1818ad8d-f350-4c4d-840d-ff2642e5bd4d\"},{\"type\":\"text\",\"text\":\"apple\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":4494,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":41,\"service_tier\":\"standard\"}}"
+      "body": "{\"id\":\"0609ded6-e3b0-4527-ab56-a5d280f2f73f\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"0609ded6-e3b0-4527-ab56-a5d280f2f73f\"},{\"type\":\"text\",\"text\":\"pong\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":4469,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":3,\"service_tier\":\"standard\"}}"
     }
   ],
   "request": {
@@ -13,26 +13,10 @@
     "messages": [
       {
         "role": "user",
-        "content": "Remember the secret word is 'apple'. Just say 'ok'."
-      },
-      {
-        "role": "assistant",
-        "content": [
-          {
-            "type": "thinking"
-          },
-          {
-            "type": "text",
-            "text": "ok"
-          }
-        ]
-      },
-      {
-        "role": "user",
         "content": [
           {
             "type": "text",
-            "text": "What was the secret word I asked you to remember? Reply with just the word."
+            "text": "Say exactly the word 'pong' and nothing else."
           }
         ]
       }
@@ -514,16 +498,16 @@
               "type": "number",
               "description": "Column number (0-based, for hover/definition/references)"
             },
-            "server_command": {
+            "language": {
               "type": "string",
-              "description": "Language server command (default: typescript-language-server)"
-            },
-            "server_args": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "Language server arguments"
+              "enum": [
+                "typescript",
+                "javascript",
+                "rust",
+                "python",
+                "go"
+              ],
+              "description": "Programming language; selects the language server from a fixed whitelist"
             },
             "root_uri": {
               "type": "string",
