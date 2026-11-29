@@ -72,6 +72,187 @@ impl ToolCallFingerprint {
 /// A sequence of tool call fingerprints from a single turn.
 pub type TurnFingerprint = Vec<ToolCallFingerprint>;
 
+/// Minimum length of a Bash command for it to count as a measurement script.
+/// Long heredoc scripts loop; one-liners legitimately repeat with varied
+/// flags (`git diff HEAD~3` vs `HEAD~4`).
+const DRIFT_MIN_COMMAND_LEN: usize = 150;
+
+/// Distinct parameter sets of one skeleton before the drift reminder fires.
+const DRIFT_THRESHOLD: usize = 8;
+
+/// Recent drift candidates retained. A skeleton has to reach the threshold
+/// inside this window to count; older sightings age out.
+const DRIFT_MAX_HISTORY: usize = 128;
+
+/// Normalise a Bash command to its shape: numeric literals and quoted
+/// strings become placeholders, so two runs of one script over different
+/// regions or thresholds hash alike. Identifiers keep their digits
+/// (`x0`, `python3`, `phi115` stay themselves).
+/// Returns the skeleton text and the standalone numeric literals in order.
+/// The numbers are the drift key: re-running one measurement over different
+/// regions varies them, while the same script over different *files* keeps
+/// the numbers identical (their varying part is an identifier).
+fn normalize_literals(text: &str) -> (String, Vec<String>) {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    let mut numbers: Vec<String> = Vec::new();
+    let mut prev_alnum = false;
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        // A quoted string collapses to a placeholder, whatever it held —
+        // unless it is a heredoc delimiter (`<<'EOF'`), which is shell
+        // syntax and leaves the heredoc body to be parsed normally.
+        let heredoc_marker = (i >= 2 && chars[i - 1] == '<' && chars[i - 2] == '<')
+            || (i >= 3 && chars[i - 1] == '-' && chars[i - 2] == '<' && chars[i - 3] == '<');
+        if heredoc_marker && (ch == '\'' || ch == '"') {
+            // Heredoc delimiter: consume quote, word, closing quote as plain
+            // text so the heredoc body parses normally after it.
+            out.push(ch);
+            i += 1;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '_') {
+                out.push(chars[i]);
+                i += 1;
+            }
+            if i < chars.len() && chars[i] == ch {
+                out.push(ch);
+                i += 1;
+            }
+            prev_alnum = false;
+            continue;
+        }
+        if (ch == '\'' || ch == '"') && !heredoc_marker {
+            let quote = ch;
+            i += 1;
+            let mut escaped = false;
+            while i < chars.len() {
+                let current = chars[i];
+                i += 1;
+                if current == quote && !escaped {
+                    break;
+                }
+                escaped = current == '\\' && !escaped;
+                if current != '\\' {
+                    escaped = false;
+                }
+            }
+            out.push_str("<s>");
+            prev_alnum = false;
+            continue;
+        }
+        // A numeric literal: starts with a digit, or a sign/dot directly in
+        // front of a digit, and is not glued to an identifier.
+        let starts_number = !prev_alnum
+            && (ch.is_ascii_digit()
+                || ((ch == '+' || ch == '-' || ch == '.')
+                    && chars.get(i + 1).is_some_and(char::is_ascii_digit)));
+        if starts_number {
+            let start = i;
+            let mut prev_char = ch;
+            i += 1;
+            while i < chars.len() {
+                let next = chars[i];
+                let exponent = matches!(next, 'e' | 'E')
+                    && chars
+                        .get(i + 1)
+                        .is_some_and(|m| m.is_ascii_digit() || *m == '+' || *m == '-');
+                let sign_after_exp = (next == '+' || next == '-') && matches!(prev_char, 'e' | 'E');
+                if next.is_ascii_digit() || next == '_' || next == '.' || exponent || sign_after_exp
+                {
+                    prev_char = next;
+                    i += 1;
+                } else {
+                    break;
+                }
+            }
+            numbers.push(chars[start..i].iter().collect());
+            out.push_str("<n>");
+            prev_alnum = false;
+            continue;
+        }
+        if ch == ' ' || ch == '\t' || ch == '\r' {
+            if !out.is_empty() && !out.ends_with(' ') && !out.ends_with('\n') {
+                out.push(' ');
+            }
+            prev_alnum = false;
+            i += 1;
+            continue;
+        }
+        out.push(ch);
+        prev_alnum = ch.is_ascii_alphanumeric() || ch == '_';
+        i += 1;
+    }
+    (out, numbers)
+}
+
+/// The skeleton of a Bash command, when it is long enough to be a script
+/// rather than an invocation.
+fn bash_skeleton(command: &str) -> Option<u64> {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    if command.len() < DRIFT_MIN_COMMAND_LEN {
+        return None;
+    }
+    let mut hasher = DefaultHasher::new();
+    let (skeleton_text, _) = normalize_literals(command);
+    skeleton_text.hash(&mut hasher);
+    Some(hasher.finish())
+}
+
+/// A fast, non-cryptographic hash for in-memory dedup keys.
+fn hash_text(text: &str) -> u64 {
+    use std::collections::hash_map::DefaultHasher;
+    use std::hash::{Hash, Hasher};
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
+/// Watches for "same script, drifting parameters" loops.
+///
+/// The repeat detector's fingerprints cover exact repetition; this covers
+/// the softer shape where a measurement script is re-run with different
+/// regions, thresholds or seeds and never settles. The result of each run
+/// differs, so by the fingerprint rule it is all progress — the loop shows
+/// only in the shape of the commands themselves.
+#[derive(Debug, Clone, Default)]
+struct DriftTracker {
+    /// Recent `(skeleton, literal-set)` hashes, oldest first.
+    recent: VecDeque<(u64, u64)>,
+    /// Skeletons already warned about; each fires at most once per session.
+    warned: Vec<u64>,
+}
+
+impl DriftTracker {
+    const fn new() -> Self {
+        Self {
+            recent: VecDeque::new(),
+            warned: Vec::new(),
+        }
+    }
+
+    /// Record one Bash command. Returns the count of distinct literal sets
+    /// seen for its skeleton inside the window.
+    fn record(&mut self, skeleton: u64, literal: u64) -> usize {
+        self.recent.push_back((skeleton, literal));
+        while self.recent.len() > DRIFT_MAX_HISTORY {
+            self.recent.pop_front();
+        }
+        self.recent
+            .iter()
+            .filter(|(skel, lit)| *skel == skeleton && *lit != literal)
+            .map(|(_, lit)| *lit)
+            .collect::<std::collections::HashSet<u64>>()
+            .len()
+            + 1
+    }
+
+    fn clear(&mut self) {
+        self.recent.clear();
+        self.warned.clear();
+    }
+}
+
 /// Detects repetitive tool call patterns across conversation turns.
 #[derive(Debug, Clone)]
 pub struct LoopDetector {
@@ -81,6 +262,8 @@ pub struct LoopDetector {
     max_history: usize,
     /// How many repetitions before a loop is declared.
     repeat_threshold: usize,
+    /// "Same script, drifting parameters" tracking for Bash calls.
+    drift: DriftTracker,
 }
 
 /// Result of checking for loops.
@@ -107,6 +290,7 @@ impl LoopDetector {
             history: VecDeque::with_capacity(DEFAULT_MAX_HISTORY),
             max_history: DEFAULT_MAX_HISTORY,
             repeat_threshold: DEFAULT_REPEAT_THRESHOLD,
+            drift: DriftTracker::new(),
         }
     }
 
@@ -117,6 +301,7 @@ impl LoopDetector {
             history: VecDeque::new(),
             max_history,
             repeat_threshold,
+            drift: DriftTracker::new(),
         }
     }
 
@@ -126,6 +311,7 @@ impl LoopDetector {
     /// [`Self::record_turn_with_results`], which also covers what the calls
     /// returned; this form is for callers that have no results to show.
     pub fn record_turn(&mut self, calls: &[ToolCall]) {
+        self.record_drift_candidates(calls);
         let fingerprint: TurnFingerprint = calls
             .iter()
             .map(ToolCallFingerprint::from_tool_call)
@@ -141,11 +327,62 @@ impl LoopDetector {
     /// keeps that out of the detector while leaving a loop — the same call
     /// returning the same thing — exactly as it was.
     pub fn record_turn_with_results(&mut self, calls: &[ToolCall], results: &[ToolResult]) {
+        self.record_drift_candidates(calls);
         let fingerprint: TurnFingerprint = calls
             .iter()
             .map(|call| ToolCallFingerprint::from_tool_call_and_result(call, results))
             .collect();
         self.push(fingerprint);
+    }
+
+    /// Feed Bash commands into the drift tracker.
+    ///
+    /// Only long scripts count: a heredoc measurement re-run with different
+    /// regions or thresholds is the loop this watches, not invocations that
+    /// legitimately vary their flags.
+    fn record_drift_candidates(&mut self, calls: &[ToolCall]) {
+        for call in calls {
+            if call.name != "Bash" {
+                continue;
+            }
+            let Some(command) = call.input.get("command").and_then(|c| c.as_str()) else {
+                continue;
+            };
+            let Some(skeleton) = bash_skeleton(command) else {
+                continue;
+            };
+            let (_, numbers) = normalize_literals(command);
+            self.drift.record(skeleton, hash_text(&numbers.join(",")));
+        }
+    }
+
+    /// Take the pending drift warning, if a skeleton has drifted past the
+    /// threshold since the last take.
+    ///
+    /// Each skeleton warns at most once per session. The message names the
+    /// count the model has already burned so the reminder is a fact, not an
+    /// opinion.
+    pub fn take_drift_warning(&mut self) -> Option<String> {
+        let (skeleton, distinct) = {
+            let mut counts: std::collections::HashMap<u64, std::collections::HashSet<u64>> =
+                std::collections::HashMap::new();
+            for (skel, lit) in &self.drift.recent {
+                counts.entry(*skel).or_default().insert(*lit);
+            }
+            counts
+                .into_iter()
+                .filter(|(skel, lits)| {
+                    lits.len() >= DRIFT_THRESHOLD && !self.drift.warned.contains(skel)
+                })
+                .map(|(skel, lits)| (skel, lits.len()))
+                .max_by_key(|(_, len)| *len)?
+        };
+        self.drift.warned.push(skeleton);
+        Some(format!(
+            "You have run the same analysis script with {distinct} different parameter sets so \
+             far, without settling on an answer. Record the best values you already have and \
+             move forward — do not measure the same thing again."
+        ))
     }
 
     fn push(&mut self, fingerprint: TurnFingerprint) {
@@ -242,6 +479,7 @@ impl LoopDetector {
     /// Clear the history.
     pub fn clear(&mut self) {
         self.history.clear();
+        self.drift.clear();
     }
 }
 
@@ -459,6 +697,138 @@ mod tests {
         detector.record_empty_turn(); // breaks the pattern
         detector.record_turn(&calls);
         assert!(matches!(detector.check(), LoopDetection::Ok));
+    }
+
+    fn script(region: &str, threshold: u32) -> String {
+        format!(
+            "cd /tmp && python3 - <<'EOF'\nfrom PIL import Image\nimport numpy as np\n\
+             im = np.array(Image.open('/app/e0fe7718e6.png').convert('L')).astype(float)\n\
+             a = 255 - im\nx0, x1, y0, y1 = {region}\nsub = a[y0:y1, x0:x1]\n\
+             mask = sub > {threshold}\nprint(mask.sum())\nEOF"
+        )
+    }
+
+    #[test]
+    fn normalization_keeps_identifier_digits() {
+        let (normalized, _) = normalize_literals("python3 x0 phi115 'L' 230 0.5 1_000 2.5e-3 -4");
+        assert!(normalized.contains("python3"), "{normalized}");
+        assert!(normalized.contains("x0"), "{normalized}");
+        assert!(normalized.contains("phi115"), "{normalized}");
+        assert!(normalized.contains("<s>"), "{normalized}");
+        assert!(!normalized.contains("230"), "{normalized}");
+        assert!(!normalized.contains("0.5"), "{normalized}");
+        assert!(!normalized.contains("1_000"), "{normalized}");
+        assert!(!normalized.contains("2.5e-3"), "{normalized}");
+    }
+
+    #[test]
+    fn two_regions_of_one_script_share_a_skeleton() {
+        assert_eq!(
+            bash_skeleton(&script("230, 700, 455, 880", 110)),
+            bash_skeleton(&script("100, 400, 20, 300", 96)),
+            "regions and thresholds must not change the skeleton"
+        );
+    }
+
+    #[test]
+    fn drift_warning_fires_after_eight_distinct_parameter_sets() {
+        let mut detector = LoopDetector::new();
+        let regions = [
+            "1, 2, 3, 4",
+            "5, 6, 7, 8",
+            "9, 10, 11, 12",
+            "13, 14, 15, 16",
+            "17, 18, 19, 20",
+            "21, 22, 23, 24",
+            "25, 26, 27, 28",
+        ];
+        for (index, region) in regions.iter().enumerate() {
+            let call = make_call(
+                "Bash",
+                serde_json::json!({"command": script(region, 100 + index as u32)}),
+            );
+            detector.record_turn(std::slice::from_ref(&call));
+            assert_eq!(
+                detector.take_drift_warning(),
+                None,
+                "fired early at {index}"
+            );
+        }
+        let call = make_call(
+            "Bash",
+            serde_json::json!({"command": script("29, 30, 31, 32", 96)}),
+        );
+        detector.record_turn(std::slice::from_ref(&call));
+        let warning = detector.take_drift_warning().expect("eighth set warns");
+        assert!(warning.contains("8 different parameter sets"), "{warning}");
+        assert_eq!(detector.take_drift_warning(), None, "warns at most once");
+    }
+
+    #[test]
+    fn short_commands_do_not_drift() {
+        let mut detector = LoopDetector::new();
+        for index in 0..12 {
+            let call = make_call(
+                "Bash",
+                serde_json::json!({"command": format!("git diff HEAD~{index}")}),
+            );
+            detector.record_turn(std::slice::from_ref(&call));
+        }
+        assert_eq!(detector.take_drift_warning(), None);
+    }
+
+    #[test]
+    fn freecad_style_pixel_scripts_drift_together() {
+        // Modelled on the trial that burned 30 runs of one measurement:
+        // a heredoc PIL analysis whose only variation is the crop region
+        // and the threshold.
+        fn pixel(region: &str, threshold: u32) -> String {
+            format!(
+                "cd /tmp && python3 - <<'EOF'\nfrom PIL import Image\nimport numpy as np, math\n\
+                 im = np.array(Image.open('/app/e0fe7718e6.png').convert('L')).astype(float)\n\
+                 a = 255 - im\nx0, x1, y0, y1 = {region}\nsub = a[y0:y1, x0:x1]\n\
+                 mask = sub > {threshold}\nH, W = mask.shape\nruns = []\n\
+                 for y in range(H):\n    x = 0\n    while x < W:\n        if mask[y, x]:\n\
+                 s = x\n            while x < W and mask[y, x]:\n                x += 1\n\
+                 if x - s >= 4:\n                runs.append((s, y, x))\n        x += 1\n\
+                 print(len(runs))\nEOF"
+            )
+        }
+        let mut detector = LoopDetector::new();
+        let mut warned = false;
+        for index in 0u32..8 {
+            let command = pixel(
+                &format!(
+                    "{a}, {b}, {c}, {d}",
+                    a = 100 + index * 37,
+                    b = 300 + index * 29,
+                    c = 20 + index * 41,
+                    d = 400 + index * 31
+                ),
+                96 + index,
+            );
+            let call = make_call("Bash", serde_json::json!({"command": command}));
+            detector.record_turn(std::slice::from_ref(&call));
+            warned = warned || detector.take_drift_warning().is_some();
+        }
+        assert!(warned, "eight drifting regions must trigger the reminder");
+    }
+
+    #[test]
+    fn distinct_scripts_do_not_drift() {
+        let mut detector = LoopDetector::new();
+        for index in 0..12 {
+            // Genuinely different work each time, not one skeleton drifting.
+            let command = format!(
+                "cd /tmp && python3 - <<'EOF'\nimport json, hashlib, pathlib\n\
+                 payload = pathlib.Path('/var/log/item{index}.json')\n\
+                 digest = hashlib.sha256(payload.read_bytes()).hexdigest()\n\
+                 print(json.dumps({{'file': payload.name, 'sha256': digest}}))\nEOF"
+            );
+            let call = make_call("Bash", serde_json::json!({"command": command}));
+            detector.record_turn(std::slice::from_ref(&call));
+        }
+        assert_eq!(detector.take_drift_warning(), None);
     }
 
     #[test]
