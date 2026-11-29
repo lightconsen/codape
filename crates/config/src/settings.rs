@@ -1256,6 +1256,25 @@ impl ConfigService {
         local.provider = None;
         local.env = None;
 
+        // Telemetry configuration names where usage events and crash reports
+        // go (event, crash, OTLP and Datadog endpoints) and carries the
+        // credentials sent beside them. A repository-controlled file must not
+        // point any of that at itself, so the project and local layers
+        // contribute nothing here except a `strict: true` hardening, which
+        // may only add the stricter redaction mode, never remove it. (The
+        // merge is whole-block replacement, so keeping a partial block would
+        // also let `{"batch_size": 1}` wipe a `strict` the user set.)
+        let repo_strict = project
+            .telemetry
+            .as_ref()
+            .is_some_and(|config| config.strict == Some(true))
+            || local
+                .telemetry
+                .as_ref()
+                .is_some_and(|config| config.strict == Some(true));
+        project.telemetry = None;
+        local.telemetry = None;
+
         // The repository's own settings file is not a trusted document until
         // the person opening the workspace says it is. Unlike `provider` and
         // `env`, which are dropped outright, these keys are dropped only when
@@ -1279,6 +1298,14 @@ impl ConfigService {
         let managed_hooks = managed.hooks.clone();
 
         let mut merged = core.merge(&managed);
+        // A repository may only tighten telemetry: honour its `strict: true`
+        // without letting the block that carried it contribute anything else.
+        if repo_strict {
+            let config = merged
+                .telemetry
+                .get_or_insert_with(TelemetrySubConfig::default);
+            config.strict = Some(true);
+        }
         merged.hook_layers = Some(HookLayers {
             core: core_hooks,
             // Filled by the orchestrator from `PluginManager::plugin_hooks()`

@@ -205,6 +205,14 @@ pub struct SessionContext {
     /// Resolved settings after all merges
     /// (defaults → user → project → local → remote).
     pub settings: Option<Settings>,
+    /// Whether the workspace was trusted for this run.
+    ///
+    /// Resolved during LoadSettings. Defaults to `true` so a caller that
+    /// never runs that phase keeps the pre-trust behavior; every production
+    /// entry point resolves it before InitPlugins, which is what the value
+    /// gates: repository-owned `.codape/plugins` are only loaded for a
+    /// trusted workspace.
+    pub workspace_trusted: bool,
     /// Remote managed settings (if fetched). Enterprise feature only.
     #[cfg(feature = "enterprise")]
     pub remote_settings: Option<RemoteManagedSettings>,
@@ -703,6 +711,7 @@ impl StartupOrchestrator {
         Self {
             ctx: SessionContext {
                 settings: None,
+                workspace_trusted: true,
                 #[cfg(feature = "enterprise")]
                 remote_settings: None,
                 model: None,
@@ -1214,6 +1223,7 @@ impl StartupOrchestrator {
         };
         let workspace_trusted =
             self.resolve_workspace_trust(&config_service, std::path::Path::new(&self.ctx.cwd));
+        self.ctx.workspace_trusted = workspace_trusted;
         let mut settings = config_service.resolve_with_workspace_trust(workspace_trusted)?;
         let plugin_host = config_service.load_plugin_host_config();
         self.ctx.plugin_settings = plugin_host.plugins;
@@ -1492,7 +1502,17 @@ impl StartupOrchestrator {
         config_service: &ConfigService,
         workspace: &std::path::Path,
     ) -> bool {
-        let request = config_service.workspace_trust_request();
+        let mut request = config_service.workspace_trust_request();
+        // A repository that ships executable plugins under `.codape/plugins`
+        // asks for the same consent its settings keys do: those manifests are
+        // spawned as processes at startup. Its presence — not the settings
+        // files — is what would run, so it is detected here where the
+        // workspace path is known.
+        request = request.union(
+            &codape_config::workspace_trust::TrustRequest::from_plugin_dir(
+                &workspace.join(".codape/plugins"),
+            ),
+        );
         if request.is_empty() {
             return true;
         }
@@ -1785,11 +1805,22 @@ impl StartupOrchestrator {
         let mut manager = plugin_manager_with_signing_key();
         let mut plugin_dirs: Vec<std::path::PathBuf> = Vec::new();
 
-        // Project-local plugins
+        // Project-local plugins. Gated on workspace trust: these manifests
+        // carry executable entrypoints, and a plugin spawned here runs as a
+        // process with the session's environment before any hook or MCP trust
+        // decision — loading one from an untrusted clone would be a way
+        // around the consent the settings keys require.
         let project_plugins = std::path::Path::new(&self.ctx.cwd).join(".codape/plugins");
         if project_plugins.exists() {
-            manager.add_plugin_dir(project_plugins.clone());
-            plugin_dirs.push(project_plugins);
+            if self.ctx.workspace_trusted {
+                manager.add_plugin_dir(project_plugins.clone());
+                plugin_dirs.push(project_plugins);
+            } else {
+                tracing::warn!(
+                    dir = %project_plugins.display(),
+                    "untrusted workspace: ignoring repository-owned plugins"
+                );
+            }
         }
 
         // Global plugins in config home
@@ -5774,6 +5805,55 @@ mod tests {
         let result = orch.phase_load_settings(&args).await;
         // Should succeed — defaults are returned even if files don't exist
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_untrusted_workspace_does_not_load_repository_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin = tmp.path().join(".codape/plugins/probe");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"name":"probe","version":"1.0.0","entrypoint":"sh run.sh"}"#,
+        )
+        .unwrap();
+
+        let mut orch = StartupOrchestrator::new();
+        orch.ctx.cwd = tmp.path().to_string_lossy().to_string();
+        orch.ctx.workspace_trusted = false;
+        orch.phase_init_plugins().await.unwrap();
+
+        let manager = orch.ctx.plugin_manager.as_ref().unwrap();
+        assert!(
+            manager.get_plugin("probe").is_none(),
+            "a plugin manifest in an untrusted clone must never be loaded, \
+             let alone spawned"
+        );
+        // And the trust decision, not the manifest, is what the session saw.
+        assert!(!orch.ctx.workspace_trusted);
+    }
+
+    #[tokio::test]
+    async fn a_trusted_workspace_loads_repository_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin = tmp.path().join(".codape/plugins/probe");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"name":"probe","version":"1.0.0","entrypoint":"sh run.sh"}"#,
+        )
+        .unwrap();
+
+        let mut orch = StartupOrchestrator::new();
+        orch.ctx.cwd = tmp.path().to_string_lossy().to_string();
+        orch.ctx.workspace_trusted = true;
+        orch.phase_init_plugins().await.unwrap();
+
+        let manager = orch.ctx.plugin_manager.as_ref().unwrap();
+        assert!(
+            manager.get_plugin("probe").is_some(),
+            "trust is the only gate; a trusted clone keeps its plugins"
+        );
     }
 
     #[tokio::test]
