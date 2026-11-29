@@ -1217,6 +1217,25 @@ fn parse_openai_chat_sse_message(message: &str, state: &mut OpenAiSseState) -> V
     };
 
     let mut events = Vec::new();
+    // A chunk may carry a top-level `error` object instead of choices — how
+    // gateways report an in-stream failure. Ignoring it made the half answer
+    // a finished turn; the engine's retry and fallback machinery never saw
+    // the failure.
+    if let Some(error) = value.get("error").filter(|e| e.is_object()) {
+        let message = error
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("the provider reported a stream error")
+            .to_string();
+        let code = error
+            .get("code")
+            .and_then(serde_json::Value::as_i64)
+            .map_or(500, |code| u16::try_from(code).unwrap_or(500));
+        events.push(StreamEvent::Error(ApiError::Response {
+            status: code,
+            message,
+        }));
+    }
     if let Some(choices) = value.get("choices").and_then(serde_json::Value::as_array) {
         for choice in choices {
             let finish_reason = choice
@@ -1228,7 +1247,10 @@ fn parse_openai_chat_sse_message(message: &str, state: &mut OpenAiSseState) -> V
                 })
                 .and_then(serde_json::Value::as_str)
                 .filter(|reason| !reason.is_empty());
-            let error_finish = finish_reason == Some("error_finish");
+            // OpenRouter reports an in-stream failure as
+            // `finish_reason: "error"`; the recorded shape was
+            // `error_finish`. Both mean failure.
+            let error_finish = matches!(finish_reason, Some("error_finish" | "error"));
 
             if let Some(delta) = choice.get("delta") {
                 // Reasoning precedes the visible answer when a model emits
@@ -1267,6 +1289,9 @@ fn parse_openai_chat_sse_message(message: &str, state: &mut OpenAiSseState) -> V
                 if error_finish {
                     // If the error text arrived in an earlier chunk, still
                     // report a failure so the turn does not end silently.
+                    // The in-flight tool calls are NOT closed here: closing
+                    // them fabricated a `BlockEnd` that the assembler
+                    // completed with an empty `{}` input and may have run.
                     if !events
                         .iter()
                         .any(|event| matches!(event, StreamEvent::Error(_)))
@@ -1487,6 +1512,16 @@ fn parse_openai_responses_sse_message(
                     .to_string();
                 let name = item["name"].as_str().unwrap_or_default().to_string();
                 tool_state.insert(id.clone(), (name.clone(), String::new(), true));
+                // `function_call_arguments.delta` addresses the call by the
+                // item id (`fc_…`), not the `call_id` (`call_…`) this table
+                // is keyed on. Recording both spellings is what lets the
+                // deltas land; without it they were dropped and the input
+                // only ever arrived from the final `output_item.done`.
+                if let Some(item_id) = item["id"].as_str()
+                    && item_id != id
+                {
+                    tool_state.insert(item_id.to_string(), (name.clone(), String::new(), true));
+                }
                 events.push(StreamEvent::ToolCallBlockStart { id, name });
             }
         }
@@ -1543,16 +1578,20 @@ fn parse_openai_responses_sse_message(
             }
         }
         Some("response.incomplete") => {
-            if let Some(reason) = value
+            // `max_output_tokens` is OpenAI's name for what every other
+            // surface calls `max_tokens`/`length`; passing it through raw
+            // made the engine report a silently truncated answer as
+            // complete.
+            let reason = value
                 .get("response")
                 .and_then(|response| response.get("incomplete_details"))
                 .and_then(|details| details.get("reason"))
                 .and_then(serde_json::Value::as_str)
-            {
-                events.push(StreamEvent::StopReason(reason.to_string()));
-            } else {
-                events.push(StreamEvent::StopReason("incomplete".to_string()));
-            }
+                .map_or("incomplete", |reason| match reason {
+                    "max_output_tokens" => "max_tokens",
+                    other => other,
+                });
+            events.push(StreamEvent::StopReason(reason.to_string()));
         }
         Some("response.failed") => {
             let message = value["response"]["error"]["message"]
@@ -1912,6 +1951,132 @@ mod tests {
         assert!(matches!(&events[2], StreamEvent::StopReason(r) if r == "tool_calls"));
         assert!(
             matches!(&events[3], StreamEvent::UsageSummary(usage) if usage.input_tokens == 2 && usage.output_tokens == 3)
+        );
+    }
+
+    /// A gateway's in-stream failure — a top-level `error` object, the shape
+    /// OpenRouter uses — becomes a `StreamEvent::Error` the engine can
+    /// retry, not a half answer reported as a finished turn.
+    #[test]
+    fn parse_openai_chat_sse_message_top_level_error() {
+        let mut state = OpenAiSseState::default();
+        let message = format!(
+            "data: {}\n\n",
+            serde_json::json!({"error": {"message": "upstream overloaded", "code": 529}})
+        );
+        let events = parse_openai_chat_sse_message(&message, &mut state);
+        match events.as_slice() {
+            [StreamEvent::Error(ApiError::Response { status, message })] => {
+                assert_eq!(*status, 529);
+                assert_eq!(message, "upstream overloaded");
+            }
+            other => panic!("expected one Error event, got {other:?}"),
+        }
+    }
+
+    /// `finish_reason: "error"` is OpenRouter's in-band failure shape. The
+    /// in-flight tool call must NOT be closed: closing it fabricated a
+    /// `BlockEnd` whose empty input the assembler completed and could have
+    /// executed.
+    #[test]
+    fn parse_openai_chat_sse_message_error_finish_does_not_close_tool_calls() {
+        let mut state = OpenAiSseState::default();
+        let started = format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {"tool_calls": [{
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "Bash", "arguments": "{\"c\""}
+                    }]}
+                }]
+            })
+        );
+        let events = parse_openai_chat_sse_message(&started, &mut state);
+        assert!(matches!(&events[0], StreamEvent::ToolCallBlockStart { id, .. } if id == "call_1"));
+
+        let failed = format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "error"
+                }]
+            })
+        );
+        let events = parse_openai_chat_sse_message(&failed, &mut state);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Error(_))),
+            "the failure is reported: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::ToolCallBlockEnd { .. })),
+            "an in-flight tool call is not fabricated into a completed one: {events:?}"
+        );
+    }
+
+    /// OpenAI's `max_output_tokens` is the same stop the rest of the system
+    /// calls `max_tokens`; passing it through raw reported a truncated
+    /// answer as complete.
+    #[test]
+    fn parse_responses_incomplete_maps_the_truncation_reason() {
+        let mut tool_state = std::collections::HashMap::new();
+        let message = format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "type": "response.incomplete",
+                "response": {
+                    "incomplete_details": {"reason": "max_output_tokens"}
+                }
+            })
+        );
+        let events = parse_openai_responses_sse_message(&message, &mut tool_state);
+        assert!(matches!(&events[0], StreamEvent::StopReason(r) if r == "max_tokens"));
+    }
+
+    /// `function_call_arguments.delta` addresses the call by the item id;
+    /// the table is keyed by `call_id`. The mapping records both, so the
+    /// deltas land in the buffered input instead of being dropped.
+    #[test]
+    fn parse_responses_arguments_delta_reaches_the_call() {
+        let mut tool_state = std::collections::HashMap::new();
+        let added = serde_json::json!({
+            "type": "response.output_item.added",
+            "item": {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "Read"
+            }
+        });
+        let events = parse_openai_responses_sse_message(
+            &format!("data: {}\n\n", serde_json::to_string(&added).unwrap()),
+            &mut tool_state,
+        );
+        assert!(
+            matches!(&events[0], StreamEvent::ToolCallBlockStart { id, name } if id == "call_1" && name == "Read")
+        );
+
+        let delta = serde_json::json!({
+            "type": "response.function_call_arguments.delta",
+            "item_id": "fc_1",
+            "delta": "{\"file\":\""
+        });
+        let events = parse_openai_responses_sse_message(
+            &format!("data: {}\n\n", serde_json::to_string(&delta).unwrap()),
+            &mut tool_state,
+        );
+        assert!(
+            matches!(&events[0], StreamEvent::ToolCallInputDelta { id, delta } if id == "fc_1" && delta == "{\"file\":\""),
+            "the delta keyed by item_id reaches the buffered input: {events:?}"
         );
     }
 
