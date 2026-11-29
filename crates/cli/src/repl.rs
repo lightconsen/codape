@@ -11639,6 +11639,14 @@ impl ReplLoop {
         {
             engine.set_time_budget(started, budget);
         }
+        // Hand the engine the same paths the end-of-run artifact guard checks,
+        // so the model is reminded at the budget milestones instead of only
+        // after the budget is spent.
+        if !self.options.require_artifacts.is_empty()
+            && let Some(ref mut engine) = self.session.engine
+        {
+            engine.set_required_artifacts(self.options.require_artifacts.clone());
+        }
         options.include_partial_messages = self.options.include_partial_messages;
         // In the interactive REPL, assistant clarification questions should stay in the
         // transcript as normal messages. The engine's fallback elicitation prompt writes to

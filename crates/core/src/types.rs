@@ -418,13 +418,14 @@ fn summarize_tool_text(text: &str) -> String {
     }
 }
 
-/// Rough token cost of one attached image, for context accounting.
+/// Minimum token cost of one attached image, for context accounting.
 ///
 /// Providers bill an image by its pixel tiles, not by the length of its base64
-/// payload, and a screen-sized capture lands near 1.5k tokens. Estimating from
-/// the encoded size instead would be off by orders of magnitude in both
-/// directions — a 200 KB screenshot would look like a quarter million tokens —
-/// so compaction uses this floor for every image regardless of its size.
+/// payload, and a screen-sized capture lands near 1.5k tokens — so this floor
+/// keeps a small screenshot from looking free. It is a floor, not the whole
+/// estimate: the wire carries the base64 bytes, gateways cap requests in
+/// bytes, and the compactor charges the larger of the two measures (see
+/// `message_token_estimate` in `compact.rs`).
 pub const IMAGE_TOKEN_ESTIMATE: usize = 1_500;
 
 /// An inline image attached to a message.
