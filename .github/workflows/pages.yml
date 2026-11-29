@@ -69,7 +69,7 @@ jobs:
           echo "site/ $( [ "$changed" = true ] && echo 'changed' || echo 'unchanged, skipping the build' )"
 
       - if: steps.scope.outputs.changed == 'true'
-        uses: pnpm/action-setup@v4
+        uses: pnpm/action-setup@v6
         with:
           version: 10
 
@@ -107,7 +107,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@v6
         with:
           version: 10
 
