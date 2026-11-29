@@ -1,7 +1,7 @@
 //! AskUserQuestion tool — ask the user questions during execution.
 
 use crate::context::{ToolError, ToolOutput};
-use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
+use crate::tool::{Tool, ToolCapabilities, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
 
 /// Ask the user questions during execution.
@@ -54,6 +54,17 @@ impl Tool for AskUserQuestionTool {
             is_read_only: true,
             is_concurrency_safe: false,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
+        }
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities {
+            // The deadline here is the person's thinking time, and the
+            // executor's flat 60 s cut a question off while the person was
+            // still reading it. The wait is bounded by the session's own
+            // lifecycle instead.
+            self_managed_timeout: true,
+            ..ToolCapabilities::default()
         }
     }
 

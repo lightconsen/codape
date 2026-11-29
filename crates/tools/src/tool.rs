@@ -327,6 +327,17 @@ pub struct ToolCapabilities {
     /// A tool that declares this is responsible for not hanging: both shell
     /// tools cap the call themselves.
     pub self_managed_timeout: bool,
+    /// This tool's execution deadline, when one exists beyond the default.
+    ///
+    /// `None` (the default) keeps the executor's flat 60 s — right for the
+    /// file tools that finish in milliseconds. A tool that waits on the world
+    /// for longer declares what it can honestly take: `Sleep` (capped at
+    /// 600 s) declares a matching deadline. A tool whose wait has no bound a
+    /// number can name — a question to the person, an OAuth callback, a
+    /// sub-agent's whole task — declares [`Self::self_managed_timeout`]
+    /// instead; the wait is then bounded by the session's own interrupt and
+    /// time budget, not dropped silently at sixty seconds.
+    pub timeout: Option<std::time::Duration>,
     /// Whether a successful result must not be served from the executor's
     /// read-only result cache.
     ///

@@ -2248,25 +2248,33 @@ impl codape_workflow::AgentRunner for WorkflowAgentRunner {
             ..Default::default()
         };
 
-        let mut manager = self.manager.lock().await;
-        let instance = manager
-            .spawn_agent(
-                agent_type,
-                &request.prompt,
-                options,
-                &self.session_id,
-                &self.cwd,
-                0,
-            )
-            .await
-            .map_err(|error| format!("could not start the agent: {error}"))?;
-        let agent_id = instance.task_handle.id.clone();
+        // The lock is held for the spawn only. Waiting under it turned the
+        // workflow's `max_concurrent` into a serial queue — every runner
+        // blocked every other one — and blocked the session's own stop and
+        // SendMessage for the life of the agent, so a runaway child could not
+        // be stopped.
+        let (status_rx, output_file, transcript) = {
+            let mut manager = self.manager.lock().await;
+            let instance = manager
+                .spawn_agent(
+                    agent_type,
+                    &request.prompt,
+                    options,
+                    &self.session_id,
+                    &self.cwd,
+                    0,
+                )
+                .await
+                .map_err(|error| format!("could not start the agent: {error}"))?;
+            let agent_id = instance.task_handle.id.clone();
+            manager
+                .completion_watch(&agent_id)
+                .map_err(|error| format!("the agent did not finish: {error}"))?
+        };
 
-        let result = manager
-            .wait_for_completion(&agent_id)
+        let result = AgentManager::await_completion(status_rx, output_file, transcript)
             .await
             .map_err(|error| format!("the agent did not finish: {error}"))?;
-        drop(manager);
 
         Ok(codape_workflow::AgentOutput {
             text: Some(result.output),

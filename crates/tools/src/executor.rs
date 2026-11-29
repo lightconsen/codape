@@ -182,11 +182,13 @@ async fn run_tool_call(
         // default would cut a ten-minute command off at sixty seconds.
         tool.execute(input.clone(), ctx).await
     } else {
-        timeout(config.default_timeout, tool.execute(input.clone(), ctx))
+        // The deadline is the tool's own when it declares one — a sleep of
+        // 600 s is not a timeout, it is the job — and the flat default
+        // otherwise.
+        let deadline = capabilities.timeout.unwrap_or(config.default_timeout);
+        timeout(deadline, tool.execute(input.clone(), ctx))
             .await
-            .map_err(|_| ToolError::Timeout {
-                timeout: config.default_timeout,
-            })?
+            .map_err(|_| ToolError::Timeout { timeout: deadline })?
     };
 
     let result = result.map(|output| truncate_output(output, cap));

@@ -945,18 +945,48 @@ impl AgentManager {
 
     /// Wait for an agent to complete (synchronous execution).
     pub async fn wait_for_completion(&self, agent_id: &str) -> Result<AgentResult, AgentError> {
-        let (mut status_rx, output_file, transcript) = {
-            let agent = self
-                .agents
-                .get(agent_id)
-                .ok_or_else(|| AgentError::NotFound(agent_id.to_string()))?;
-            (
-                agent.status_rx.clone(),
-                agent.output_file.clone(),
-                agent.transcript.clone(),
-            )
-        };
+        let (status_rx, output_file, transcript) = self.completion_watch(agent_id)?;
+        Self::await_completion(status_rx, output_file, transcript).await
+    }
 
+    /// The handles one needs to await an agent's completion *without* holding
+    /// the manager's lock.
+    ///
+    /// Waiting under the lock serialized everything that shares the manager —
+    /// another spawn, a stop, a SendMessage — for the whole life of the
+    /// agent, which is minutes for a real task.
+    ///
+    /// # Errors
+    /// [`AgentError::NotFound`] when no agent carries this id.
+    pub fn completion_watch(
+        &self,
+        agent_id: &str,
+    ) -> Result<
+        (
+            tokio::sync::watch::Receiver<AgentStatus>,
+            Option<PathBuf>,
+            Option<Arc<std::sync::Mutex<Vec<Message>>>>,
+        ),
+        AgentError,
+    > {
+        let agent = self
+            .agents
+            .get(agent_id)
+            .ok_or_else(|| AgentError::NotFound(agent_id.to_string()))?;
+        Ok((
+            agent.status_rx.clone(),
+            agent.output_file.clone(),
+            agent.transcript.clone(),
+        ))
+    }
+
+    /// Await an agent's completion from its status watch, without the
+    /// manager. The counterpart of [`Self::completion_watch`].
+    pub async fn await_completion(
+        mut status_rx: tokio::sync::watch::Receiver<AgentStatus>,
+        output_file: Option<PathBuf>,
+        transcript: Option<Arc<std::sync::Mutex<Vec<Message>>>>,
+    ) -> Result<AgentResult, AgentError> {
         loop {
             let status = *status_rx.borrow();
             if matches!(
@@ -985,7 +1015,7 @@ impl AgentManager {
             // between the status read and this await, `changed()` returns
             // immediately instead of losing the completion notification.
             status_rx.changed().await.map_err(|_| {
-                AgentError::ChannelClosed(format!("agent {agent_id} stopped without a status"))
+                AgentError::ChannelClosed("agent stopped without a status".to_string())
             })?;
         }
     }
