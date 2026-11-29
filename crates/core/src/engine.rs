@@ -780,7 +780,7 @@ impl ArtifactWatch {
 
 #[cfg(test)]
 mod artifact_watch_tests {
-    use super::ArtifactWatch;
+    use super::{ArtifactWatch, QueryEngine};
     use std::io::Write as _;
     use std::path::PathBuf;
 
@@ -828,6 +828,50 @@ mod artifact_watch_tests {
             announced: [false; 2],
         };
         assert!(watch.reminder(9999, 0).is_none());
+    }
+
+    #[test]
+    fn reregistering_the_same_paths_keeps_the_milestones() {
+        // The artifact guard's continuation submit calls set_required_artifacts
+        // again; a fresh watch would re-announce 50 % instead of advancing.
+        use crate::test_utils::MockApiClient;
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let checker = crate::permissions::PermissionChecker::new(
+            crate::permissions::PermissionMode::BypassPermissions,
+        );
+        let mut engine = QueryEngine::new(
+            Box::new(MockApiClient::new()),
+            crate::types::ModelId::sonnet(),
+            crate::state::SessionState::new(std::path::PathBuf::from("/tmp/test")),
+            crate::permission_engine::PermissionEngine::new(checker),
+            tx,
+        );
+        let paths = vec![PathBuf::from("/definitely/missing.py")];
+        engine.set_required_artifacts(paths.clone());
+        engine
+            .artifact_watch
+            .as_mut()
+            .expect("watch registered")
+            .announced = [true, false];
+        engine.set_required_artifacts(paths);
+        assert_eq!(
+            engine
+                .artifact_watch
+                .as_ref()
+                .expect("watch still registered")
+                .announced,
+            [true, false]
+        );
+        engine.set_required_artifacts(vec![PathBuf::from("/other/missing.py")]);
+        assert_eq!(
+            engine
+                .artifact_watch
+                .as_ref()
+                .expect("watch still registered")
+                .announced,
+            [false, false],
+            "a changed path list starts a fresh watch"
+        );
     }
 }
 
@@ -3190,13 +3234,19 @@ impl QueryEngine {
     /// 90 % marks while any of them is still missing; without required paths
     /// or without a budget this stays silent.
     pub fn set_required_artifacts(&mut self, paths: Vec<PathBuf>) {
-        self.artifact_watch = if paths.is_empty() {
-            None
-        } else {
-            Some(ArtifactWatch {
+        if paths.is_empty() {
+            self.artifact_watch = None;
+            return;
+        }
+        // Re-registering the same paths is not a new watch: a continuation
+        // submit (the artifact guard) calls this again, and resetting the
+        // milestones would re-announce 50 % instead of advancing to 90 %.
+        self.artifact_watch = match self.artifact_watch.take() {
+            Some(watch) if watch.paths == paths => Some(watch),
+            _ => Some(ArtifactWatch {
                 paths,
                 announced: [false; 2],
-            })
+            }),
         };
     }
 
