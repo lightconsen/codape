@@ -20,6 +20,14 @@ use crate::filter::{CommandFilter, SafetyLevel};
 
 // ─── Structured JSON Protocol Types ──────────────────────────────────────
 
+/// How long a connection may say nothing before it is considered gone.
+///
+/// Matches the editor bridge's own frame timeout (600 s); a server that
+/// cuts earlier contradicts it, and an idle cut mid-turn was exactly the
+/// flat-300 s behavior. Applies only when nothing is owed to the client
+/// (no running query, no unanswered permission).
+const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
+
 /// Client → Server request message.
 #[derive(Debug, Serialize, Deserialize)]
 #[allow(missing_docs)]
@@ -887,6 +895,9 @@ impl Connection {
         // per-connection state rather than shared.
         let mut running_queries: HashMap<String, codape_core::engine::InterruptHandle> =
             HashMap::new();
+        // How long a connection may say nothing before it is considered gone.
+        // The editor's own bridge frame timeout is 600 s; a server that cuts
+        // at 300 s contradicts it.
 
         loop {
             tokio::select! {
@@ -897,7 +908,22 @@ impl Connection {
                         break;
                     }
                 }
-                incoming = tokio::time::timeout(Duration::from_secs(300), ws.next()) => {
+                incoming = tokio::time::timeout(
+                    // A connection with work in flight — a running query or a
+                    // permission the client has not answered — is not idle:
+                    // the flat 300 s read timeout cut long tool calls (a
+                    // `cargo build`, an editor-side approval the person took
+                    // more than five minutes on) off mid-flight and
+                    // interrupted the query nobody asked to stop. The
+                    // read-timeout only judges a connection that is waiting
+                    // for the client's next word with nothing owed to it.
+                    if running_queries.is_empty() {
+                        READ_IDLE_TIMEOUT
+                    } else {
+                        Duration::from_secs(u64::MAX / 2)
+                    },
+                    ws.next(),
+                ) => {
                     match incoming {
                         Ok(Some(Ok(Message::Text(text)))) => {
                             // Rate limit check
