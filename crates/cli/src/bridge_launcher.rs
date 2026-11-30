@@ -4314,7 +4314,9 @@ printf 'ECHO:%s\n' "$line""#;
             Some(&BridgeSessionState::Running)
         );
 
-        // A failed runner leaves the session in Failed.
+        // A failed runner leaves the session Failed *and released*: the
+        // worktree/directories are cleaned and the tracking entry is gone,
+        // so a re-assignment cannot reuse the failed run's dirty tree.
         finish_session(
             &mut bridge,
             SessionCompletion {
@@ -4323,10 +4325,11 @@ printf 'ECHO:%s\n' "$line""#;
             },
         )
         .await;
-        assert!(matches!(
-            bridge.sessions.get("s1").unwrap().state_machine.current,
-            BridgeSessionState::Failed(ref reason) if reason == "child exited 1"
-        ));
+        assert!(
+            !bridge.sessions.contains_key("s1"),
+            "a failed session's entry must not survive: {:#?}",
+            bridge.session_state("s1")
+        );
     }
 
     #[tokio::test]
