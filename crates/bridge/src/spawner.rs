@@ -51,8 +51,19 @@ impl BridgeSessionSpawner {
     }
 
     /// Spawn a session with the given config.
+    ///
+    /// The id becomes path fragments under [`Self::worktree_base`] and
+    /// [`Self::session_base`]; an unsafe one must be refused before anything
+    /// is created. The poller already filters, but the spawner is `pub` and
+    /// reachable without the poller, so the gate lives here too.
     #[allow(clippy::unused_async)]
     pub async fn spawn(&self, config: SpawnConfig) -> Result<SpawnResult, String> {
+        if !codape_core::session_id::is_safe_path_segment(&config.session_id) {
+            return Err(format!(
+                "refusing to spawn: session_id {:?} is not a safe path segment",
+                config.session_id
+            ));
+        }
         match config.mode {
             SpawnMode::SingleSession => self.spawn_single(config).await,
             SpawnMode::SameDir => self.spawn_same_dir(config).await,
@@ -123,6 +134,11 @@ impl BridgeSessionSpawner {
 
     /// Prepare the session data directory.
     fn prepare_session_dir(&self, session_id: &str) -> Result<(), String> {
+        if !codape_core::session_id::is_safe_path_segment(session_id) {
+            return Err(format!(
+                "refusing to create a session dir for unsafe session_id {session_id:?}"
+            ));
+        }
         let session_dir = self.session_base.join(session_id);
         std::fs::create_dir_all(&session_dir)
             .map_err(|e| format!("failed to create session dir: {e}"))?;
@@ -131,6 +147,11 @@ impl BridgeSessionSpawner {
 
     /// Clean up a worktree for the given session.
     pub fn cleanup_worktree(&self, session_id: &str) -> Result<(), String> {
+        if !codape_core::session_id::is_safe_path_segment(session_id) {
+            return Err(format!(
+                "refusing to clean up worktree for unsafe session_id {session_id:?}"
+            ));
+        }
         let worktree_path = self.worktree_base.join(session_id);
         if worktree_path.exists() {
             codape_core::git_hardening::git_command()
@@ -355,6 +376,55 @@ mod tests {
     use super::*;
 
     use std::path::Path;
+
+    fn spawn_config(session_id: &str, mode: SpawnMode) -> SpawnConfig {
+        SpawnConfig {
+            session_id: session_id.to_string(),
+            work_dir: PathBuf::from("/tmp/whatever"),
+            mode,
+            branch: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn spawn_refuses_an_unsafe_session_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let spawner = BridgeSessionSpawner::new(
+            tmp.path().to_path_buf(),
+            tmp.path().join("worktrees"),
+            tmp.path().join("sessions"),
+        );
+        // Absolute form replaces the join base outright; `..` walks out of
+        // it. Either would let a control-plane client make the worker create
+        // or delete directories anywhere on the machine.
+        for session_id in ["/home/alice", "../../etc", "a/b", "", " "] {
+            let result = spawner
+                .spawn(spawn_config(session_id, SpawnMode::SingleSession))
+                .await;
+            assert!(result.is_err(), "session_id {session_id:?} must be refused");
+            assert!(
+                !tmp.path().join("sessions").exists(),
+                "nothing may be created for session_id {session_id:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn spawn_accepts_a_well_formed_session_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session_base = tmp.path().join("sessions");
+        let spawner = BridgeSessionSpawner::new(
+            tmp.path().to_path_buf(),
+            tmp.path().join("worktrees"),
+            session_base.clone(),
+        );
+        let result = spawner
+            .spawn(spawn_config("sess_ok-1", SpawnMode::SingleSession))
+            .await
+            .unwrap();
+        assert_eq!(result.session_id, "sess_ok-1");
+        assert!(session_base.join("sess_ok-1").exists());
+    }
 
     #[cfg(unix)]
     #[test]

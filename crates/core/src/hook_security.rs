@@ -181,10 +181,23 @@ impl SsrfGuard {
             .host_str()
             .ok_or_else(|| SsrfError::InvalidUrl("missing host".into()))?;
 
-        // Check if host is already an IP address
-        if let Ok(ip) = host.parse::<IpAddr>() {
-            Self::check_ip(ip, host)?;
-            return Ok(());
+        // Check if host is already an IP address. `host_str()` wraps an IPv6
+        // literal in brackets (`[::ffff:127.0.0.1]`), which `IpAddr::from_str`
+        // refuses — the whole IPv6 branch below then ran on a literal that
+        // names a loopback. `url::Host` does the parsing for both spellings,
+        // and a mapped address is normalized to its V4 form so the V4 rules
+        // apply to it.
+        match parsed.host() {
+            Some(url::Host::Ipv4(ip)) => {
+                Self::check_ip(IpAddr::V4(ip), host)?;
+                return Ok(());
+            }
+            Some(url::Host::Ipv6(v6)) => {
+                let ip = v6.to_ipv4().map_or(IpAddr::V6(v6), IpAddr::V4);
+                Self::check_ip(ip, host)?;
+                return Ok(());
+            }
+            _ => {}
         }
 
         // Block common localhost names without doing DNS lookup
@@ -252,8 +265,16 @@ impl SsrfGuard {
                         ip: ip.to_string(),
                     });
                 }
-                // 0.0.0.0
-                if octets == [0, 0, 0, 0] {
+                // 0.0.0.0/8 ("this network" — `0.1.2.3` routes to local in
+                // practice and is not a name anyone resolves to on purpose)
+                if octets[0] == 0 {
+                    return Err(SsrfError::PrivateIp {
+                        host: host.into(),
+                        ip: ip.to_string(),
+                    });
+                }
+                // 100.64.0.0/10 (carrier-grade NAT)
+                if octets[0] == 100 && (64..=127).contains(&octets[1]) {
                     return Err(SsrfError::PrivateIp {
                         host: host.into(),
                         ip: ip.to_string(),
@@ -280,7 +301,18 @@ impl SsrfGuard {
                         ip: ip.to_string(),
                     });
                 }
-                // ::ffff:0:0/96 (IPv4-mapped) — handled by the resolver returning V4
+                // :: (unspecified), ::ffff:0:0/96 (IPv4-mapped — the
+                // resolver returning V4 was a comment, not a fact: a mapped
+                // literal stays a V6 value all the way to `connect`).
+                if v6.is_unspecified()
+                    || v6.to_ipv4_mapped().is_some()
+                    || segments[..6] == [0, 0, 0, 0, 0, 0]
+                {
+                    return Err(SsrfError::PrivateIp {
+                        host: host.into(),
+                        ip: ip.to_string(),
+                    });
+                }
             }
         }
         Ok(())
@@ -548,6 +580,44 @@ mod tests {
         // 1.1.1.1 is Cloudflare's public DNS
         let result = SsrfGuard::guard("http://1.1.1.1/hook");
         assert!(result.is_ok(), "expected ok, got {result:?}");
+    }
+
+    /// The audit's bypass: an IPv4-mapped IPv6 literal stayed a V6 value all
+    /// the way to `connect` — the V6 branch only blocked `::1` and the
+    /// link-local/ULA ranges, and the comment claimed the resolver handled
+    /// the mapping. It did not.
+    #[test]
+    fn ssrf_blocks_mapped_v6_literals() {
+        for url in [
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://[::ffff:127.0.0.1]:8080/admin",
+        ] {
+            // The variant depends on which of the two mappings normalizes
+            // first (`to_ipv4` also folds `::1`-shaped prefixes); what the
+            // fix guarantees is that the request is refused.
+            assert!(SsrfGuard::guard(url).is_err(), "{url} must be refused");
+        }
+    }
+
+    /// The ranges the old branch skipped: `::` (unspecified), 0.0.0.0/8
+    /// (`0.1.2.3` routes locally in practice), and carrier-grade NAT.
+    #[test]
+    fn ssrf_blocks_the_skipped_ranges() {
+        assert!(matches!(
+            SsrfGuard::guard("http://[::]/"),
+            Err(SsrfError::PrivateIp { .. })
+        ));
+        for ip in ["0.1.2.3", "100.64.0.1", "100.127.255.254"] {
+            assert!(
+                matches!(
+                    SsrfGuard::guard(&format!("http://{ip}/")),
+                    Err(SsrfError::PrivateIp { .. })
+                ),
+                "{ip}"
+            );
+        }
+        // CGNAT ends at 100.127; 100.128 is outside the range.
+        assert!(SsrfGuard::guard("http://100.128.0.1/").is_ok());
     }
 
     #[test]

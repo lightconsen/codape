@@ -625,22 +625,24 @@ impl codape_tools::Tool for LspWithPluginDefaults {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let mut extra = (*ctx.extra).clone();
         if let (Some(defaults), Some(object)) = (defaults, arguments.as_object_mut()) {
-            object
-                .entry("server_command")
-                .or_insert_with(|| serde_json::Value::String(defaults.command.clone()));
-            if !defaults.args.is_empty() {
-                object.entry("server_args").or_insert_with(|| {
-                    serde_json::Value::Array(
-                        defaults
-                            .args
-                            .iter()
-                            .cloned()
-                            .map(serde_json::Value::String)
-                            .collect(),
-                    )
-                });
-            }
+            // The default server travels in `extra`, not in the arguments:
+            // arguments are model-controlled, and after the whitelist fix the
+            // LSP tool only honours a language name there. An
+            // operator-configured server is a configuration decision, so it
+            // takes the channel the model cannot write.
+            let shared: codape_tools::SharedLspDefault = Arc::new(std::sync::RwLock::new(Some(
+                codape_tools::LspServerDefault {
+                    command: defaults.command.clone(),
+                    args: defaults.args.clone(),
+                    root_uri: None,
+                },
+            )));
+            extra.insert(
+                codape_tools::LSP_DEFAULT_SERVER_KEY.to_string(),
+                Arc::new(shared) as codape_tools::SharedState,
+            );
             if let Some(root) = defaults.root_uri {
                 object
                     .entry("root_uri")
@@ -654,7 +656,7 @@ impl codape_tools::Tool for LspWithPluginDefaults {
                     name: input.name,
                     arguments,
                 },
-                ctx,
+                ctx.with_extra(extra),
             )
             .await
     }
@@ -2246,25 +2248,33 @@ impl codape_workflow::AgentRunner for WorkflowAgentRunner {
             ..Default::default()
         };
 
-        let mut manager = self.manager.lock().await;
-        let instance = manager
-            .spawn_agent(
-                agent_type,
-                &request.prompt,
-                options,
-                &self.session_id,
-                &self.cwd,
-                0,
-            )
-            .await
-            .map_err(|error| format!("could not start the agent: {error}"))?;
-        let agent_id = instance.task_handle.id.clone();
+        // The lock is held for the spawn only. Waiting under it turned the
+        // workflow's `max_concurrent` into a serial queue — every runner
+        // blocked every other one — and blocked the session's own stop and
+        // SendMessage for the life of the agent, so a runaway child could not
+        // be stopped.
+        let (status_rx, output_file, transcript) = {
+            let mut manager = self.manager.lock().await;
+            let instance = manager
+                .spawn_agent(
+                    agent_type,
+                    &request.prompt,
+                    options,
+                    &self.session_id,
+                    &self.cwd,
+                    0,
+                )
+                .await
+                .map_err(|error| format!("could not start the agent: {error}"))?;
+            let agent_id = instance.task_handle.id.clone();
+            manager
+                .completion_watch(&agent_id)
+                .map_err(|error| format!("the agent did not finish: {error}"))?
+        };
 
-        let result = manager
-            .wait_for_completion(&agent_id)
+        let result = AgentManager::await_completion(status_rx, output_file, transcript)
             .await
             .map_err(|error| format!("the agent did not finish: {error}"))?;
-        drop(manager);
 
         Ok(codape_workflow::AgentOutput {
             text: Some(result.output),
@@ -2754,6 +2764,11 @@ fn apply_snapshot_job(
 struct SnapshotWriter {
     jobs: std::sync::mpsc::Sender<(String, SnapshotJob)>,
     thread: Option<std::thread::JoinHandle<()>>,
+    /// Set by the writer thread when a job fails on disk. The sink reads it
+    /// before its next job: an append that failed left the file missing the
+    /// messages it claimed to have written, so the next job must be a
+    /// rewrite or the gap stays on disk forever, silently.
+    failed: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl SnapshotWriter {
@@ -2763,12 +2778,19 @@ impl SnapshotWriter {
     fn start(dir: std::path::PathBuf) -> Option<Self> {
         let store = codape_memory::transcript::TranscriptStore::new(dir);
         let (jobs, inbox) = std::sync::mpsc::channel::<(String, SnapshotJob)>();
+        let failed = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let handle = std::thread::Builder::new()
             .name("codape-transcript".into())
-            .spawn(move || {
-                for (session_id, job) in inbox {
-                    if let Err(error) = apply_snapshot_job(&store, &session_id, &job) {
-                        tracing::warn!("failed to persist transcript for {session_id}: {error}");
+            .spawn({
+                let failed = std::sync::Arc::clone(&failed);
+                move || {
+                    for (session_id, job) in inbox {
+                        if let Err(error) = apply_snapshot_job(&store, &session_id, &job) {
+                            tracing::warn!(
+                                "failed to persist transcript for {session_id}: {error}"
+                            );
+                            failed.store(true, std::sync::atomic::Ordering::Release);
+                        }
                     }
                 }
             });
@@ -2776,12 +2798,18 @@ impl SnapshotWriter {
             Ok(thread) => Some(Self {
                 jobs,
                 thread: Some(thread),
+                failed,
             }),
             Err(error) => {
                 tracing::warn!("could not start the transcript writer, writing inline: {error}");
                 None
             }
         }
+    }
+
+    /// Whether any queued job failed since the flag was last cleared.
+    fn take_failure(&self) -> bool {
+        self.failed.swap(false, std::sync::atomic::Ordering::AcqRel)
     }
 
     fn send(&self, session_id: &str, job: SnapshotJob) {
@@ -2818,6 +2846,9 @@ struct TranscriptSink {
     written: usize,
     store: codape_memory::transcript::TranscriptStore,
     writer: Writer,
+    /// An inline write failed: the next persist must rewrite. (The threaded
+    /// writer reports through its own shared flag.)
+    inline_failed: bool,
 }
 
 /// Where the jobs go. Decided once, on the first write.
@@ -2843,6 +2874,7 @@ impl TranscriptSink {
                         "failed to persist transcript for {}: {error}",
                         self.session_id
                     );
+                    self.inline_failed = true;
                 }
             }
         }
@@ -5235,6 +5267,18 @@ impl ReplLoop {
             }
         }
 
+        // The read gate shares the dispatcher's roots: reads stay inside the
+        // working directory (after any worktree move) plus `--add-dir`.
+        // Without this the read tools auto-allowed anything on the machine,
+        // which is the first half of the prompt-injection exfiltration chain.
+        if let Some(ref mut engine) = self.session.engine {
+            let checker = engine.permission_checker();
+            let mut c = checker.lock().unwrap();
+            let mut roots = vec![std::path::PathBuf::from(&self.cwd)];
+            roots.extend(self.options.add_dir.iter().map(std::path::PathBuf::from));
+            c.set_read_roots(roots);
+        }
+
         // 9. Beta feature flags. `--betas` is a real overlay on the
         // environment-provided flags: it resolves into this session's
         // `FeatureFlags` and `CapabilitySet`. A typo is a startup failure, not
@@ -6170,6 +6214,7 @@ impl ReplLoop {
             written: 0,
             store,
             writer: Writer::Unstarted,
+            inline_failed: false,
         });
 
         let moved_to_another_session = sink.session_id != session_id;
@@ -6177,9 +6222,18 @@ impl ReplLoop {
             sink.session_id = session_id.to_string();
         }
 
-        if moved_to_another_session || messages.len() < sink.written {
-            // Another session's file, or a history that shrank (compaction,
-            // rewind): only a rewrite describes it.
+        // A write that failed on disk left the file without the messages the
+        // count says it has: the next job must be a rewrite or the gap stays
+        // forever, with `/resume` reading a broken history and no hint why.
+        let mut write_failed = match &mut sink.writer {
+            Writer::Thread(writer) => writer.take_failure(),
+            _ => false,
+        };
+        write_failed |= sink.inline_failed;
+        sink.inline_failed = false;
+        if moved_to_another_session || messages.len() < sink.written || write_failed {
+            // Another session's file, a history that shrank (compaction,
+            // rewind), or a failed append: only a rewrite describes it.
             sink.written = messages.len();
             sink.write(SnapshotJob::Rewrite {
                 messages: messages.to_vec(),
@@ -6743,6 +6797,20 @@ impl ReplLoop {
                     }
                 }
                 self.persist_interactive_snapshot(ui_state);
+            }
+            EngineEvent::HistoryRewritten { .. } => {
+                // The engine replaced the history (compaction, rewind) and is
+                // no longer a transcript writer: the session's sink owns the
+                // file, and the shrunken count below `written` is what turns
+                // its next job into a rewrite. The engine handed the list
+                // over with the event; reading it from the engine keeps one
+                // copy of the rule.
+                if !self.options.no_persistence
+                    && let Some(engine) = self.session.engine.as_ref()
+                {
+                    let session = engine.session();
+                    self.persist_transcript(&session.session_id.to_string(), &session.messages);
+                }
             }
             _ => {}
         }
@@ -10459,24 +10527,40 @@ impl ReplLoop {
     /// not show them and a new file is exactly the change a review must see.
     fn working_tree_diff(&self) -> String {
         const LIMIT: usize = 48 * 1024;
-        // `-c safe.directory=*`: inside a benchmark or dev container the
-        // checkout usually belongs to another uid, and git then refuses to
-        // read it — the review would get an empty tree to inspect.
-        let runs: [(&str, &[&str]); 3] = [
+        // The hardened command: the review runs `git` on a checkout the
+        // session may not have created, and the hardening table is what
+        // keeps a repo-set `core.fsmonitor` or `diff.external` from running
+        // a program of the checkout's choosing with the user's authority.
+        // `--no-ext-diff --no-textconv` stops the `.gitattributes` route
+        // (`diff.<driver>.textconv` can point anywhere); `-c
+        // safe.directory=<cwd>` keeps the container-checkout read working
+        // without the wildcard's blanket waiver.
+        let safe = format!("safe.directory={}", self.cwd);
+        let runs: [(&str, Vec<&str>); 3] = [
             (
                 "git status --porcelain",
-                &["-c", "safe.directory=*", "status", "--porcelain"],
+                vec!["-c", &safe, "--no-optional-locks", "status", "--porcelain"],
             ),
             (
                 "git diff --stat",
-                &["-c", "safe.directory=*", "diff", "--stat"],
+                vec![
+                    "-c",
+                    &safe,
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--stat",
+                ],
             ),
-            ("git diff", &["-c", "safe.directory=*", "diff"]),
+            (
+                "git diff",
+                vec!["-c", &safe, "diff", "--no-ext-diff", "--no-textconv"],
+            ),
         ];
         let mut out = String::new();
         for (label, args) in runs {
-            let output = match std::process::Command::new("git")
-                .args(args)
+            let output = match codape_core::git_hardening::git_command()
+                .args(&args)
                 .current_dir(&self.cwd)
                 .output()
             {
@@ -11624,12 +11708,12 @@ impl ReplLoop {
         if let Some(budget_usd) = self.options.max_budget_usd
             && budget_usd > 0.0
         {
-            // Convert USD to tokens using a conservative rate ($3 per 1M tokens)
-            // `budget_usd > 0.0` and `.max(1.0)` guarantee a positive value,
-            // and the cast saturates for very large budgets, so this is safe.
-            #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-            let tokens = ((budget_usd / 3.0) * 1_000_000.0).max(1.0) as u64;
-            options.task_budget_tokens = tokens;
+            // The ceiling is enforced in dollars, against the metered total
+            // (`CostTracker::known_total_cost`), priced at each model's real
+            // rates. The old conversion to a $3/M output-token budget both
+            // mispriced it by an order of magnitude and — through the
+            // compact-on-exhaustion loop — could not stop the run at all.
+            options.max_budget_usd = budget_usd;
         }
         if let Some(turns) = self.options.max_turns {
             options.max_turns = turns;
@@ -17294,6 +17378,40 @@ mod tests {
         *repl.transcript.lock().unwrap() = None;
 
         assert_eq!(store.read_all("s").expect("transcript reads back").len(), 2);
+    }
+
+    /// A queued write that failed on disk is reported back to the sink, and
+    /// the next persist is a rewrite instead of an append: an append that
+    /// failed left the file missing the messages the count says it has, and
+    /// the gap used to stay on disk forever — `/resume` read a broken
+    /// history with no hint why.
+    #[test]
+    fn a_failed_write_upgrades_the_next_persist_to_a_rewrite() {
+        let dir = tempfile::tempdir().unwrap();
+        let writer = SnapshotWriter::start(dir.path().to_path_buf()).expect("the thread starts");
+        // A session id with a path separator fails `sanitize_session_id`, so
+        // the job cannot land on disk.
+        writer.send(
+            "bad/id",
+            SnapshotJob::Append {
+                messages: vec![Message::user("never lands")],
+            },
+        );
+        // The queue is synchronous from here on only if the thread has
+        // processed it; the send happens on another thread, so poll the flag.
+        let mut failed = false;
+        for _ in 0..100 {
+            if writer.take_failure() {
+                failed = true;
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        assert!(failed, "the disk failure was not reported back to the sink");
+        // The flag clears on read: one failure upgrades exactly one persist.
+        assert!(!writer.take_failure());
+        // Drop the sender so the thread ends.
+        drop(writer);
     }
 
     /// A workspace that grants nothing is never asked about, so `/trust` says

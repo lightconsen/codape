@@ -124,7 +124,7 @@ mod tests {
         reg.register(Arc::new(EchoTool));
         reg.register(Arc::new(ReadTool));
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert("tool_registry".to_string(), Box::new(Arc::new(reg)));
+        extra.insert("tool_registry".to_string(), Arc::new(Arc::new(reg)));
         ToolContext {
             elicit_tx: None,
             path_verifier: None,

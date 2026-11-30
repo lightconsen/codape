@@ -15,9 +15,18 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio_tungstenite::tungstenite::Message;
 use tracing::{debug, info, warn};
 
+use crate::auth::{AuthError, ServiceAuth};
 use crate::filter::{CommandFilter, SafetyLevel};
 
 // ─── Structured JSON Protocol Types ──────────────────────────────────────
+
+/// How long a connection may say nothing before it is considered gone.
+///
+/// Matches the editor bridge's own frame timeout (600 s); a server that
+/// cuts earlier contradicts it, and an idle cut mid-turn was exactly the
+/// flat-300 s behavior. Applies only when nothing is owed to the client
+/// (no running query, no unanswered permission).
+const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
 
 /// Client → Server request message.
 #[derive(Debug, Serialize, Deserialize)]
@@ -586,8 +595,17 @@ impl Shared {
                         .to_string(),
                 );
             }
-        } else if !config.valid_keys.iter().any(|k| k == token) {
-            return Err("invalid API key".to_string());
+        } else if let Err(error) =
+            ServiceAuth::new(config.valid_keys.iter().cloned()).check_token(token)
+        {
+            // Same semantics as the exposure check (`ServiceAuth` trims and
+            // drops empty tokens), so a trailing comma in `CODAPE_API_KEYS`
+            // cannot mint an all-accepting empty key, and the comparison is
+            // constant-time rather than an early-exiting `==`.
+            return Err(match error {
+                AuthError::Missing => "empty API key".to_string(),
+                AuthError::Invalid => "invalid API key".to_string(),
+            });
         }
         if self.sessions.len() >= config.max_sessions {
             return Err("max sessions reached".to_string());
@@ -877,6 +895,9 @@ impl Connection {
         // per-connection state rather than shared.
         let mut running_queries: HashMap<String, codape_core::engine::InterruptHandle> =
             HashMap::new();
+        // How long a connection may say nothing before it is considered gone.
+        // The editor's own bridge frame timeout is 600 s; a server that cuts
+        // at 300 s contradicts it.
 
         loop {
             tokio::select! {
@@ -887,7 +908,22 @@ impl Connection {
                         break;
                     }
                 }
-                incoming = tokio::time::timeout(Duration::from_secs(300), ws.next()) => {
+                incoming = tokio::time::timeout(
+                    // A connection with work in flight — a running query or a
+                    // permission the client has not answered — is not idle:
+                    // the flat 300 s read timeout cut long tool calls (a
+                    // `cargo build`, an editor-side approval the person took
+                    // more than five minutes on) off mid-flight and
+                    // interrupted the query nobody asked to stop. The
+                    // read-timeout only judges a connection that is waiting
+                    // for the client's next word with nothing owed to it.
+                    if running_queries.is_empty() {
+                        READ_IDLE_TIMEOUT
+                    } else {
+                        Duration::from_secs(u64::MAX / 2)
+                    },
+                    ws.next(),
+                ) => {
                     match incoming {
                         Ok(Some(Ok(Message::Text(text)))) => {
                             // Rate limit check
@@ -1551,6 +1587,29 @@ mod tests {
         let mut server = server_with_keys();
         let err = server.authenticate("badkey").unwrap_err();
         assert_eq!(err, "invalid API key");
+    }
+
+    #[test]
+    fn authenticate_rejects_an_empty_token_when_keys_are_configured() {
+        // `CODAPE_API_KEYS="k1,"` used to leave an empty string among the
+        // valid keys, and the auth message omits the token as `""` — so a
+        // trailing comma authenticated anyone. The list is now built the way
+        // `ServiceAuth` builds it (trimmed, empties dropped), and an empty
+        // token never matches.
+        let mut server = DaemonServer::with_config(ServerConfig {
+            valid_keys: vec!["key1".to_string(), String::new()],
+            allow_anonymous: false,
+            idle_timeout: Duration::from_secs(1),
+            max_sessions: 10,
+            rate_limit_per_minute: 100,
+            health_port: None,
+            persist_path: None,
+        });
+        assert_eq!(server.authenticate("").unwrap_err(), "empty API key");
+        assert_eq!(server.authenticate("  ").unwrap_err(), "empty API key");
+        // The real key still works, and the empty entry was dropped rather
+        // than becoming an all-accepting candidate.
+        assert!(server.authenticate("key1").is_ok());
     }
 
     #[test]

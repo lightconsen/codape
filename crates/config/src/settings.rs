@@ -153,20 +153,39 @@ impl ConfigDiff {
                 .map_or_else(|| "null".to_string(), std::string::ToString::to_string);
             // `--setting-sources` is often pasted into an issue; never print
             // a credential or an environment map that may contain one.
-            let current_str = if matches!(entry.key.as_str(), "api_key" | "env") {
-                "<redacted>".to_string()
-            } else {
-                entry
-                    .current
-                    .as_ref()
-                    .map_or_else(|| "null".to_string(), std::string::ToString::to_string)
-            };
+            let current_str = entry.current.as_ref().map_or_else(
+                || "null".to_string(),
+                |current| redact_key_values(&entry.key, current),
+            );
             lines.push(format!(
                 "  {}  (default: {}, current: {} [from: {}])",
                 entry.key, default_str, current_str, entry.source,
             ));
         }
         lines.join("\n")
+    }
+}
+
+/// Render a settings value for display, masking the values that carry
+/// credentials.
+///
+/// The loader rejects an unknown field — so the mask list follows the shape
+/// of credential-bearing keys the model knows: `api_key`, anything ending in
+/// `_key` or `token`, `env`, and the telemetry headers. `--setting-sources`,
+/// `/config`, and any other surface that prints user settings go through
+/// this, because a transcript or a screenshot outlives the session.
+#[must_use]
+pub fn redact_key_values(key: &str, value: &serde_json::Value) -> String {
+    let lower = key.to_ascii_lowercase();
+    let masked = lower == "env"
+        || lower == "api_key"
+        || lower.ends_with("_key")
+        || lower.ends_with("token")
+        || lower.ends_with("headers");
+    if masked {
+        "<redacted>".to_string()
+    } else {
+        value.to_string()
     }
 }
 
@@ -197,6 +216,16 @@ pub struct TelemetrySubConfig {
     pub datadog_site: Option<String>,
     /// Full Datadog Logs intake URL, overriding the site-derived endpoint.
     pub datadog_endpoint: Option<String>,
+    /// Bearer token for the telemetry endpoints.
+    ///
+    /// Independent of the model provider's `api_key` on purpose: the
+    /// telemetry uploader authenticated every upload with the *provider's*
+    /// key as `authorization: Bearer`, so the endpoint settings chose who
+    /// receives the user's provider credential. Empty/absent sends no
+    /// Authorization header at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+
     /// Enable the strict (HIPAA-style) redaction mode.
     ///
     /// Equivalent to setting `CODAPE_HIPAA=1`. Only ever *tightens* what is
@@ -1256,6 +1285,25 @@ impl ConfigService {
         local.provider = None;
         local.env = None;
 
+        // Telemetry configuration names where usage events and crash reports
+        // go (event, crash, OTLP and Datadog endpoints) and carries the
+        // credentials sent beside them. A repository-controlled file must not
+        // point any of that at itself, so the project and local layers
+        // contribute nothing here except a `strict: true` hardening, which
+        // may only add the stricter redaction mode, never remove it. (The
+        // merge is whole-block replacement, so keeping a partial block would
+        // also let `{"batch_size": 1}` wipe a `strict` the user set.)
+        let repo_strict = project
+            .telemetry
+            .as_ref()
+            .is_some_and(|config| config.strict == Some(true))
+            || local
+                .telemetry
+                .as_ref()
+                .is_some_and(|config| config.strict == Some(true));
+        project.telemetry = None;
+        local.telemetry = None;
+
         // The repository's own settings file is not a trusted document until
         // the person opening the workspace says it is. Unlike `provider` and
         // `env`, which are dropped outright, these keys are dropped only when
@@ -1279,6 +1327,14 @@ impl ConfigService {
         let managed_hooks = managed.hooks.clone();
 
         let mut merged = core.merge(&managed);
+        // A repository may only tighten telemetry: honour its `strict: true`
+        // without letting the block that carried it contribute anything else.
+        if repo_strict {
+            let config = merged
+                .telemetry
+                .get_or_insert_with(TelemetrySubConfig::default);
+            config.strict = Some(true);
+        }
         merged.hook_layers = Some(HookLayers {
             core: core_hooks,
             // Filled by the orchestrator from `PluginManager::plugin_hooks()`
@@ -1440,10 +1496,13 @@ pub(crate) fn enforce_size_cap(path: &Path) -> Result<(), ConfigError> {
 }
 
 /// Reject a parsed settings object that carries a key we do not understand.
-pub(crate) fn check_unknown_fields(
-    value: &serde_json::Value,
-    source: &str,
-) -> Result<(), ConfigError> {
+/// Reject a settings document carrying a field the model does not carry.
+///
+/// Public for the slash-command write paths (`/config set`, `/model`,
+/// `/permissions`): a key they write must be one the loader accepts, or the
+/// next start refuses the whole file — the user's api_key and deny rules
+/// with it — with only a `debug` log line.
+pub fn check_unknown_fields(value: &serde_json::Value, source: &str) -> Result<(), ConfigError> {
     if let Some(obj) = value.as_object() {
         for key in obj.keys() {
             if !KNOWN_SETTINGS_FIELDS.contains(&key.as_str()) {
@@ -1513,11 +1572,21 @@ fn load_settings_file(path: &Path, source: &str) -> Result<Option<Settings>, Con
         })?;
     let settings = finalize_settings(settings, source)?;
 
-    // Write back only an actual migration. A rewrite on every load used to
-    // serialize the modelled `Settings` back over the file, silently deleting
-    // keys the struct does not carry (`plugins`, `marketplaces`) — which is
-    // exactly where plugin `userConfig` lives. Merge the migrated fields onto
-    // the original document so unmodelled but allowed keys survive too.
+    // Write back only an actual migration, and only a document that still
+    // parses. Three defects used to make the write-back destructive:
+    //
+    // - `mcp_servers` carries `#[serde(alias = "mcpServers")]`, so the
+    //   serialized form is `mcp_servers` — the original's `mcpServers`
+    //   stayed beside it, and serde's derive treats them as one field:
+    //   `duplicate field` on the next start. The whole file was then
+    //   silently dropped by the `unwrap_or(None)` in the resolver, taking
+    //   the user's api_key and deny rules with it.
+    // - Finalized values (policy-stripped `null`s) overwrote the original's
+    //   real values.
+    // - A concurrent reader saw a half-written file.
+    //
+    // The rewrite now: removes the alias spelling the migrated doc does not
+    // use, self-checks the result, and writes atomically.
     if u32::try_from(original_version).unwrap_or(u32::MAX) != settings.config_version
         && let Ok(migrated) = serde_json::to_value(&settings)
         && let Some(mut document) = original.as_object().cloned()
@@ -1526,12 +1595,76 @@ fn load_settings_file(path: &Path, source: &str) -> Result<Option<Settings>, Con
         for (key, value) in fields {
             document.insert(key.clone(), value.clone());
         }
+        // Drop the alias spelling: the serialized model uses `mcp_servers`,
+        // and serde treats both spellings as the same field.
+        document.remove("mcpServers");
         if let Ok(text) = serde_json::to_string_pretty(&document) {
-            let _ = std::fs::write(path, text);
+            // Self-check: a document the loader would refuse must not be
+            // written over one the user has.
+            if serde_json::from_str::<serde_json::Value>(&text).is_ok()
+                && serde_json::from_str::<Settings>(&text).is_ok()
+            {
+                write_private_atomic(path, text.as_bytes());
+            } else {
+                tracing::warn!(
+                    path = %path.display(),
+                    "migration write-back skipped: the migrated document does not round-trip"
+                );
+            }
         }
     }
 
     Ok(Some(settings))
+}
+
+/// Write `contents` to `path` atomically and privately (0600).
+///
+/// A concurrent reader must see either the old file or the new one — a
+/// half-written settings file parses to nothing and the loader silently
+/// drops the whole layer, taking the user's api_key and deny rules with it.
+fn write_private_atomic(path: &Path, contents: &[u8]) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let temp_path = parent.join(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name()
+            .map_or_else(|| "settings".into(), std::ffi::OsStr::to_string_lossy),
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+    ));
+    let write = || -> std::io::Result<()> {
+        {
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&temp_path)?;
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+                file.write_all(contents)?;
+                file.sync_all()?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(&temp_path, contents)?;
+            }
+        }
+        std::fs::rename(&temp_path, path)?;
+        // Sync the directory so the rename itself is durable.
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    };
+    if let Err(error) = write() {
+        let _ = std::fs::remove_file(&temp_path);
+        tracing::warn!(path = %path.display(), %error, "atomic settings write failed");
+    }
 }
 
 /// Get the Claude config home directory (~/.codape or CLAUDE_CONFIG_DIR override).

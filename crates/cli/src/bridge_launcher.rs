@@ -1514,6 +1514,7 @@ pub async fn run(args: BridgeArgs, cwd: &Path) -> Result<()> {
         "starting bridge worker"
     );
 
+    BRIDGE_ACTIVE.store(true, Ordering::Release);
     run_with_transport(config, transport, shutdown_signal()).await
 }
 
@@ -2037,6 +2038,16 @@ async fn register_with_retry(bridge: &Bridge, stop: &BridgeStopHandle) -> Result
         "control-plane registration failed after {REGISTRATION_ATTEMPTS} attempts: {last_error}"
     ))
 }
+
+/// Whether a bridge/gateway stop signal is being handled by its own
+/// shutdown path.
+///
+/// The startup orchestrator installs a process-wide SIGTERM handler; without
+/// this flag both listeners fire, and whichever runs first wins — the global
+/// handler's `process::exit` preempted the bridge's graceful stop
+/// (`stop_running_sessions`), orphaning session subprocesses that keep
+/// executing agent turns while the control plane shows them running forever.
+pub static BRIDGE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Wait for Ctrl+C, or SIGTERM on Unix, to request a graceful bridge stop.
 pub async fn shutdown_signal() {
@@ -4303,7 +4314,9 @@ printf 'ECHO:%s\n' "$line""#;
             Some(&BridgeSessionState::Running)
         );
 
-        // A failed runner leaves the session in Failed.
+        // A failed runner leaves the session Failed *and released*: the
+        // worktree/directories are cleaned and the tracking entry is gone,
+        // so a re-assignment cannot reuse the failed run's dirty tree.
         finish_session(
             &mut bridge,
             SessionCompletion {
@@ -4312,10 +4325,11 @@ printf 'ECHO:%s\n' "$line""#;
             },
         )
         .await;
-        assert!(matches!(
-            bridge.sessions.get("s1").unwrap().state_machine.current,
-            BridgeSessionState::Failed(ref reason) if reason == "child exited 1"
-        ));
+        assert!(
+            !bridge.sessions.contains_key("s1"),
+            "a failed session's entry must not survive: {:#?}",
+            bridge.session_state("s1")
+        );
     }
 
     #[tokio::test]

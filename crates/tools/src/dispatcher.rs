@@ -500,6 +500,12 @@ fn subject_key(value: &str) -> String {
 
 #[async_trait::async_trait]
 impl CoreToolExecutor for RegistryToolDispatcher {
+    fn concurrency_safe(&self, tool_name: &str) -> bool {
+        self.registry
+            .get_tool(tool_name)
+            .is_ok_and(|tool| tool.descriptor().is_concurrency_safe)
+    }
+
     fn list_tools(&self) -> Vec<codape_core::tool_executor::ToolInfo> {
         // What the model is told about is what it can call. `all_descriptors`
         // is every registered tool, including disabled ones; a tool the model
@@ -778,14 +784,14 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         // the tool reports a write that went nowhere.
         extra.insert(
             TODO_STORE_KEY.to_string(),
-            Box::new(Arc::clone(&self.todo_store)) as SharedState,
+            Arc::new(Arc::clone(&self.todo_store)) as SharedState,
         );
 
         // The live registry, so `ToolSearch` searches the tools this session
         // actually has rather than an empty map.
         extra.insert(
             "tool_registry".to_string(),
-            Box::new(Arc::clone(&self.registry)) as SharedState,
+            Arc::new(Arc::clone(&self.registry)) as SharedState,
         );
 
         // Inject sandbox config if enabled
@@ -801,7 +807,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
                 sandbox_policy::extend_with_roots(&mut config, &extra_roots);
                 extra.insert(
                     "sandbox_config".to_string(),
-                    Box::new(config) as SharedState,
+                    Arc::new(config) as SharedState,
                 );
             }
         }
@@ -810,7 +816,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         // persists between them.
         extra.insert(
             SESSION_CWD_KEY.to_string(),
-            Box::new(Arc::clone(&self.session_cwd)) as SharedState,
+            Arc::new(Arc::clone(&self.session_cwd)) as SharedState,
         );
 
         // Plan mode is enforced by the engine's checker, which only the
@@ -820,7 +826,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         if let Some(switch) = plan_mode_switch {
             extra.insert(
                 crate::tool::PLAN_MODE_SWITCH_KEY.to_string(),
-                Box::new(switch) as SharedState,
+                Arc::new(switch) as SharedState,
             );
         }
 
@@ -828,7 +834,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         if let Some(ref session_id) = self.session_id {
             extra.insert(
                 JOB_SESSION_ID_KEY.to_string(),
-                Box::new(session_id.clone()) as SharedState,
+                Arc::new(session_id.clone()) as SharedState,
             );
         }
 
@@ -838,7 +844,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         if let Some(ref settled) = self.settled_jobs {
             extra.insert(
                 SETTLED_JOBS_KEY.to_string(),
-                Box::new(settled.clone()) as SharedState,
+                Arc::new(settled.clone()) as SharedState,
             );
         }
 
@@ -846,7 +852,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         if let Some(ref store) = self.task_store {
             extra.insert(
                 TASK_STORE_KEY.to_string(),
-                Box::new(Arc::clone(store)) as SharedState,
+                Arc::new(Arc::clone(store)) as SharedState,
             );
         }
 
@@ -854,7 +860,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         if let Some(ref scheduler) = self.cron_scheduler {
             extra.insert(
                 CRON_SCHEDULER_KEY.to_string(),
-                Box::new(Arc::clone(scheduler)) as SharedState,
+                Arc::new(Arc::clone(scheduler)) as SharedState,
             );
         }
 
@@ -862,7 +868,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         if let Some(ref limiter) = self.rate_limiter {
             extra.insert(
                 RATE_LIMITER_KEY.to_string(),
-                Box::new(Arc::clone(limiter)) as SharedState,
+                Arc::new(Arc::clone(limiter)) as SharedState,
             );
         }
 
@@ -870,7 +876,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         if let Some(ref client) = self.chrome_client {
             extra.insert(
                 CHROME_CLIENT_KEY.to_string(),
-                Box::new(client.clone()) as SharedState,
+                Arc::new(client.clone()) as SharedState,
             );
         }
 
@@ -881,7 +887,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         if let Some(hooks) = session_hooks {
             extra.insert(
                 HOOK_EXECUTOR_KEY.to_string(),
-                Box::new(hooks) as SharedState,
+                Arc::new(hooks) as SharedState,
             );
         }
 
@@ -891,7 +897,7 @@ impl CoreToolExecutor for RegistryToolDispatcher {
         if let Some(store) = session_checkpoint_store {
             extra.insert(
                 crate::tool::CHECKPOINT_STORE_KEY.to_string(),
-                Box::new(store) as SharedState,
+                Arc::new(store) as SharedState,
             );
         }
 

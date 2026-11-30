@@ -3,7 +3,7 @@
 use crate::context::{ToolError, ToolOutput};
 use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
-use std::io::{Read as _, Seek, SeekFrom, Write as _};
+use std::io::{Read as _, Seek, SeekFrom};
 
 /// Lines of context shown either side of the edited region.
 const EXCERPT_CONTEXT_LINES: usize = 3;
@@ -187,14 +187,10 @@ impl Tool for EditTool {
             store.snapshot(&input.call_id, &actual);
         }
 
-        verified
-            .file
-            .set_len(0)
-            .and_then(|()| verified.file.seek(SeekFrom::Start(0)).map(|_| ()))
-            .and_then(|()| verified.file.write_all(new_content.as_bytes()))
-            .map_err(|e| ToolError::InvalidInput {
-                message: format!("failed to write file: {e}"),
-            })?;
+        // Atomic replace, not in-place truncation: the old write truncated
+        // first, so a failure after `set_len(0)` — ENOSPC, a kill — left the
+        // file empty with the edit lost.
+        crate::verified_fs::atomic_replace(&verified, new_content.as_bytes())?;
 
         // The model has not seen the file since it edited it, and a bare
         // "Replaced 1 occurrence" tells it nothing about whether the change

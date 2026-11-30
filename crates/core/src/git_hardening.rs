@@ -24,6 +24,17 @@ use std::process::Command;
 /// Ported key for key from the reference's table, including the deliberate
 /// `protocol.file.allow=user` — local-path operations (submodules) need it.
 pub const HARDENED_CONFIG: &[(&str, &str)] = &[
+    // `diff.external` / `diff.<driver>.command`: a diff attribute in the
+    // repo's `.gitattributes` runs the named program on `git diff`. There is
+    // no config value that *disables* an external diff (an empty value makes
+    // git execute `""`), so the diff call sites pass `--no-ext-diff
+    // --no-textconv` and the hardening covers the config git consults
+    // besides: `core.pager` is left alone — output only.
+    // A repo-set `core.hooksPath` redirects every hook dir — including the
+    // one a clone writes to — at a program of the repo's choosing.
+    ("core.hooksPath", ""),
+    // An external ssh program invoked by fetch/push.
+    ("core.sshCommand", ""),
     // A hook git runs for `status`/`diff`; it executes a program of the repo's
     // choosing.
     ("core.fsmonitor", ""),
@@ -131,14 +142,21 @@ mod tests {
             envs.iter().any(|(key, value)| key == "GIT_CONFIG_COUNT"
                 && value == &HARDENED_CONFIG.len().to_string())
         );
+        assert!(envs.iter().any(|(key, value)| key.starts_with("GIT_CONFIG_KEY_")
+            && value == "core.fsmonitor"));
         assert!(
             envs.iter()
-                .any(|(key, value)| key == "GIT_CONFIG_KEY_0" && value == "core.fsmonitor")
+                .any(|(key, value)| key.starts_with("GIT_CONFIG_VALUE_") && value.is_empty()),
+            "fsmonitor is disabled by an empty value"
         );
-        assert!(
-            envs.iter()
-                .any(|(key, value)| key == "GIT_CONFIG_VALUE_0" && value.is_empty())
-        );
+        // The diff/hook keys the newer table rows cover are present.
+        for expected in ["core.hooksPath", "core.sshCommand"] {
+            assert!(
+                envs.iter()
+                    .any(|(key, value)| key.starts_with("GIT_CONFIG_KEY_") && value == expected),
+                "{expected} is hardened"
+            );
+        }
         // Every key has a slot.
         assert_eq!(
             envs.iter()

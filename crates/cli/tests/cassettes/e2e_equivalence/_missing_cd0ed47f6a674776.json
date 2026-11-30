@@ -1,0 +1,16 @@
+{
+  "model": "<model>",
+  "system": "<system>",
+  "messages": [
+    {
+      "role": "user",
+      "content": [
+        {
+          "type": "text",
+          "text": "Conversation:\n\n\n[Assistant] I'll run the tests. Let me first check the project layout to confirm we're in a Rust workspace.\n\n[Assistant] tool call: {\"id\":\"call_00_ET_A1IIv0KGwCmfBAnV2rml5367\",\"name\":\"Bash\",\"input\":{\"command\":\"ls -la && find . -maxdepth 2 -name \\\"Cargo.toml\\\" -not -path \\\"*/target/*\\\" 2>/dev/null\",\"description\":\"List directory and find Cargo.toml files\"}}\n\n[tool result for call_00_ET_A1IIv0KGwCmfBAnV2rml5367] total 8\ndrwxr-xr-x@     5 lando  staff      160 29 Nov 23:58 .\ndrwx------@ 34533 lando  staff  1105056 29 Nov 23:58 ..\ndrwxr-xr-x@     3 lando  staff       96 29 Nov 23:58 .codape\n-rw-r--r--@     1 lando  staff       65 29 Nov 23:58 Cargo.toml\ndrwxr-xr-x@     3 lando  staff       96 29 Nov 23:58 src\n./Cargo.toml\nsh: line 2: <tmp> Operation not permitted\n\n\n[Exit code: 0]\n\n\n\n[Assistant] tool call: {\"id\":\"call_00_aygod7urDYPtloy9oyT91609\",\"name\":\"Read\",\"input\":{\"file_path\":\"Cargo.toml\"}}\n\nYour summary must include the following sections (in this order). Keep each section dense and factual; include verbatim quotes for critical items.\n\n1. Primary Request and Intent: all explicit user requests and intents.\n2. Key Technical Concepts: technologies, frameworks, constraints.\n3. Files and Code Sections: files examined/modified/created, with paths and important code snippets where applicable.\n4. Errors and fixes: errors encountered and how they were resolved, including any user corrections.\n5. Problem Solving: problems solved and ongoing troubleshooting.\n6. All User Messages: list ALL user messages that are not tool results.\n7. Pending Tasks: tasks explicitly requested but not yet done.\n8. Current Work: what was being worked on immediately before this summary.\n9. Next Step: the next step, directly in line with the most recent user request. Include a verbatim quote showing where work left off. If the task was concluded, omit this section.\n"
+        }
+      ]
+    }
+  ],
+  "max_tokens": 4096
+}

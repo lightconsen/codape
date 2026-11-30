@@ -342,9 +342,19 @@ pub fn provider_error_to_api(err: ProviderError) -> ApiError {
     match err.kind {
         ProviderErrorKind::Auth => ApiError::Auth(err.message),
         ProviderErrorKind::AccessPolicy => ApiError::AccessPolicy(err.message),
-        ProviderErrorKind::RateLimit | ProviderErrorKind::Unavailable => {
-            ApiError::Http(err.message)
-        }
+        // `ApiError::Http(_)` carries no status, and the shared triage reads
+        // statuses: a rate limit converted here used to classify as
+        // `Unknown → Fail`, so the engine never retried or fell back where
+        // the Anthropic path would have. `Response` keeps the status, and a
+        // provider-side error without a code is still retryable.
+        ProviderErrorKind::RateLimit => ApiError::Response {
+            status: 429,
+            message: err.message,
+        },
+        ProviderErrorKind::Unavailable => ApiError::Response {
+            status: 503,
+            message: err.message,
+        },
         ProviderErrorKind::InvalidRequest => ApiError::InvalidModel(err.message),
         _ => ApiError::Http(err.message),
     }
@@ -361,6 +371,35 @@ fn matches_access_policy_message(message: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn provider_errors_keep_their_status_through_the_conversion() {
+        // `ApiError::Http(_)` carries no status, and the shared triage reads
+        // statuses: a rate limit converted to `Http` classified as
+        // `Unknown → Fail` — the engine never retried or fell back where the
+        // Anthropic path would have.
+        let rate_limited = provider_error_to_api(ProviderError {
+            message: "slow down".into(),
+            kind: ProviderErrorKind::RateLimit,
+            provider: "openai".into(),
+        });
+        assert!(
+            matches!(rate_limited, ApiError::Response { status: 429, .. }),
+            "{rate_limited:?}"
+        );
+        assert!(crate::api_client::is_retryable(&rate_limited));
+
+        let unavailable = provider_error_to_api(ProviderError {
+            message: "down".into(),
+            kind: ProviderErrorKind::Unavailable,
+            provider: "openai".into(),
+        });
+        assert!(
+            matches!(unavailable, ApiError::Response { status: 503, .. }),
+            "{unavailable:?}"
+        );
+        assert!(crate::api_client::is_retryable(&unavailable));
+    }
+
     use super::*;
 
     #[test]

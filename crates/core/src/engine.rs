@@ -1868,21 +1868,6 @@ impl CompactOutcome {
     }
 }
 
-/// The terminal reason a failed compaction leaves a budget-exhausted turn.
-///
-/// The breaker is compaction's stop signal, not the turn's reason. The budget
-/// is still spent, and `BudgetExhausted` is what the caller can act on;
-/// reporting compaction's message instead named a remedy ("/compact manually")
-/// that a headless run does not have.
-#[must_use]
-fn budget_terminal_reason(outcome: &CompactOutcome) -> Option<TerminalReason> {
-    if outcome.is_circuit_breaker_open() {
-        Some(TerminalReason::BudgetExhausted)
-    } else {
-        outcome.failure_message().map(TerminalReason::Error)
-    }
-}
-
 /// The next, heavier rung of the rule-based compaction ladder.
 ///
 /// The ladder is monotone in what it removes, so stepping down is the move
@@ -3066,7 +3051,10 @@ impl QueryEngine {
                 ) =>
             {
                 let message = error.to_string();
-                let overflow = crate::context_overflow::detect(&message);
+                // Parse the provider's own message, not the Display: the
+                // Display's `API error (400): ` prefix used to become the
+                // learned window when the body named no limit.
+                let overflow = crate::context_overflow::detect_from_error(&error);
                 TurnError::ContextOverflow {
                     message,
                     actual: overflow.and_then(|o| o.actual),
@@ -3377,16 +3365,34 @@ impl QueryEngine {
     /// `persist_learned_context_window`), so the next session does not have to
     /// be rejected once to learn the same thing.
     pub fn learn_context_window(&mut self, window: usize) {
-        if window > 0 && self.learned_context_window != Some(window) {
-            tracing::info!(
-                model = %self.model.0,
-                previous = ?self.context_window(),
-                learned = window,
-                "provider reported the real context window"
+        // Two guards against a misread message teaching nonsense:
+        // a real window is at least 4096 tokens (a smaller "window" is a
+        // status code or a fragment of prose), and a lesson may only shrink
+        // the learned value — the size a provider just rejected is not the
+        // window, and taking the larger number re-inflated it after every
+        // overflow.
+        const MIN_PLAUSIBLE_WINDOW: usize = 4096;
+        if window < MIN_PLAUSIBLE_WINDOW {
+            tracing::debug!(
+                window,
+                "not learning a context window below the plausible minimum"
             );
-            self.learned_context_window = Some(window);
-            self.persist_window_override(window);
+            return;
         }
+        if self
+            .learned_context_window
+            .is_some_and(|previous| window >= previous)
+        {
+            return;
+        }
+        tracing::info!(
+            model = %self.model.0,
+            previous = ?self.context_window(),
+            learned = window,
+            "provider reported the real context window"
+        );
+        self.learned_context_window = Some(window);
+        self.persist_window_override(window);
     }
 
     /// Remember a learned window for the next session.
@@ -4090,6 +4096,39 @@ impl QueryEngine {
         self.last_usage
     }
 
+    /// Whether the submission's dollar ceiling has been reached.
+    ///
+    /// The ceiling used to be converted to an output-token budget at a fixed
+    /// $3/M — a rate the real prices outrun by an order of magnitude, on a
+    /// budget that counted only output tokens and (worse) could not stop the
+    /// loop at all. The enforcement now reads the metered total, which the
+    /// cost tracker prices at each model's real rates and which includes the
+    /// input and cache tokens every request pays for. A model with unknown
+    /// pricing leaves `known_total_cost` at `None`; enforcement is skipped
+    /// rather than guessed.
+    fn usd_budget_spent(&self, options: &SubmitOptions) -> bool {
+        if options.max_budget_usd <= 0.0 {
+            return false;
+        }
+        // A model whose price is unknown makes the metered total `None`.
+        // Enforcement then falls back to a flat $3/M token estimate rather
+        // than silently doing nothing: a governance ceiling that
+        // disappears on unpriced models is fail-open. The estimate is an
+        // approximation by construction and errs on the cheap side for
+        // expensive models — the honest reading of "unknown".
+        let spent = self.cost_tracker.known_total_cost().unwrap_or_else(|| {
+            let usage = self.cost_tracker.session_usage();
+            let tokens = usage.input_tokens
+                + usage.output_tokens
+                + usage.cache_read_tokens
+                + usage.cache_creation_tokens;
+            #[allow(clippy::cast_precision_loss)]
+            let total = tokens as f64;
+            total * 3.0 / 1_000_000.0
+        });
+        spent >= options.max_budget_usd
+    }
+
     /// Get the total token usage accumulated across all completed turns.
     ///
     /// Read from the cost tracker's own accumulator rather than summed over
@@ -4713,79 +4752,13 @@ impl QueryEngine {
         if tool_calls.is_empty() {
             // No tool calls — turn is complete
             turn.transition_to(TurnState::EvaluateContinuation);
-            if !turn.budget.should_continue() {
-                // Try compact recovery before giving up
-                if turn.recovery_count < self.compact_config.max_recovery_retries {
-                    turn.transition_to(TurnState::CompactRecovery);
-                    let outcome = self
-                        .run_compact_recovery(
-                            turn,
-                            options,
-                            turn_number,
-                            CompactTrigger::TokenThreshold,
-                        )
-                        .await;
-                    if let Some(reason) = budget_terminal_reason(&outcome) {
-                        return Ok(self
-                            .finish_turn(
-                                turn,
-                                turn_number,
-                                &api_response.stop_reason,
-                                &api_response.usage,
-                                &[],
-                                reason,
-                            )
-                            .await);
-                    }
-                    // Retry the request with compacted context
-                    turn.transition_to(TurnState::StartRequest);
-                    let api_response = self.send_request(turn, options).await?;
-                    turn.budget.record_tokens(&api_response.usage);
-                    self.cost_tracker
-                        .record_usage(&api_response.usage, &self.model);
-                    self.last_usage = Some(api_response.usage);
-                    let content = self.validate_structured_output(api_response.content.clone());
-                    self.push_thinking_message(turn, api_response.thinking.clone());
-                    self.push_assistant_content_with_server_blocks(
-                        turn,
-                        content,
-                        &api_response.server_blocks,
-                    );
-
-                    // After recovery retry, check if we still need to compact
-                    if !turn.budget.should_continue() {
-                        return Ok(self
-                            .finish_turn(
-                                turn,
-                                turn_number,
-                                "budget_exhausted",
-                                &api_response.usage,
-                                &[],
-                                TerminalReason::BudgetExhausted,
-                            )
-                            .await);
-                    }
-
-                    if let Some(reason) = self
-                        .close_turn(
-                            turn,
-                            turn_number,
-                            &api_response.stop_reason,
-                            &api_response.usage,
-                            &[],
-                        )
-                        .await
-                    {
-                        return Ok(reason);
-                    }
-                    // Inside `tool_calls.is_empty()`: no call was made, so
-                    // text is the only thing that could have produced output.
-                    return Ok(Self::reason_for(
-                        &api_response.stop_reason,
-                        produced_output(&api_response.content, 0),
-                    ));
-                }
-
+            if !turn.budget.should_continue() || self.usd_budget_spent(options) {
+                // The answer is already in the history and the budget is
+                // spent. Compaction cannot help — it shrinks the *input*
+                // history and `session_tokens` counts only output — so the
+                // old retry here resent the whole request after an existing
+                // assistant message, dropped the retry's tool calls, and
+                // billed twice for a turn that ended over budget anyway.
                 return Ok(self
                     .finish_turn(
                         turn,
@@ -4842,44 +4815,22 @@ impl QueryEngine {
 
         // Phase 7: Evaluate continuation
         turn.transition_to(TurnState::EvaluateContinuation);
-        if !turn.budget.should_continue() {
-            // Try compact recovery before giving up
-            if turn.recovery_count < self.compact_config.max_recovery_retries {
-                turn.transition_to(TurnState::CompactRecovery);
-                let outcome = self
-                    .run_compact_recovery(
-                        turn,
-                        options,
-                        turn_number,
-                        CompactTrigger::TokenThreshold,
-                    )
-                    .await;
-                if let Some(reason) = budget_terminal_reason(&outcome) {
-                    return Ok(self
-                        .finish_turn(
-                            turn,
-                            turn_number,
-                            &api_response.stop_reason,
-                            &api_response.usage,
-                            &pending_for_loop,
-                            reason,
-                        )
-                        .await);
-                }
-                // After compact, tool results are still pending — the caller
-                // will start the next turn with the compacted context
-            } else {
-                return Ok(self
-                    .finish_turn(
-                        turn,
-                        turn_number,
-                        "budget_exhausted",
-                        &api_response.usage,
-                        &pending_for_loop,
-                        TerminalReason::BudgetExhausted,
-                    )
-                    .await);
-            }
+        if !turn.budget.should_continue() || self.usd_budget_spent(options) {
+            // The budget counts only output tokens; compaction shrinks the
+            // input history and cannot bring the count down, so "compact and
+            // continue" here was a loop: every further turn re-triggered it,
+            // degrading the context while never stopping. An exhausted
+            // budget is a stop, not a context problem.
+            return Ok(self
+                .finish_turn(
+                    turn,
+                    turn_number,
+                    "budget_exhausted",
+                    &api_response.usage,
+                    &pending_for_loop,
+                    TerminalReason::BudgetExhausted,
+                )
+                .await);
         }
 
         if let Some(reason) = self
@@ -5133,66 +5084,12 @@ impl QueryEngine {
         if tool_calls.is_empty() {
             // No tool calls — turn complete
             turn.transition_to(TurnState::EvaluateContinuation);
-            if !turn.budget.should_continue() {
-                if turn.recovery_count < self.compact_config.max_recovery_retries {
-                    turn.transition_to(TurnState::CompactRecovery);
-                    let outcome = self
-                        .run_compact_recovery(
-                            turn,
-                            options,
-                            turn_number,
-                            CompactTrigger::TokenThreshold,
-                        )
-                        .await;
-                    if let Some(reason) = budget_terminal_reason(&outcome) {
-                        return Ok(self
-                            .finish_turn(
-                                turn,
-                                turn_number,
-                                &stop_reason,
-                                &usage,
-                                &pending_for_loop,
-                                reason,
-                            )
-                            .await);
-                    }
-                    turn.transition_to(TurnState::StartRequest);
-                    let retried = self.send_request_streaming(turn, options).await?;
-                    turn.budget.record_tokens(&retried.usage);
-                    self.cost_tracker.record_usage(&retried.usage, &self.model);
-                    self.last_usage = Some(retried.usage);
-                    // Whether the re-ask produced anything, read before the
-                    // content is moved into the history. Its tool calls are
-                    // not carried into the loop (the original answer made
-                    // none), so only its text can count as output here.
-                    let produced = produced_output(&retried.content, 0);
-                    self.push_thinking_message(turn, retried.thinking);
-                    self.push_visible_assistant_message(turn, retried.content);
-                    let usage = retried.usage;
-
-                    if !turn.budget.should_continue() {
-                        return Ok(self
-                            .finish_turn(
-                                turn,
-                                turn_number,
-                                "budget_exhausted",
-                                &usage,
-                                &pending_for_loop,
-                                TerminalReason::BudgetExhausted,
-                            )
-                            .await);
-                    }
-
-                    let stop_reason = retried.stop_reason.clone();
-                    turn.last_stop_reason = Some(stop_reason.clone());
-                    if let Some(reason) = self
-                        .close_turn(turn, turn_number, &stop_reason, &usage, &pending_for_loop)
-                        .await
-                    {
-                        return Ok(reason);
-                    }
-                    return Ok(Self::reason_for(&stop_reason, produced));
-                }
+            if !turn.budget.should_continue() || self.usd_budget_spent(options) {
+                // Same as the blocking path: the answer is already in the
+                // history, and compaction cannot lower an output-token
+                // count. The old re-ask here sent a second request after an
+                // existing assistant message and dropped whatever tools it
+                // called.
                 return Ok(self
                     .finish_turn(
                         turn,
@@ -5262,41 +5159,19 @@ impl QueryEngine {
 
         // Phase 7: Evaluate continuation
         turn.transition_to(TurnState::EvaluateContinuation);
-        if !turn.budget.should_continue() {
-            if turn.recovery_count < self.compact_config.max_recovery_retries {
-                turn.transition_to(TurnState::CompactRecovery);
-                let outcome = self
-                    .run_compact_recovery(
-                        turn,
-                        options,
-                        turn_number,
-                        CompactTrigger::TokenThreshold,
-                    )
-                    .await;
-                if let Some(reason) = budget_terminal_reason(&outcome) {
-                    return Ok(self
-                        .finish_turn(
-                            turn,
-                            turn_number,
-                            &stop_reason,
-                            &usage,
-                            &pending_for_loop,
-                            reason,
-                        )
-                        .await);
-                }
-            } else {
-                return Ok(self
-                    .finish_turn(
-                        turn,
-                        turn_number,
-                        "budget_exhausted",
-                        &usage,
-                        &pending_for_loop,
-                        TerminalReason::BudgetExhausted,
-                    )
-                    .await);
-            }
+        if !turn.budget.should_continue() || self.usd_budget_spent(options) {
+            // Same as the blocking tool path: an output-token budget cannot
+            // be lowered by compacting the input history, so this is a stop.
+            return Ok(self
+                .finish_turn(
+                    turn,
+                    turn_number,
+                    "budget_exhausted",
+                    &usage,
+                    &pending_for_loop,
+                    TerminalReason::BudgetExhausted,
+                )
+                .await);
         }
 
         if let Some(reason) = self
@@ -5796,12 +5671,15 @@ impl QueryEngine {
         options: &SubmitOptions,
         turn_number: u32,
     ) -> Result<(), TurnError> {
-        let TurnError::ContextOverflow { actual, limit, .. } = &error else {
+        let TurnError::ContextOverflow { limit, .. } = &error else {
             return Err(error);
         };
+        // The limit is the lesson; the measured input was the size just
+        // rejected, and learning `max(actual, limit)` raised the window above
+        // reality after every overflow. `learn_context_window` applies its
+        // own plausibility floor and shrink-only rule.
         if *limit > 0 {
-            let learned = actual.map_or(*limit, |a| a.max(*limit));
-            self.learn_context_window(learned);
+            self.learn_context_window(*limit);
         }
         if turn.recovery_count >= self.compact_config.max_recovery_retries {
             tracing::warn!(
@@ -6575,12 +6453,18 @@ impl QueryEngine {
             // loop.
             self.reset_loop_history();
 
-            // Persist compact to transcript file on disk
+            // Persist compact to the transcript — through the session owner,
+            // not by writing the file here. The transcript has exactly one
+            // writer (the owner's sink, which appends by count between
+            // events); the engine rewriting it mid-stream left the sink
+            // appending its stale count after the rewritten prefix, losing
+            // every message between the two. The backup still happens here:
+            // it writes a sibling file and does not touch the transcript.
             if let Some(ref base_path) = self.transcript_path {
                 let session_id_str = self.session.session_id.to_string();
                 let transcript_file = base_path.join(format!("{session_id_str}.jsonl"));
 
-                // Back up first: compaction overwrites the transcript, and the
+                // Back up first: compaction replaces the transcript, and the
                 // messages it drops are gone from the live file with no undo.
                 match Self::write_transcript_backup(&transcript_file) {
                     Ok(Some(path)) => {
@@ -6590,20 +6474,9 @@ impl QueryEngine {
                     Err(e) => tracing::warn!("PreCompact: could not back up transcript: {e}"),
                 }
 
-                // Write the compacted session — the same list the next turn
-                // builds from — so the file and the session cannot disagree.
-                if let Err(e) =
-                    Self::write_transcript_replacement(&transcript_file, &self.session.messages)
-                {
-                    tracing::warn!("Failed to update transcript after compact: {e}");
-                }
-
-                // Append boundary marker if one was inserted
-                if result.boundary_inserted
-                    && let Err(e) = Self::append_transcript_boundary(&transcript_file)
-                {
-                    tracing::warn!("Failed to write compact boundary to transcript: {e}");
-                }
+                let _ = self.event_tx.send(EngineEvent::HistoryRewritten {
+                    messages: self.session.messages.clone(),
+                });
             }
 
             // The measurement described the history that was just replaced. It
@@ -7333,39 +7206,6 @@ impl QueryEngine {
         Some(outcome)
     }
 
-    /// Write a full replacement to the transcript file with the given messages.
-    ///
-    /// Uses a temp file + atomic rename for crash safety.
-    fn write_transcript_replacement(path: &PathBuf, messages: &[Message]) -> std::io::Result<()> {
-        use std::io::Write;
-
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-
-        let temp_path = path.with_extension("jsonl.tmp");
-        let mut file = std::fs::File::create(&temp_path)?;
-        for msg in messages {
-            let line = serde_json::to_string(msg).map_err(std::io::Error::other)?;
-            writeln!(file, "{line}")?;
-        }
-        std::fs::rename(&temp_path, path)
-    }
-
-    /// Append a compact boundary marker to the transcript file.
-    fn append_transcript_boundary(path: &PathBuf) -> std::io::Result<()> {
-        use std::io::Write;
-
-        let boundary = compact::compact_boundary_message();
-        let line = serde_json::to_string(&boundary).map_err(std::io::Error::other)?;
-
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)?;
-        writeln!(file, "{line}")
-    }
-
     /// Format denied tool calls into a system prompt summary.
     fn format_denied_tools_summary(&self) -> String {
         use std::fmt::Write;
@@ -7728,10 +7568,13 @@ impl QueryEngine {
                 // Stream ended — finalize any remaining pending calls. The
                 // assembler must see `StreamEnd` either way; whether the
                 // finalized calls execute now or after the stream is what
-                // `streaming_tool_execution` decides.
+                // `streaming_tool_execution` decides. An interrupt changes
+                // that: the person asked for the side effects to stop, so the
+                // finalized calls stay deferred — and the deferred executor
+                // checks the interrupt again before running any of them.
                 let finalized = assembler.process_event(StreamEvent::StreamEnd);
                 for call in finalized {
-                    if !self.streaming_tool_execution {
+                    if !self.streaming_tool_execution || self.interrupt.is_interrupted() {
                         continue;
                     }
                     let recorded = call.clone();
@@ -7869,7 +7712,13 @@ impl QueryEngine {
                 // A stream that failed because the prompt does not fit is not
                 // a malformed request: the provider stated its limit, and the
                 // turn can retry after compacting.
-                if let Some(overflow) = crate::context_overflow::detect(&message) {
+                // Parse the provider's own error, not the rendered sentence:
+                // the sentence carries the same Display prefix the blocking
+                // path used to.
+                if let Some(overflow) = stream_failure
+                    .as_ref()
+                    .and_then(crate::context_overflow::detect_from_error)
+                {
                     return Err(TurnError::ContextOverflow {
                         message,
                         actual: overflow.actual,
@@ -8056,6 +7905,13 @@ impl QueryEngine {
         call: ToolCall,
         options: &SubmitOptions,
     ) -> Result<Option<ToolResult>, String> {
+        // The interrupt may have arrived while the previous early call was
+        // running: no further side effects once the person has asked to stop.
+        // The call stays deferred, where the same check records it as an
+        // interrupted result instead of running it.
+        if self.interrupt.is_interrupted() {
+            return Ok(None);
+        }
         // 1. allowed_tools_override
         if let Some(ref allowed) = options.allowed_tools_override
             && !allowed.iter().any(|t| t.eq_ignore_ascii_case(&call.name))
@@ -8864,6 +8720,77 @@ mod tests {
                     cache_creation_tokens: 0,
                 }),
                 StreamEvent::StopReason("end_turn".into()),
+                StreamEvent::StreamEnd,
+            ]))
+        }
+    }
+
+    /// A streaming mock that answers with one tool call and nothing else: the
+    /// shape that used to keep a spent-budget run alive through the compaction
+    /// retry loop.
+    struct ToolCallStreamMock;
+
+    #[async_trait::async_trait]
+    impl ApiClient for ToolCallStreamMock {
+        fn clone_box(&self) -> Box<dyn ApiClient> {
+            Box::new(Self)
+        }
+
+        async fn create_message(
+            &self,
+            _system: &str,
+            _messages: &[serde_json::Value],
+            _model: &ModelId,
+            _max_tokens: u32,
+            _tools: &[crate::tool_executor::ToolInfo],
+        ) -> Result<ApiResponse, crate::api_client::ApiError> {
+            Ok(ApiResponse {
+                content: String::new(),
+                tool_calls: vec![crate::types::ToolCall {
+                    id: "call_1".into(),
+                    name: "Echo".into(),
+                    input: serde_json::json!({}),
+                }],
+                usage: UsageSummary {
+                    input_tokens: 10,
+                    output_tokens: 50,
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
+                },
+                stop_reason: "tool_use".into(),
+                thinking: None,
+                server_blocks: Vec::new(),
+            })
+        }
+
+        async fn create_message_streaming(
+            &self,
+            _system: &str,
+            _messages: &[serde_json::Value],
+            _model: &ModelId,
+            _max_tokens: u32,
+            _tools: &[crate::tool_executor::ToolInfo],
+        ) -> std::pin::Pin<Box<dyn futures::Stream<Item = StreamEvent> + Send + 'static>> {
+            Box::pin(futures::stream::iter(vec![
+                StreamEvent::ToolCallBlockStart {
+                    id: "call_1".into(),
+                    name: "Echo".into(),
+                },
+                StreamEvent::ToolCallInputDelta {
+                    id: "call_1".into(),
+                    delta: "{}".into(),
+                },
+                StreamEvent::ToolCallBlockEnd {
+                    id: "call_1".into(),
+                    input: serde_json::json!({}),
+                },
+                StreamEvent::UsageSummary(UsageSummary {
+                    input_tokens: 10,
+                    output_tokens: 50,
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
+                }),
+                StreamEvent::StopReason("tool_use".into()),
                 StreamEvent::StreamEnd,
             ]))
         }
@@ -10588,12 +10515,15 @@ mod tests {
         }
     }
 
-    /// A real turn that goes through `CompactRecovery` also only makes legal
-    /// moves. The recorder test above only exercised the tool loop; the
-    /// compaction edges (`CompactRecovery -> StartRequest`,
-    /// `StartRequest -> StopHooks`) are what this covers.
+    /// A budget-exhausted streaming turn terminates directly: no compaction
+    /// recovery. The old path retried the request after an existing answer
+    /// and — on the tool path — degraded the context every turn without ever
+    /// stopping, because compaction shrinks the input history and the budget
+    /// counts only output tokens. The `CompactRecovery` edges the graph still
+    /// has belong to the context-overflow path, which `budget_spent_turn`
+    /// exercises.
     #[tokio::test]
-    async fn a_real_turn_through_compaction_only_makes_legal_moves() {
+    async fn a_budget_spent_turn_terminates_without_compaction_recovery() {
         let (tx, _rx) = mpsc::unbounded_channel();
         let session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
         let checker = PermissionChecker::new(PermissionMode::BypassPermissions);
@@ -10618,11 +10548,10 @@ mod tests {
 
         let recorded = take_recorded_transitions();
         assert!(
-            recorded
+            !recorded
                 .iter()
-                .any(|(from, to)| matches!(from, TurnState::CompactRecovery)
-                    && matches!(to, TurnState::StartRequest)),
-            "the turn never took the compaction-retry edge: {recorded:?}"
+                .any(|(from, _)| matches!(from, TurnState::CompactRecovery)),
+            "a spent budget must not enter compaction recovery: {recorded:?}"
         );
         assert!(
             recorded
@@ -10636,6 +10565,250 @@ mod tests {
                 "a real turn went {} → {}, which the graph refuses",
                 from.as_str(),
                 to.as_str()
+            );
+        }
+    }
+
+    /// An interrupt that arrives after a tool call has streamed in but before
+    /// the stream ends must not run the tool. The call is finalized on the
+    /// way out of the loop, and the old path executed it right there — a
+    /// person pressing Ctrl+C over a proposed `Bash` call watched it run
+    /// anyway. It stays deferred, where the same interrupt check records it
+    /// as an interrupted result without side effects.
+    #[tokio::test]
+    async fn an_interrupt_stops_a_streamed_tool_call_from_running() {
+        struct InterruptStreamMock {
+            gate: Arc<tokio::sync::Notify>,
+        }
+
+        #[async_trait::async_trait]
+        impl ApiClient for InterruptStreamMock {
+            fn clone_box(&self) -> Box<dyn ApiClient> {
+                Box::new(Self {
+                    gate: Arc::clone(&self.gate),
+                })
+            }
+
+            async fn create_message(
+                &self,
+                _system: &str,
+                _messages: &[serde_json::Value],
+                _model: &ModelId,
+                _max_tokens: u32,
+                _tools: &[crate::tool_executor::ToolInfo],
+            ) -> Result<ApiResponse, crate::api_client::ApiError> {
+                Err(crate::api_client::ApiError::Http(
+                    "not used in this test".into(),
+                ))
+            }
+
+            async fn create_message_streaming(
+                &self,
+                _system: &str,
+                _messages: &[serde_json::Value],
+                _model: &ModelId,
+                _max_tokens: u32,
+                _tools: &[crate::tool_executor::ToolInfo],
+            ) -> std::pin::Pin<Box<dyn futures::Stream<Item = StreamEvent> + Send + 'static>>
+            {
+                // A complete tool call block, then a hold: the interrupt is
+                // set while the stream is parked here, and the next event
+                // (the end) trips the loop's interrupt check.
+                let gate = Arc::clone(&self.gate);
+                Box::pin(futures::stream::unfold(0_u8, move |state| {
+                    let gate = Arc::clone(&gate);
+                    async move {
+                        match state {
+                            0 => Some((
+                                StreamEvent::ToolCallBlockStart {
+                                    id: "call_i".into(),
+                                    name: "Echo".into(),
+                                },
+                                1_u8,
+                            )),
+                            1 => Some((
+                                StreamEvent::ToolCallInputDelta {
+                                    id: "call_i".into(),
+                                    delta: "{}".into(),
+                                },
+                                2_u8,
+                            )),
+                            // The block never completes: the assembler
+                            // holds it as pending, the stream parks here,
+                            // and the interrupt is set while parked. The end
+                            // that follows trips the loop's interrupt check,
+                            // so the pending call is only ever seen by the
+                            // post-loop finalize — the path the fix keeps
+                            // from executing it.
+                            2 => {
+                                gate.notified().await;
+                                Some((StreamEvent::StreamEnd, 3_u8))
+                            }
+                            _ => None,
+                        }
+                    }
+                }))
+            }
+        }
+
+        let gate = Arc::new(tokio::sync::Notify::new());
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        let session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
+        let checker = PermissionChecker::new(PermissionMode::BypassPermissions);
+        let mut engine = QueryEngine::new(
+            Box::new(InterruptStreamMock {
+                gate: Arc::clone(&gate),
+            }),
+            ModelId::sonnet(),
+            session,
+            PermissionEngine::new(checker),
+            tx,
+        );
+        engine.set_tool_executor(Box::new(StubOkToolExecutor));
+        engine.set_streaming_tool_execution(true);
+        let handle = engine.interrupt_handle();
+
+        let run =
+            tokio::spawn(async move {
+                let reason = engine
+                    .submit_streaming("read then interrupt".into(), SubmitOptions::default())
+                    .await
+                    .unwrap();
+                // The deferred executor records the interrupt on the call instead
+                // of running it; the result lands in the session history.
+                let recorded = engine.session().messages.iter().rev().find_map(|message| {
+                    match &message.content {
+                        crate::types::MessageContent::ToolResult(result) => {
+                            Some(result.output.clone())
+                        }
+                        _ => None,
+                    }
+                });
+                (reason, recorded)
+            });
+
+        // Let the stream deliver the tool-call block and park on the gate.
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        handle.interrupt();
+        gate.notify_one();
+
+        let (reason, recorded) = run.await.unwrap();
+        // The call never executed: no `ToolCallStart` for it, and no
+        // `ToolCallEnd` carrying the executor's output.
+        let mut started = 0;
+        let mut ended: Vec<String> = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            match event {
+                EngineEvent::ToolCallStart { .. } => started += 1,
+                EngineEvent::ToolCallEnd { result, .. } => ended.push(result.output),
+                _ => {}
+            }
+        }
+        assert_eq!(started, 0, "an interrupted call must not start");
+        assert!(
+            ended.iter().all(|output| !output.contains("stub ok")),
+            "the executor never ran: {ended:?}"
+        );
+        assert_eq!(
+            recorded.as_deref(),
+            Some("the turn was interrupted"),
+            "the call is recorded as interrupted, not run"
+        );
+        assert!(
+            matches!(
+                reason,
+                TerminalReason::UserInterrupted | TerminalReason::Completed
+            ),
+            "{reason:?}"
+        );
+    }
+
+    /// A model that keeps calling tools on a spent budget cannot keep the run
+    /// alive: the stop happens at the continuation check, after the first
+    /// turn, and the stop hooks still run.
+    #[tokio::test]
+    async fn a_tool_loop_on_a_spent_budget_terminates() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
+        let checker = PermissionChecker::new(PermissionMode::BypassPermissions);
+        let mut engine = QueryEngine::new(
+            Box::new(ToolCallStreamMock),
+            ModelId::sonnet(),
+            session,
+            PermissionEngine::new(checker),
+            tx,
+        );
+        engine.set_tool_executor(Box::new(StubOkToolExecutor));
+
+        let options = SubmitOptions {
+            task_budget_tokens: 1,
+            ..SubmitOptions::default()
+        };
+        let reason = engine
+            .submit_streaming("keep calling tools".into(), options)
+            .await
+            .unwrap();
+
+        assert_eq!(reason, TerminalReason::BudgetExhausted);
+        // One turn's worth of history: prompt, assistant tool_use, tool
+        // result — not a loop that ran to `max_turns`.
+        assert!(
+            engine.session().messages.len() <= 4,
+            "the loop ran on: {:?}",
+            engine.session().messages.len()
+        );
+    }
+
+    /// The dollar ceiling stops the run on its own, priced at the model's
+    /// real rates — not through the output-token conversion that outran it by
+    /// an order of magnitude and could not stop the loop at all.
+    #[tokio::test]
+    async fn a_dollar_budget_stops_the_run_and_zero_disables_it() {
+        // First: a run with no configured ceiling completes normally.
+        let (mut engine, _rx, _session) = make_test_engine();
+        let reason = engine
+            .submit("plain question".into(), SubmitOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(reason, TerminalReason::Completed);
+
+        // Then the same spend with a ceiling below it stops the next turn.
+        let (mut engine, _rx, _session) = make_test_engine();
+        let options = SubmitOptions {
+            max_budget_usd: 0.000_000_1,
+            ..SubmitOptions::default()
+        };
+        let reason = engine
+            .submit("plain question".into(), options)
+            .await
+            .unwrap();
+        assert_eq!(reason, TerminalReason::BudgetExhausted);
+    }
+
+    /// Ending a turn on a spent budget does not resend the request after the
+    /// answer is already in the history — the old retry produced two
+    /// consecutive assistant messages and billed the turn twice.
+    #[tokio::test]
+    async fn a_budget_exhausted_answer_leaves_one_assistant_message() {
+        let (mut engine, _rx, _session) = make_test_engine();
+        engine.compact_config.max_recovery_retries = 3;
+
+        let options = SubmitOptions {
+            task_budget_tokens: 1,
+            ..SubmitOptions::default()
+        };
+        let reason = engine
+            .submit("plain question".into(), options)
+            .await
+            .unwrap();
+
+        assert_eq!(reason, TerminalReason::BudgetExhausted);
+        let messages = &engine.session().messages;
+        for pair in messages.windows(2) {
+            assert!(
+                !(matches!(pair[0].role, crate::types::Role::Assistant)
+                    && matches!(pair[1].role, crate::types::Role::Assistant)),
+                "two consecutive assistant messages: the turn re-sent after answering"
             );
         }
     }
@@ -12963,6 +13136,85 @@ mod tests {
         );
     }
 
+    /// Compaction hands the replacement history to the session owner instead
+    /// of writing the transcript itself. The owner's sink appends by count
+    /// between turns; the engine rewriting the file underneath it made the
+    /// sink append its stale tail after the rewritten prefix, losing every
+    /// message between the two counts — and the `tool_use`/`tool_result`
+    /// pairs they held — from disk.
+    #[tokio::test]
+    async fn compaction_hands_the_history_to_the_owner_not_the_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut engine, mut rx, _session) = make_test_engine();
+        engine.set_transcript_path(tmp.path().to_path_buf());
+
+        // A transcript the sink has "written": four lines on disk.
+        let session_id = engine.session().session_id.to_string();
+        let transcript = tmp.path().join(format!("{session_id}.jsonl"));
+        let on_disk: Vec<Message> = (0..4).map(|i| Message::user(format!("kept {i}"))).collect();
+        seed_transcript(&transcript, &on_disk);
+
+        let mut turn = TurnRuntime::new(TokenBudget::with_defaults());
+        turn.messages = vec![Message::user("x".repeat(400_000))];
+        turn.set_history_range(0, turn.messages.len());
+
+        let replacement = vec![Message::user("compacted"), Message::assistant("summary")];
+        let outcome = engine
+            .finish_compaction(
+                &mut turn,
+                CompactResult {
+                    strategy: CompactStrategy::Auto,
+                    effective: CompactStrategy::Auto,
+                    messages: replacement.clone(),
+                    tokens_removed: 0,
+                    boundary_inserted: false,
+                    boundary_index: None,
+                },
+                CompactTrigger::TokenThreshold,
+                SummaryOutcome::NotRequested,
+            )
+            .await;
+        assert!(
+            matches!(outcome, CompactOutcome::Compacted { .. }),
+            "{outcome:?}"
+        );
+
+        // The engine did not touch the file: the owner's sink still owns it.
+        assert_eq!(
+            std::fs::read_to_string(&transcript)
+                .unwrap()
+                .lines()
+                .count(),
+            4,
+            "compaction must not write the transcript directly"
+        );
+        // The replacement went out as an event instead, and the backup the
+        // owner's rewrite can lean on was still taken.
+        let mut history_event = None;
+        while let Ok(event) = rx.try_recv() {
+            if let EngineEvent::HistoryRewritten { messages } = event {
+                history_event = Some(messages);
+            }
+        }
+        let announced = history_event.expect("the replacement was announced");
+        let announced: Vec<String> = announced
+            .iter()
+            .map(|message| serde_json::to_string(message).unwrap())
+            .collect();
+        let replacement: Vec<String> = replacement
+            .iter()
+            .map(|message| serde_json::to_string(message).unwrap())
+            .collect();
+        assert_eq!(announced, replacement);
+        assert!(
+            std::fs::read_dir(tmp.path())
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.file_name().to_string_lossy().contains(".backup.")),
+            "the pre-compact backup was still taken"
+        );
+    }
+
     /// `Reactive` compaction is reachable from the engine, not dead code: a
     /// response that stopped on `max_tokens` while the context is over the
     /// compact line selects it.
@@ -13431,59 +13683,6 @@ mod tests {
     fn transcript_path_defaults_to_none() {
         let (engine, _rx, _session) = make_test_engine();
         assert!(engine.transcript_path.is_none());
-    }
-
-    #[test]
-    fn write_transcript_replacement_creates_file() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.jsonl");
-
-        let messages = vec![Message::user("hello"), Message::assistant("world")];
-
-        QueryEngine::write_transcript_replacement(&path, &messages).unwrap();
-        assert!(path.exists());
-
-        // Verify content
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(content.lines().count(), 2);
-    }
-
-    #[test]
-    fn write_transcript_replacement_overwrites() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.jsonl");
-
-        // Write initial messages
-        QueryEngine::write_transcript_replacement(
-            &path,
-            &[
-                Message::user("old1"),
-                Message::user("old2"),
-                Message::user("old3"),
-            ],
-        )
-        .unwrap();
-
-        // Replace with fewer messages
-        QueryEngine::write_transcript_replacement(&path, &[Message::user("new")]).unwrap();
-
-        let content = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(content.lines().count(), 1);
-    }
-
-    #[test]
-    fn append_transcript_boundary_adds_marker() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("test.jsonl");
-
-        QueryEngine::write_transcript_replacement(&path, &[Message::user("before")]).unwrap();
-
-        QueryEngine::append_transcript_boundary(&path).unwrap();
-
-        let content = std::fs::read_to_string(&path).unwrap();
-        let lines: Vec<&str> = content.lines().collect();
-        assert_eq!(lines.len(), 2);
-        assert!(lines[1].contains("codape_compact_boundary"));
     }
 
     // ─── Provider stop reasons ─────────────────────────────────────────────
@@ -14580,13 +14779,27 @@ mod tests {
 
     // ─── Pre-compaction backup ─────────────────────────────────────────────
 
+    /// Seed a transcript file with messages, the way a session's writer
+    /// would have.
+    fn seed_transcript(path: &PathBuf, messages: &[Message]) {
+        use std::io::Write;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
+        let mut file = std::fs::File::create(path).unwrap();
+        for message in messages {
+            let line = serde_json::to_string(message).unwrap();
+            writeln!(file, "{line}").unwrap();
+        }
+    }
+
     /// The transcript is copied aside before compaction overwrites it, and a
     /// second compaction does not overwrite the first backup.
     #[test]
     fn a_backup_keeps_what_compaction_is_about_to_discard() {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("session.jsonl");
-        QueryEngine::write_transcript_replacement(&path, &[Message::user("the history")]).unwrap();
+        seed_transcript(&path, &[Message::user("the history")]);
 
         let first = QueryEngine::write_transcript_backup(&path)
             .unwrap()
@@ -14598,7 +14811,7 @@ mod tests {
         );
 
         std::thread::sleep(std::time::Duration::from_millis(2));
-        QueryEngine::write_transcript_replacement(&path, &[Message::user("compacted")]).unwrap();
+        seed_transcript(&path, &[Message::user("compacted")]);
         let second = QueryEngine::write_transcript_backup(&path)
             .unwrap()
             .expect("a second backup");
@@ -14624,16 +14837,16 @@ mod tests {
     }
 
     /// Compacting a session with a transcript on disk leaves a backup holding
-    /// the pre-compaction history.
+    /// the pre-compaction history, announces the replacement to the session
+    /// owner, and leaves the file itself to the owner's writer.
     #[tokio::test]
     async fn compaction_backs_up_the_transcript_before_overwriting_it() {
         let tmp = tempfile::tempdir().unwrap();
-        let (mut engine, _rx, session) = make_test_engine();
+        let (mut engine, mut rx, session) = make_test_engine();
         engine.set_transcript_path(tmp.path().to_path_buf());
 
         let transcript = tmp.path().join(format!("{}.jsonl", session.session_id));
-        QueryEngine::write_transcript_replacement(&transcript, &[Message::user("the history")])
-            .unwrap();
+        seed_transcript(&transcript, &[Message::user("the history")]);
 
         let mut turn = TurnRuntime::new(TokenBudget::with_defaults());
         turn.messages = vec![Message::user("a much longer history than this")];
@@ -14658,12 +14871,21 @@ mod tests {
             matches!(outcome, CompactOutcome::Compacted { .. }),
             "{outcome:?}"
         );
+        // The engine is not a transcript writer any more: the file still
+        // holds what the sink wrote, and the replacement travels as an event.
         assert!(
             std::fs::read_to_string(&transcript)
                 .unwrap()
-                .contains("short"),
-            "the live transcript should hold the compacted messages"
+                .contains("the history"),
+            "compaction must not write the transcript directly"
         );
+        let mut announced = None;
+        while let Ok(event) = rx.try_recv() {
+            if let EngineEvent::HistoryRewritten { messages } = event {
+                announced = Some(messages.len());
+            }
+        }
+        assert_eq!(announced, Some(1), "the replacement was announced");
 
         let backups: Vec<PathBuf> = std::fs::read_dir(tmp.path())
             .unwrap()
@@ -15750,9 +15972,12 @@ mod tests {
             .await
             .expect("compacting makes room for the retry");
 
-        // The provider measured 213 462; that is the window this session uses
-        // from now on, not the table's 200 000.
-        assert_eq!(engine.context_window().tokens, 213_462);
+        // The limit is the lesson, not the measured input: 213 462 is the
+        // size the provider just rejected, and learning it as the window
+        // raised the ceiling above reality and made the next request more
+        // likely to overflow again. The stated 200 000 is what the session
+        // uses from now on.
+        assert_eq!(engine.context_window().tokens, 200_000);
         assert!(!engine.context_window().source.is_guess());
     }
 
@@ -16402,8 +16627,7 @@ mod tests {
         let (mut engine, _rx, session) = make_test_engine();
         engine.set_transcript_path(tmp.path().to_path_buf());
         let transcript = tmp.path().join(format!("{}.jsonl", session.session_id));
-        QueryEngine::write_transcript_replacement(&transcript, &[Message::user("earlier history")])
-            .unwrap();
+        seed_transcript(&transcript, &[Message::user("earlier history")]);
 
         // A cold cache below the line runs the lightest pass. Give it
         // something to shrink: a no-op would (correctly) leave the transcript
@@ -16421,8 +16645,9 @@ mod tests {
             .unwrap();
         assert!(matches!(reason, TerminalReason::Completed), "{reason:?}");
 
-        // The pass ran: the transcript was rewritten, and a backup of what it
-        // held before is on disk.
+        // The pass ran: the pre-compact backup is on disk, and the
+        // replacement history was announced to the session owner rather than
+        // written into the transcript by the engine.
         let backups: Vec<PathBuf> = std::fs::read_dir(tmp.path())
             .unwrap()
             .filter_map(Result::ok)
@@ -16430,6 +16655,12 @@ mod tests {
             .filter(|p| p.to_string_lossy().contains(".backup."))
             .collect();
         assert_eq!(backups.len(), 1, "the cold cache should have compacted");
+        assert!(
+            std::fs::read_to_string(&transcript)
+                .unwrap()
+                .contains("earlier history"),
+            "the engine must not rewrite the sink's file"
+        );
     }
 
     /// The idle timer's rule, without a clock: nothing before a request has

@@ -209,6 +209,20 @@ jobs:
       - name: Check the unsafe_code allowlist
         run: python3 scripts/check-unsafe.py
 
+  # `&s[..n]` and `String::truncate(n)` panic when `n` is not a character
+  # boundary, and the release profile aborts on panic: one CJK character
+  # straddling the limit used to kill the whole process. The safe helpers are
+  # in `codape_core::text_utils`; this keeps new code from slicing at constant
+  # byte offsets again.
+  byte-slices:
+    name: Byte-slice allowlist
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the byte-slice allowlist
+        run: python3 scripts/check-byte-slices.py
+
   site-version:
     name: Site version
     runs-on: ubuntu-latest

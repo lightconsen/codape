@@ -495,6 +495,16 @@ async fn handle_submit_assignment(
             serde_json::json!({"error": "the assignment needs assignment_id and session_id"}),
         );
     }
+    // The worker joins `session_id` onto its base directories and deletes
+    // under them; the same charset check the worker applies is enforced here
+    // so a bad id is rejected at the source instead of silently dropped by
+    // every worker that receives it.
+    if !codape_core::session_id::is_safe_path_segment(&entry.session_id) {
+        return (
+            400,
+            serde_json::json!({"error": "session_id must be 1-64 ASCII letters, digits, '_' or '-'"}),
+        );
+    }
     if entry.assigned_to.is_none() {
         entry.assigned_to = Some(env_id.to_string());
     }
@@ -629,6 +639,42 @@ mod tests {
                 available_slots: 1,
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn a_submission_with_an_unsafe_session_id_is_rejected_at_the_source() {
+        // The worker joins `session_id` onto its base directories and
+        // deletes under them; rejecting here means no worker ever receives
+        // an id that could escape.
+        let state = std::sync::Arc::new(tokio::sync::Mutex::new(ControlPlaneState::default()));
+        for session_id in ["/home/alice", "../../etc", "a/b", ""] {
+            let body = serde_json::json!({
+                "assignment_id": "a1",
+                "session_id": session_id,
+                "working_directory": "/srv/work",
+                "prompt": "fix it",
+                "spawn_mode": "single_session",
+            })
+            .to_string();
+            let (status, response) = handle_submit_assignment("env1", &body, &state).await;
+            assert_eq!(status, 400, "session_id {session_id:?} must be refused");
+            assert!(response["error"].as_str().unwrap().contains("session_id"));
+        }
+        // The safe shape still lands in the queue.
+        let body = serde_json::json!({
+            "assignment_id": "a2",
+            "session_id": "sess_ok-1",
+            "working_directory": "/srv/work",
+            "prompt": "fix it",
+            "spawn_mode": "single_session",
+        })
+        .to_string();
+        let (status, _) = handle_submit_assignment("env1", &body, &state).await;
+        assert_eq!(status, 201);
+        assert_eq!(
+            state.lock().await.get_available_assignments("env1").len(),
+            1
+        );
     }
 
     #[test]

@@ -1,7 +1,7 @@
 //! Sleep tool — controlled delay.
 
 use crate::context::{ToolError, ToolOutput};
-use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
+use crate::tool::{Tool, ToolCapabilities, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
 
 /// Maximum sleep duration in seconds.
@@ -35,6 +35,16 @@ impl Tool for SleepTool {
             is_read_only: false,
             is_concurrency_safe: true,
             interrupt_behavior: crate::tool::InterruptBehavior::Interruptible,
+        }
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities {
+            // A sleep past the executor's flat 60 s always reported a
+            // timeout, though the tool itself caps at 600 s and the model
+            // asked for exactly that.
+            timeout: Some(std::time::Duration::from_secs(MAX_SLEEP_SECS + 60)),
+            ..ToolCapabilities::default()
         }
     }
 

@@ -133,7 +133,7 @@ pub fn register(registry: &mut CommandRegistry) {
         true,
         Arc::new(|ctx: &CommandContext, _args: &[String]| {
             let dir = std::path::Path::new(&ctx.cwd);
-            let diff = run_git(dir, &["diff", "HEAD~1"]).unwrap_or_default();
+            let diff = run_git(dir, &["diff", "--no-ext-diff", "--no-textconv", "HEAD~1"]).unwrap_or_default();
             let branch = current_branch(dir);
             let diff_lines = diff.lines().count();
             CommandResult::success(format!(
@@ -153,7 +153,7 @@ pub fn register(registry: &mut CommandRegistry) {
         true,
         Arc::new(|ctx: &CommandContext, _args: &[String]| {
             let dir = std::path::Path::new(&ctx.cwd);
-            let diff = run_git(dir, &["diff", "HEAD~1"]).unwrap_or_default();
+            let diff = run_git(dir, &["diff", "--no-ext-diff", "--no-textconv", "HEAD~1"]).unwrap_or_default();
             let branch = current_branch(dir);
             let diff_lines = diff.lines().count();
             CommandResult::success(format!(
@@ -200,7 +200,10 @@ pub fn register(registry: &mut CommandRegistry) {
             }
 
             // Show current diff stats
-            match run_git(dir, &["diff", "--stat", "HEAD"]) {
+            match run_git(
+                dir,
+                &["diff", "--no-ext-diff", "--no-textconv", "--stat", "HEAD"],
+            ) {
                 Ok(diff) if !diff.is_empty() => {
                     output.push_str("\nUncommitted changes:\n");
                     for line in diff.lines().take(10) {

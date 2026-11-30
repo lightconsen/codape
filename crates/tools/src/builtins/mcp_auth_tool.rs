@@ -24,7 +24,7 @@
 //! persisted for the refresh path.
 
 use crate::context::{ToolError, ToolOutput};
-use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
+use crate::tool::{Tool, ToolCapabilities, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
 use codape_config::secret_store::TokenPersistence;
 use std::path::{Path, PathBuf};
@@ -75,6 +75,17 @@ impl Tool for McpAuthTool {
             is_read_only: false,
             is_concurrency_safe: false,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
+        }
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities {
+            // The tool waits up to 300 s for the OAuth callback the person
+            // completes in their browser; the executor's flat 60 s killed the
+            // wait mid-login, and the pending state had nowhere to be
+            // resumed from. The tool bounds its own wait.
+            self_managed_timeout: true,
+            ..ToolCapabilities::default()
         }
     }
 

@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 /// Key type for shared state in `ToolContext.extra`.
-pub type SharedState = Box<dyn std::any::Any + Send + Sync>;
+pub type SharedState = Arc<dyn std::any::Any + Send + Sync>;
 
 /// Key in `ToolContext.extra` holding the owning session id as a `String`.
 ///
@@ -327,16 +327,30 @@ pub struct ToolCapabilities {
     /// A tool that declares this is responsible for not hanging: both shell
     /// tools cap the call themselves.
     pub self_managed_timeout: bool,
-    /// Whether a successful result must not be served from the executor's
+    /// This tool's execution deadline, when one exists beyond the default.
+    ///
+    /// `None` (the default) keeps the executor's flat 60 s — right for the
+    /// file tools that finish in milliseconds. A tool that waits on the world
+    /// for longer declares what it can honestly take: `Sleep` (capped at
+    /// 600 s) declares a matching deadline. A tool whose wait has no bound a
+    /// number can name — a question to the person, an OAuth callback, a
+    /// sub-agent's whole task — declares [`Self::self_managed_timeout`]
+    /// instead; the wait is then bounded by the session's own interrupt and
+    /// time budget, not dropped silently at sixty seconds.
+    pub timeout: Option<std::time::Duration>,
+    /// Whether a successful result may be served from the executor's
     /// read-only result cache.
     ///
-    /// The cache keys on `(tool name, arguments)` and lives for five minutes,
-    /// which is right for a tool that answers a question about a file and wrong
-    /// for one that reports on something still changing: a poll of a running
-    /// job with the same arguments must see the job's current output, not the
-    /// snapshot from the first poll. A read-only tool whose answer moves with
-    /// the clock declares this.
-    pub skip_result_cache: bool,
+    /// The cache keys on `(tool name, arguments)` and lives for five minutes.
+    /// It is opt-in: "read-only" means *this call* changes nothing, not that
+    /// the answer is a pure function of the arguments — the old default
+    /// cached `AskUserQuestion` (the person was never asked the second
+    /// time), `EnterPlanMode`/`ExitPlanMode` (the session was silently never
+    /// in the mode the tool reported), task polls, and every file listing
+    /// behind a just-written file. A tool whose answer is genuinely a
+    /// function of its arguments over the cache's lifetime declares this:
+    /// fetching a URL, searching the web.
+    pub cacheable: bool,
     /// Whether a whole-tool allow rule (one naming this tool with no path
     /// patterns) must not auto-approve it.
     ///

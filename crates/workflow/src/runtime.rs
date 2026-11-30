@@ -286,6 +286,16 @@ struct State {
     pending: Vec<(String, AgentRequest)>,
 }
 
+/// How many interpreted loop iterations a workflow script may run.
+///
+/// The workflow's work is tool calls and agent spawns; a script that needs
+/// more than this many interpreted loop passes is computing, not
+/// orchestrating.
+const WORKFLOW_LOOP_LIMIT: u64 = 500_000;
+
+/// How deep an interpreted call chain may go.
+const WORKFLOW_RECURSION_LIMIT: usize = 512;
+
 fn drive(
     state: &mut State,
     body: &str,
@@ -294,6 +304,18 @@ fn drive(
     meta_phases: &[String],
 ) -> Result<Outcome, WorkflowError> {
     let mut context = Context::default();
+    // The script is model-generated — untrusted input. Without limits,
+    // `while (!done) {}` or an O(n²) pass over a large array never returned:
+    // the thread is `spawn_blocking`, tokio cannot cancel it, and the tool
+    // declared itself uninterruptible, so the session hung until the process
+    // was killed. The loop cap bounds pure-JS computation; agent calls
+    // (which legitimately take minutes) are host shims, not interpreted
+    // loops, so they are unaffected.
+    {
+        let limits = context.runtime_limits_mut();
+        limits.set_loop_iteration_limit(WORKFLOW_LOOP_LIMIT);
+        limits.set_recursion_limit(WORKFLOW_RECURSION_LIMIT);
+    }
     install_shims(&mut context).map_err(|e| WorkflowError::Failed(e.to_string()))?;
 
     let prelude = build_prelude();
@@ -936,6 +958,23 @@ mod tests {
             limits,
         )
         .await
+    }
+
+    /// A runaway interpreted loop stops at the loop cap instead of hanging
+    /// the session: the thread is `spawn_blocking`, tokio cannot cancel it,
+    /// and the tool declared itself uninterruptible.
+    #[tokio::test]
+    async fn a_runaway_loop_is_stopped_by_the_iteration_cap() {
+        let outcome = run_with(
+            "let x = 0; while (true) { x += 1; } return x;",
+            Arc::new(FakeRunner::answering("unused")),
+        )
+        .await;
+        assert!(
+            matches!(outcome, Err(WorkflowError::Failed(ref message))
+                if message.contains("loop")),
+            "the loop cap stops the script: {outcome:?}"
+        );
     }
 
     /// The budget the host configured is what the script sees, rather than

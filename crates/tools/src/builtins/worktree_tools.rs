@@ -177,7 +177,7 @@ mod tests {
         let h = Arc::new(StubHandle(Mutex::new(None)));
         let typed: Arc<dyn WorktreeHandle> = h.clone();
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(WORKTREE_HANDLE_KEY.into(), Box::new(typed));
+        extra.insert(WORKTREE_HANDLE_KEY.into(), Arc::new(typed));
         (
             ToolContext {
                 elicit_tx: None,
@@ -196,8 +196,8 @@ mod tests {
         let hooks = Arc::new(RecordingHooks::default());
         let typed_hooks: Arc<dyn HookExecutor> = hooks.clone();
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(WORKTREE_HANDLE_KEY.into(), Box::new(typed_handle));
-        extra.insert(crate::tool::HOOK_EXECUTOR_KEY.into(), Box::new(typed_hooks));
+        extra.insert(WORKTREE_HANDLE_KEY.into(), Arc::new(typed_handle));
+        extra.insert(crate::tool::HOOK_EXECUTOR_KEY.into(), Arc::new(typed_hooks));
         let ctx = ToolContext {
             elicit_tx: None,
             path_verifier: None,
@@ -306,8 +306,8 @@ mod tests {
         let typed: Arc<dyn HookExecutor> = hooks.clone();
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
         let handle: Arc<dyn WorktreeHandle> = Arc::new(FailingHandle);
-        extra.insert(WORKTREE_HANDLE_KEY.into(), Box::new(handle));
-        extra.insert(crate::tool::HOOK_EXECUTOR_KEY.into(), Box::new(typed));
+        extra.insert(WORKTREE_HANDLE_KEY.into(), Arc::new(handle));
+        extra.insert(crate::tool::HOOK_EXECUTOR_KEY.into(), Arc::new(typed));
         let ctx = ToolContext {
             elicit_tx: None,
             path_verifier: None,

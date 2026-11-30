@@ -130,7 +130,7 @@ impl Tool for ReadTool {
             Ok(ToolOutput {
                 output: format!(
                     "{}\n\n... (truncated, {} chars omitted)",
-                    &excerpt[..MAX_DISPLAY_CHARS],
+                    codape_core::text_utils::truncate_on_char_boundary(&excerpt, MAX_DISPLAY_CHARS),
                     excerpt.len() - MAX_DISPLAY_CHARS
                 ),
                 is_display: true,
@@ -281,6 +281,23 @@ mod tests {
             .execute(test_input("no_such_file.txt"), test_ctx(tmp.path()))
             .await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn read_truncation_does_not_panic_on_multibyte_boundary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("cjk.txt");
+        // 超过 MAX_DISPLAY_CHARS（10000 字节），且让第 10000 字节落在
+        // 一个 3 字节汉字的中间：4000 个汉字 = 12000 字节。
+        std::fs::write(&file, "汉".repeat(4000)).unwrap();
+
+        let output = ReadTool
+            .execute(test_input("cjk.txt"), test_ctx(tmp.path()))
+            .await
+            .unwrap();
+        assert!(output.output.contains("(truncated,"));
+        // 截断点必须是完整字符，不能出现替换符或半个汉字。
+        assert!(!output.output.contains('\u{FFFD}'));
     }
 
     #[test]

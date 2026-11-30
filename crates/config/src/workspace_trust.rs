@@ -54,16 +54,23 @@ pub enum TrustedCapability {
     PreapprovedTools,
     /// `mcp_servers` — external processes the host launches and connects to.
     McpServers,
+    /// `.codape/plugins` — manifests whose entrypoints the host spawns as
+    /// processes at startup.
+    PluginDirectories,
 }
 
 impl TrustedCapability {
     /// The settings key this capability is read from, for prompts.
+    ///
+    /// `PluginDirectories` comes from a directory on disk rather than a
+    /// settings key; the path is what the prompt should name.
     #[must_use]
     pub const fn settings_key(self) -> &'static str {
         match self {
             Self::Hooks => "hooks",
             Self::PreapprovedTools => "permissions.allow",
             Self::McpServers => "mcp_servers",
+            Self::PluginDirectories => ".codape/plugins",
         }
     }
 }
@@ -81,6 +88,9 @@ pub struct TrustRequest {
     allow_count: usize,
     /// Number of `mcp_servers` entries, for the prompt.
     mcp_count: usize,
+    /// Number of plugin manifests found under `.codape/plugins`, for the
+    /// prompt.
+    plugin_count: usize,
 }
 
 impl TrustRequest {
@@ -163,7 +173,33 @@ impl TrustRequest {
             hook_count: self.hook_count + other.hook_count,
             allow_count: self.allow_count + other.allow_count,
             mcp_count: self.mcp_count + other.mcp_count,
+            plugin_count: self.plugin_count + other.plugin_count,
         }
+    }
+
+    /// Count the plugin manifests a repository ships under `.codape/plugins`.
+    ///
+    /// A manifest's entrypoint is a process the host spawns at startup — the
+    /// same weight as an `mcp_servers` command — so its presence belongs in
+    /// the same consent. An empty or manifest-free directory grants nothing.
+    #[must_use]
+    pub fn from_plugin_dir(dir: &Path) -> Self {
+        let mut request = Self::default();
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return request;
+        };
+        let count = entries
+            .flatten()
+            .filter(|entry| entry.path().join("plugin.json").exists())
+            .count();
+        if count > 0 {
+            request
+                .capabilities
+                .push(TrustedCapability::PluginDirectories);
+            request.plugin_count = count;
+            request.capabilities.sort_unstable();
+        }
+        request
     }
 
     /// The capabilities that need a decision, in a stable order.
@@ -190,6 +226,12 @@ impl TrustRequest {
         self.mcp_count
     }
 
+    /// How many plugin manifests the workspace ships under `.codape/plugins`.
+    #[must_use]
+    pub const fn plugin_count(&self) -> usize {
+        self.plugin_count
+    }
+
     /// What to show the user, one clause per capability.
     #[must_use]
     pub fn summary(&self) -> String {
@@ -214,6 +256,14 @@ impl TrustRequest {
                 "{} MCP server{}",
                 self.mcp_count,
                 if self.mcp_count == 1 { "" } else { "s" }
+            ));
+        }
+        if self.plugin_count > 0 {
+            parts.push(format!(
+                "{} plugin{} that run{} as processes",
+                self.plugin_count,
+                if self.plugin_count == 1 { "" } else { "s" },
+                if self.plugin_count == 1 { "s" } else { "" }
             ));
         }
         parts.join(", ")

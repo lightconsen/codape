@@ -186,13 +186,30 @@ impl OpenAiCompatibleProvider {
         let mut last_error = None;
         for attempt in 0..=self.max_retries {
             if attempt > 0 {
-                let backoff = self.retry_backoff * 2_u32.pow(attempt - 1);
-                sleep(backoff).await;
+                // The shared backoff, not a private exponential: a 429 the
+                // triage recognizes comes back after the rate-limit floor,
+                // not the raw doubling this path used to run — which
+                // re-hit the limit at attempt 1 and gave up sooner than the
+                // Anthropic path treating the same response.
+                let triage = crate::api_client::triage(
+                    last_error.as_ref().expect("a retry implies a prior error"),
+                );
+                sleep(crate::api_client::retry_backoff_for(
+                    attempt,
+                    self.retry_backoff,
+                    &triage,
+                ))
+                .await;
             }
             match operation().await {
                 Ok(v) => return Ok(v),
                 Err(e) => {
-                    if is_retryable(&e) {
+                    // One retry decision, shared with the Anthropic client:
+                    // the private copy here only matched `Http(_)` and a
+                    // status list, so a transport timeout or a dropped
+                    // connection on this path never retried at all while the
+                    // same failure on the Anthropic path did.
+                    if crate::api_client::is_retryable(&e) {
                         last_error = Some(e);
                     } else {
                         return Err(e);
@@ -674,17 +691,6 @@ impl OpenAiCompatibleProvider {
     }
 }
 
-const fn is_retryable(err: &ApiError) -> bool {
-    matches!(
-        err,
-        ApiError::Http(_)
-            | ApiError::Response {
-                status: 429 | 500 | 502 | 503 | 504,
-                ..
-            }
-    )
-}
-
 #[async_trait]
 impl Provider for OpenAiCompatibleProvider {
     fn name(&self) -> &str {
@@ -862,22 +868,42 @@ impl Provider for OpenAiCompatibleProvider {
                     }
                 }
                 Ok(resp) => {
-                    used_fallback = true;
+                    // A non-2xx on the stream request is an error, not a
+                    // "streaming unsupported" signal: a 400 (bad parameter,
+                    // over-length context) or a 401 re-sent the same request
+                    // and re-billed it, and a 429 immediately doubled the
+                    // pressure on a rate limit. Only a response that says
+                    // streaming is not available here (a 4xx whose body
+                    // mentions it, or 404/405 on the stream route) may
+                    // trigger the non-streaming retry; everything else
+                    // surfaces as the error it is, through the shared
+                    // triage.
+                    let status = resp.status().as_u16();
                     let server_request_id = resp
                         .headers()
                         .get("x-request-id")
                         .or_else(|| resp.headers().get("request-id"))
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_string);
-                    tracing::debug!(
-                        provider = provider.name(),
-                        profile = provider.resolved_profile().name,
-                        request_id = %request_id,
-                        status = resp.status().as_u16(),
-                        server_request_id = server_request_id.as_deref().unwrap_or(""),
-                        fallback_reason = "streaming_start_failed",
-                        "falling back to non-streaming OpenAI-compatible request"
-                    );
+                    let body = resp.text().await.unwrap_or_default();
+                    if may_fall_back_to_non_streaming(status, &body) {
+                        used_fallback = true;
+                        tracing::debug!(
+                            provider = provider.name(),
+                            profile = provider.resolved_profile().name,
+                            request_id = %request_id,
+                            status,
+                            server_request_id = server_request_id.as_deref().unwrap_or(""),
+                            fallback_reason = "streaming_start_failed",
+                            "falling back to non-streaming OpenAI-compatible request"
+                        );
+                    } else {
+                        yield StreamEvent::Error(ApiError::Response {
+                            status,
+                            message: body,
+                        });
+                        yield StreamEvent::StreamEnd;
+                    }
                 }
                 Err(err) => {
                     used_fallback = true;
@@ -1156,6 +1182,22 @@ struct OpenAiToolCallState {
     start_emitted: bool,
 }
 
+/// Whether a non-success status on the streaming request may trigger the
+/// non-streaming retry.
+///
+/// A non-2xx is an error, not a "streaming unsupported" signal: a 400 (bad
+/// parameter, over-length context) or a 401 re-sent the same request and
+/// re-billed it, and a 429 immediately doubled the pressure on a rate
+/// limit. Only a response that says streaming is not available here — a
+/// 404/405 on the stream route, or a 4xx whose body mentions it — may
+/// trigger the fallback; everything else surfaces as the error it is,
+/// through the shared triage.
+#[must_use]
+fn may_fall_back_to_non_streaming(status: u16, body: &str) -> bool {
+    matches!(status, 404 | 405)
+        || ((400..=499).contains(&status) && body.to_ascii_lowercase().contains("stream"))
+}
+
 fn parse_openai_chat_sse_stream(
     stream: impl futures::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
 ) -> impl futures::Stream<Item = StreamEvent> + Send + 'static {
@@ -1217,6 +1259,25 @@ fn parse_openai_chat_sse_message(message: &str, state: &mut OpenAiSseState) -> V
     };
 
     let mut events = Vec::new();
+    // A chunk may carry a top-level `error` object instead of choices — how
+    // gateways report an in-stream failure. Ignoring it made the half answer
+    // a finished turn; the engine's retry and fallback machinery never saw
+    // the failure.
+    if let Some(error) = value.get("error").filter(|e| e.is_object()) {
+        let message = error
+            .get("message")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("the provider reported a stream error")
+            .to_string();
+        let code = error
+            .get("code")
+            .and_then(serde_json::Value::as_i64)
+            .map_or(500, |code| u16::try_from(code).unwrap_or(500));
+        events.push(StreamEvent::Error(ApiError::Response {
+            status: code,
+            message,
+        }));
+    }
     if let Some(choices) = value.get("choices").and_then(serde_json::Value::as_array) {
         for choice in choices {
             let finish_reason = choice
@@ -1228,7 +1289,10 @@ fn parse_openai_chat_sse_message(message: &str, state: &mut OpenAiSseState) -> V
                 })
                 .and_then(serde_json::Value::as_str)
                 .filter(|reason| !reason.is_empty());
-            let error_finish = finish_reason == Some("error_finish");
+            // OpenRouter reports an in-stream failure as
+            // `finish_reason: "error"`; the recorded shape was
+            // `error_finish`. Both mean failure.
+            let error_finish = matches!(finish_reason, Some("error_finish" | "error"));
 
             if let Some(delta) = choice.get("delta") {
                 // Reasoning precedes the visible answer when a model emits
@@ -1267,6 +1331,9 @@ fn parse_openai_chat_sse_message(message: &str, state: &mut OpenAiSseState) -> V
                 if error_finish {
                     // If the error text arrived in an earlier chunk, still
                     // report a failure so the turn does not end silently.
+                    // The in-flight tool calls are NOT closed here: closing
+                    // them fabricated a `BlockEnd` that the assembler
+                    // completed with an empty `{}` input and may have run.
                     if !events
                         .iter()
                         .any(|event| matches!(event, StreamEvent::Error(_)))
@@ -1487,6 +1554,16 @@ fn parse_openai_responses_sse_message(
                     .to_string();
                 let name = item["name"].as_str().unwrap_or_default().to_string();
                 tool_state.insert(id.clone(), (name.clone(), String::new(), true));
+                // `function_call_arguments.delta` addresses the call by the
+                // item id (`fc_…`), not the `call_id` (`call_…`) this table
+                // is keyed on. Recording both spellings is what lets the
+                // deltas land; without it they were dropped and the input
+                // only ever arrived from the final `output_item.done`.
+                if let Some(item_id) = item["id"].as_str()
+                    && item_id != id
+                {
+                    tool_state.insert(item_id.to_string(), (name.clone(), String::new(), true));
+                }
                 events.push(StreamEvent::ToolCallBlockStart { id, name });
             }
         }
@@ -1543,16 +1620,20 @@ fn parse_openai_responses_sse_message(
             }
         }
         Some("response.incomplete") => {
-            if let Some(reason) = value
+            // `max_output_tokens` is OpenAI's name for what every other
+            // surface calls `max_tokens`/`length`; passing it through raw
+            // made the engine report a silently truncated answer as
+            // complete.
+            let reason = value
                 .get("response")
                 .and_then(|response| response.get("incomplete_details"))
                 .and_then(|details| details.get("reason"))
                 .and_then(serde_json::Value::as_str)
-            {
-                events.push(StreamEvent::StopReason(reason.to_string()));
-            } else {
-                events.push(StreamEvent::StopReason("incomplete".to_string()));
-            }
+                .map_or("incomplete", |reason| match reason {
+                    "max_output_tokens" => "max_tokens",
+                    other => other,
+                });
+            events.push(StreamEvent::StopReason(reason.to_string()));
         }
         Some("response.failed") => {
             let message = value["response"]["error"]["message"]
@@ -1912,6 +1993,155 @@ mod tests {
         assert!(matches!(&events[2], StreamEvent::StopReason(r) if r == "tool_calls"));
         assert!(
             matches!(&events[3], StreamEvent::UsageSummary(usage) if usage.input_tokens == 2 && usage.output_tokens == 3)
+        );
+    }
+
+    /// Only "streaming is not available here" may trigger the non-streaming
+    /// retry; every other non-2xx is the error it is, so a 400 does not
+    /// re-bill the same request and a 429 does not double the limit
+    /// pressure.
+    #[test]
+    fn only_streaming_unsupported_may_fall_back() {
+        // A 4xx that names the stream is the documented shape.
+        assert!(may_fall_back_to_non_streaming(
+            400,
+            r#"{"error":{"message":"stream is not supported here"}}"#
+        ));
+        assert!(may_fall_back_to_non_streaming(404, "not found"));
+        assert!(may_fall_back_to_non_streaming(405, "method not allowed"));
+        // Everything else is the error itself.
+        assert!(!may_fall_back_to_non_streaming(
+            400,
+            "max_tokens is too large"
+        ));
+        assert!(!may_fall_back_to_non_streaming(401, "invalid api key"));
+        assert!(!may_fall_back_to_non_streaming(429, "rate limited"));
+        assert!(!may_fall_back_to_non_streaming(500, "boom"));
+    }
+
+    /// A gateway's in-stream failure — a top-level `error` object, the shape
+    /// OpenRouter uses — becomes a `StreamEvent::Error` the engine can
+    /// retry, not a half answer reported as a finished turn.
+    #[test]
+    fn parse_openai_chat_sse_message_top_level_error() {
+        let mut state = OpenAiSseState::default();
+        let message = format!(
+            "data: {}\n\n",
+            serde_json::json!({"error": {"message": "upstream overloaded", "code": 529}})
+        );
+        let events = parse_openai_chat_sse_message(&message, &mut state);
+        match events.as_slice() {
+            [StreamEvent::Error(ApiError::Response { status, message })] => {
+                assert_eq!(*status, 529);
+                assert_eq!(message, "upstream overloaded");
+            }
+            other => panic!("expected one Error event, got {other:?}"),
+        }
+    }
+
+    /// `finish_reason: "error"` is OpenRouter's in-band failure shape. The
+    /// in-flight tool call must NOT be closed: closing it fabricated a
+    /// `BlockEnd` whose empty input the assembler completed and could have
+    /// executed.
+    #[test]
+    fn parse_openai_chat_sse_message_error_finish_does_not_close_tool_calls() {
+        let mut state = OpenAiSseState::default();
+        let started = format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {"tool_calls": [{
+                        "index": 0,
+                        "id": "call_1",
+                        "type": "function",
+                        "function": {"name": "Bash", "arguments": "{\"c\""}
+                    }]}
+                }]
+            })
+        );
+        let events = parse_openai_chat_sse_message(&started, &mut state);
+        assert!(matches!(&events[0], StreamEvent::ToolCallBlockStart { id, .. } if id == "call_1"));
+
+        let failed = format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "choices": [{
+                    "index": 0,
+                    "delta": {},
+                    "finish_reason": "error"
+                }]
+            })
+        );
+        let events = parse_openai_chat_sse_message(&failed, &mut state);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Error(_))),
+            "the failure is reported: {events:?}"
+        );
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::ToolCallBlockEnd { .. })),
+            "an in-flight tool call is not fabricated into a completed one: {events:?}"
+        );
+    }
+
+    /// OpenAI's `max_output_tokens` is the same stop the rest of the system
+    /// calls `max_tokens`; passing it through raw reported a truncated
+    /// answer as complete.
+    #[test]
+    fn parse_responses_incomplete_maps_the_truncation_reason() {
+        let mut tool_state = std::collections::HashMap::new();
+        let message = format!(
+            "data: {}\n\n",
+            serde_json::json!({
+                "type": "response.incomplete",
+                "response": {
+                    "incomplete_details": {"reason": "max_output_tokens"}
+                }
+            })
+        );
+        let events = parse_openai_responses_sse_message(&message, &mut tool_state);
+        assert!(matches!(&events[0], StreamEvent::StopReason(r) if r == "max_tokens"));
+    }
+
+    /// `function_call_arguments.delta` addresses the call by the item id;
+    /// the table is keyed by `call_id`. The mapping records both, so the
+    /// deltas land in the buffered input instead of being dropped.
+    #[test]
+    fn parse_responses_arguments_delta_reaches_the_call() {
+        let mut tool_state = std::collections::HashMap::new();
+        let added = serde_json::json!({
+            "type": "response.output_item.added",
+            "item": {
+                "type": "function_call",
+                "id": "fc_1",
+                "call_id": "call_1",
+                "name": "Read"
+            }
+        });
+        let events = parse_openai_responses_sse_message(
+            &format!("data: {}\n\n", serde_json::to_string(&added).unwrap()),
+            &mut tool_state,
+        );
+        assert!(
+            matches!(&events[0], StreamEvent::ToolCallBlockStart { id, name } if id == "call_1" && name == "Read")
+        );
+
+        let delta = serde_json::json!({
+            "type": "response.function_call_arguments.delta",
+            "item_id": "fc_1",
+            "delta": "{\"file\":\""
+        });
+        let events = parse_openai_responses_sse_message(
+            &format!("data: {}\n\n", serde_json::to_string(&delta).unwrap()),
+            &mut tool_state,
+        );
+        assert!(
+            matches!(&events[0], StreamEvent::ToolCallInputDelta { id, delta } if id == "fc_1" && delta == "{\"file\":\""),
+            "the delta keyed by item_id reaches the buffered input: {events:?}"
         );
     }
 

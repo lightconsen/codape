@@ -166,6 +166,11 @@ impl Tool for AgentTool {
             // `run_in_background` is read below and really does return early
             // with an agent handle, so the schema's promise is kept.
             backgrounding: Backgrounding::SelfManaged,
+            // A foreground agent is a whole sub-task: minutes by design. The
+            // flat 60 s executor deadline cut it off mid-run — the child kept
+            // running and billing while its result was discarded. The wait is
+            // bounded by the session's own interrupt and time budget instead.
+            self_managed_timeout: true,
             // No rule exemptions. Delegation is not a "runner" in the sense the
             // reference means (that is a CI self-hosted runner, which re-runs a
             // session somewhere else): this tool self-allows in the ordinary
@@ -303,6 +308,7 @@ impl Tool for AgentTool {
             let output_file = instance.output_file.clone();
 
             if background {
+                drop(mgr);
                 return Ok(ToolOutput {
                     output: serde_json::json!({
                         "agent_id": agent_id,
@@ -315,14 +321,26 @@ impl Tool for AgentTool {
                 });
             }
 
-            // Synchronous: wait for completion and return the agent's output
-            let result =
-                mgr.wait_for_completion(&agent_id)
-                    .await
-                    .map_err(|e| ToolError::InvalidInput {
-                        message: format!("agent execution failed: {e}"),
-                    })?;
+            // Synchronous: wait for completion and return the agent's output.
+            // The handles are cloned under the lock and the lock is dropped
+            // before the wait — holding it across a minutes-long wait blocked
+            // every other tool that shares the manager (a stop, a SendMessage,
+            // the next spawn), so a runaway child could not be stopped.
+            let (status_rx, wait_output_file, transcript) = mgr
+                .completion_watch(&agent_id)
+                .map_err(|e| ToolError::InvalidInput {
+                    message: format!("agent execution failed: {e}"),
+                })?;
             drop(mgr);
+            let result = codape_agents::manager::AgentManager::await_completion(
+                status_rx,
+                wait_output_file,
+                transcript,
+            )
+            .await
+            .map_err(|e| ToolError::InvalidInput {
+                message: format!("agent execution failed: {e}"),
+            })?;
 
             return Ok(ToolOutput {
                 output: serde_json::json!({

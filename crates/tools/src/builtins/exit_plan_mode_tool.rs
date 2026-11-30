@@ -114,7 +114,7 @@ mod tests {
         let mut extra = HashMap::new();
         extra.insert(
             crate::tool::PLAN_MODE_SWITCH_KEY.to_string(),
-            Box::new(switch) as crate::tool::SharedState,
+            Arc::new(switch) as crate::tool::SharedState,
         );
         ToolContext {
             elicit_tx: None,

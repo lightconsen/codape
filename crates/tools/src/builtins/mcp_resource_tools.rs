@@ -181,7 +181,7 @@ mod tests {
     fn ctx_with_handle() -> ToolContext<'static> {
         let handle: Arc<dyn McpResourceHandle> = Arc::new(StubHandle);
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(MCP_RESOURCE_HANDLE_KEY.into(), Box::new(handle));
+        extra.insert(MCP_RESOURCE_HANDLE_KEY.into(), Arc::new(handle));
         ToolContext {
             elicit_tx: None,
             path_verifier: None,

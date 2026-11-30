@@ -1749,6 +1749,21 @@ pub enum EngineEvent {
     },
     /// A compact boundary marker was inserted.
     CompactBoundary,
+    /// The session history was replaced in place (compaction, rewind), with
+    /// the full new history.
+    ///
+    /// The transcript file has exactly one writer — the session owner's sink,
+    /// which appends by count between events. The engine used to rewrite the
+    /// file itself here, and the sink then appended its stale tail after the
+    /// rewritten prefix: messages between the sink's count and the compacted
+    /// length were lost from disk, and the `tool_use`/`tool_result` pairs they
+    /// held broke every later resume. The owner persists this list through
+    /// its own writer; a caller that does not persist transcripts simply
+    /// drops the event.
+    HistoryRewritten {
+        /// The complete replacement history.
+        messages: Vec<Message>,
+    },
     /// Compaction was requested, ran, or stood down, and why.
     ///
     /// [`CompactBoundary`](Self::CompactBoundary) says a marker was written;

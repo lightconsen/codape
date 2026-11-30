@@ -45,7 +45,9 @@ impl Tool for PowerShellTool {
             requires_approval: false,
             is_enabled: true,
             is_read_only: false,
-            is_concurrency_safe: true,
+            // Same reasoning as Bash: two PowerShell calls in one batch must
+            // not interleave.
+            is_concurrency_safe: false,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
         }
     }
@@ -118,17 +120,8 @@ impl Tool for PowerShellTool {
 
         let mut output = String::new();
 
-        // Truncate stdout if too large
-        if stdout.len() > MAX_OUTPUT_BYTES {
-            stdout.truncate(MAX_OUTPUT_BYTES);
-            stdout.push_str("\n\n... (truncated)");
-        }
-
-        // Truncate stderr if too large
-        if stderr.len() > MAX_OUTPUT_BYTES {
-            stderr.truncate(MAX_OUTPUT_BYTES);
-            stderr.push_str("\n\n... (truncated)");
-        }
+        truncate_stream(&mut stdout);
+        truncate_stream(&mut stderr);
 
         if !stdout.is_empty() {
             output.push_str(&stdout);
@@ -163,6 +156,18 @@ fn extract_number(args: &serde_json::Value, key: &str) -> Option<i64> {
     args.get(key).and_then(serde_json::Value::as_i64)
 }
 
+/// Cap one captured stream at `MAX_OUTPUT_BYTES` on a character boundary.
+///
+/// `String::truncate` panics when the limit lands inside a multi-byte
+/// character, and the release profile aborts on panic — so a single CJK
+/// character in the output would kill the whole process.
+fn truncate_stream(stream: &mut String) {
+    if stream.len() > MAX_OUTPUT_BYTES {
+        codape_core::text_utils::truncate_string_on_char_boundary(stream, MAX_OUTPUT_BYTES);
+        stream.push_str("\n\n... (truncated)");
+    }
+}
+
 #[cfg(test)]
 #[allow(dead_code)]
 mod tests {
@@ -189,7 +194,9 @@ mod tests {
         assert_eq!(desc.name, "PowerShell");
         assert!(matches!(desc.tier, ToolTier::Baseline));
         assert!(!desc.is_read_only);
-        assert!(desc.is_concurrency_safe);
+        // Two PowerShell calls in one batch must not interleave; the
+        // scheduler runs the second as a barrier.
+        assert!(!desc.is_concurrency_safe);
     }
 
     #[test]
@@ -209,5 +216,21 @@ mod tests {
             extract_number(&serde_json::json!({ "timeout": 30 }), "timeout"),
             Some(30)
         );
+    }
+
+    #[test]
+    fn truncate_stream_does_not_panic_on_multibyte_boundary() {
+        // 超过 MAX_OUTPUT_BYTES，且第 50000 字节落在汉字中间。
+        let mut s = "汉".repeat(20_000);
+        truncate_stream(&mut s);
+        assert!(s.ends_with("... (truncated)"));
+        assert!(s.len() <= MAX_OUTPUT_BYTES + "\n\n... (truncated)".len());
+    }
+
+    #[test]
+    fn truncate_stream_leaves_short_output_alone() {
+        let mut s = "short output".to_string();
+        truncate_stream(&mut s);
+        assert_eq!(s, "short output");
     }
 }
