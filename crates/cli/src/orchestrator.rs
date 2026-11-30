@@ -977,6 +977,17 @@ impl StartupOrchestrator {
                                 // with 143.
                                 continue;
                             }
+                            if crate::bridge_launcher::BRIDGE_ACTIVE
+                                .load(std::sync::atomic::Ordering::SeqCst)
+                            {
+                                // A bridge worker owns its own SIGTERM
+                                // shutdown: `stop_running_sessions` must run
+                                // (session subprocesses are separate process
+                                // groups and would otherwise be orphaned
+                                // mid-turn, with the control plane showing
+                                // them running forever).
+                                continue;
+                            }
                             if crate::repl::HEADLESS_TURN_ACTIVE
                                 .load(std::sync::atomic::Ordering::SeqCst)
                             {
@@ -990,7 +1001,19 @@ impl StartupOrchestrator {
                                 continue;
                             }
                             tracing::info!("Received SIGTERM — shutting down gracefully");
-                            let _ = crate::daemon::remove_pid_file();
+                            // The PID file is the serve daemon's record, not
+                            // this process's: any other codape subcommand
+                            // (`bridge`, `mcp`, a headless run still booting)
+                            // used to delete it on exit, and the running
+                            // `codape serve` lost its address and token —
+                            // `serve-stop`/`codape ide` could no longer find
+                            // it. Only the process that owns the file may
+                            // remove it.
+                            if crate::daemon::read_pid()
+                                .is_some_and(|pid| pid == std::process::id())
+                            {
+                                let _ = crate::daemon::remove_pid_file();
+                            }
                             // Save recovery snapshot before exit
                             let _ = crate::recovery::remove(&cwd);
                             // `process::exit` runs no destructors, so plugin

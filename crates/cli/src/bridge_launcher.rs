@@ -1514,6 +1514,7 @@ pub async fn run(args: BridgeArgs, cwd: &Path) -> Result<()> {
         "starting bridge worker"
     );
 
+    BRIDGE_ACTIVE.store(true, Ordering::Release);
     run_with_transport(config, transport, shutdown_signal()).await
 }
 
@@ -2037,6 +2038,16 @@ async fn register_with_retry(bridge: &Bridge, stop: &BridgeStopHandle) -> Result
         "control-plane registration failed after {REGISTRATION_ATTEMPTS} attempts: {last_error}"
     ))
 }
+
+/// Whether a bridge/gateway stop signal is being handled by its own
+/// shutdown path.
+///
+/// The startup orchestrator installs a process-wide SIGTERM handler; without
+/// this flag both listeners fire, and whichever runs first wins — the global
+/// handler's `process::exit` preempted the bridge's graceful stop
+/// (`stop_running_sessions`), orphaning session subprocesses that keep
+/// executing agent turns while the control plane shows them running forever.
+pub static BRIDGE_ACTIVE: AtomicBool = AtomicBool::new(false);
 
 /// Wait for Ctrl+C, or SIGTERM on Unix, to request a graceful bridge stop.
 pub async fn shutdown_signal() {
