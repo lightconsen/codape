@@ -1970,6 +1970,27 @@ impl OAuthManager {
             .and_then(|v| v.as_str())
             .map(String::from);
 
+        // Two concurrent sessions used to clobber each other: B's save wrote
+        // its in-memory copy of *every* server's state over the file, and
+        // A's just-rotated refresh token for server X went back to the
+        // stale pre-rotation value. An AS with refresh-token reuse detection
+        // then revoked the whole token family. Reload first and merge
+        // per-server, so the save carries what is newest.
+        if let Ok(fresh) = Self::load_tokens_from(&self.path) {
+            for other in fresh.states {
+                if other.server_url == server_url {
+                    continue;
+                }
+                if !self
+                    .states
+                    .iter()
+                    .any(|mine| mine.server_url == other.server_url)
+                {
+                    self.states.push(other);
+                }
+            }
+        }
+
         let state = self
             .get_mut(server_url)
             .expect("state was found a moment ago and nothing removed it");

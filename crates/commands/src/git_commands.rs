@@ -43,55 +43,64 @@ fn current_branch(dir: &std::path::Path) -> String {
 /// Register Git/PR commands.
 pub fn register(registry: &mut CommandRegistry) {
     // /commit — create a commit
-    registry.register(SlashCommand::local(
-        "commit",
-        "Create a git commit",
-        true,
-        true,
-        true,
-        Arc::new(|ctx: &CommandContext, args: &[String]| {
-            let msg = if args.is_empty() {
-                "auto-generated commit"
-            } else {
-                &args.join(" ")
-            };
-            let dir = std::path::Path::new(&ctx.cwd);
+    registry.register(
+        SlashCommand::local(
+            "commit",
+            "Create a git commit",
+            true,
+            false,
+            false,
+            Arc::new(|ctx: &CommandContext, args: &[String]| {
+                let msg = if args.is_empty() {
+                    "auto-generated commit"
+                } else {
+                    &args.join(" ")
+                };
+                let dir = std::path::Path::new(&ctx.cwd);
 
-            // Try to stage and commit
-            match run_git(dir, &["add", "-A"]) {
-                Ok(_) => match run_git(dir, &["commit", "-m", msg]) {
-                    Ok(output) => {
-                        let branch = current_branch(dir);
-                        CommandResult::success(format!(
-                            "Commit created: {msg}\nBranch: {branch}\n{output}"
-                        ))
-                        .with_state_change(true)
-                    }
-                    Err(e) => {
-                        // Check if there are actually no changes
-                        if e.contains("nothing to commit") || e.contains("no changes added") {
+                // `add -A` sweeps everything — .env, agent output files,
+                // untracked plugin installs — into the commit. That is the
+                // workflow (creating new files is normal), and the destructive
+                // marker on this command is what makes a person confirm it; the
+                // old markers let a remote/bridge client run it with nobody
+                // watching.
+                match run_git(dir, &["add", "-A"]) {
+                    Ok(_) => match run_git(dir, &["commit", "-m", msg]) {
+                        Ok(output) => {
+                            let branch = current_branch(dir);
                             CommandResult::success(format!(
-                                "Nothing to commit. No changes detected on branch '{}'.",
-                                current_branch(dir)
+                                "Commit created: {msg}\nBranch: {branch}\n{output}"
                             ))
-                        } else {
-                            CommandResult::error(format!("Commit failed: {e}"))
+                            .with_state_change(true)
                         }
-                    }
-                },
-                Err(e) => CommandResult::error(format!("Git add failed: {e}")),
-            }
-        }),
-    ));
+                        Err(e) => {
+                            // Check if there are actually no changes
+                            if e.contains("nothing to commit") || e.contains("no changes added") {
+                                CommandResult::success(format!(
+                                    "Nothing to commit. No changes detected on branch '{}'.",
+                                    current_branch(dir)
+                                ))
+                            } else {
+                                CommandResult::error(format!("Commit failed: {e}"))
+                            }
+                        }
+                    },
+                    Err(e) => CommandResult::error(format!("Git add failed: {e}")),
+                }
+            }),
+        )
+        .with_destructive(),
+    );
 
     // /commit-push-pr — commit and push as PR
-    registry.register(SlashCommand::local(
-        "commit-push-pr",
-        "Commit changes and create a PR",
-        true,
-        true,
-        true,
-        Arc::new(|ctx: &CommandContext, args: &[String]| {
+    registry.register(
+        SlashCommand::local(
+            "commit-push-pr",
+            "Commit changes and create a PR",
+            true,
+            false,
+            false,
+            Arc::new(|ctx: &CommandContext, args: &[String]| {
             let msg = if args.is_empty() {
                 "auto-generated commit"
             } else {
@@ -99,8 +108,10 @@ pub fn register(registry: &mut CommandRegistry) {
             };
             let dir = std::path::Path::new(&ctx.cwd);
 
-            // Stage and commit
-            let _ = run_git(dir, &["add", "-A"]);
+            // `add -A` plus a push: the destructive marker is what makes a
+            // person confirm before .env or agent output rides to the
+            // remote; the old markers let a remote/bridge client run this
+            // with nobody watching.
             if let Err(e) = run_git(dir, &["commit", "-m", msg])
                 && !e.contains("nothing to commit") {
                     return CommandResult::error(format!("Commit failed: {e}"));
@@ -124,7 +135,8 @@ pub fn register(registry: &mut CommandRegistry) {
                 .with_state_change(true),
             }
         }),
-    ));
+    )
+    .with_destructive());
 
     // /review — code review helper
     registry.register(SlashCommand::prompt(
