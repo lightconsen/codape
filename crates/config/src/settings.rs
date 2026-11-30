@@ -1540,11 +1540,21 @@ fn load_settings_file(path: &Path, source: &str) -> Result<Option<Settings>, Con
         })?;
     let settings = finalize_settings(settings, source)?;
 
-    // Write back only an actual migration. A rewrite on every load used to
-    // serialize the modelled `Settings` back over the file, silently deleting
-    // keys the struct does not carry (`plugins`, `marketplaces`) — which is
-    // exactly where plugin `userConfig` lives. Merge the migrated fields onto
-    // the original document so unmodelled but allowed keys survive too.
+    // Write back only an actual migration, and only a document that still
+    // parses. Three defects used to make the write-back destructive:
+    //
+    // - `mcp_servers` carries `#[serde(alias = "mcpServers")]`, so the
+    //   serialized form is `mcp_servers` — the original's `mcpServers`
+    //   stayed beside it, and serde's derive treats them as one field:
+    //   `duplicate field` on the next start. The whole file was then
+    //   silently dropped by the `unwrap_or(None)` in the resolver, taking
+    //   the user's api_key and deny rules with it.
+    // - Finalized values (policy-stripped `null`s) overwrote the original's
+    //   real values.
+    // - A concurrent reader saw a half-written file.
+    //
+    // The rewrite now: removes the alias spelling the migrated doc does not
+    // use, self-checks the result, and writes atomically.
     if u32::try_from(original_version).unwrap_or(u32::MAX) != settings.config_version
         && let Ok(migrated) = serde_json::to_value(&settings)
         && let Some(mut document) = original.as_object().cloned()
@@ -1553,12 +1563,76 @@ fn load_settings_file(path: &Path, source: &str) -> Result<Option<Settings>, Con
         for (key, value) in fields {
             document.insert(key.clone(), value.clone());
         }
+        // Drop the alias spelling: the serialized model uses `mcp_servers`,
+        // and serde treats both spellings as the same field.
+        document.remove("mcpServers");
         if let Ok(text) = serde_json::to_string_pretty(&document) {
-            let _ = std::fs::write(path, text);
+            // Self-check: a document the loader would refuse must not be
+            // written over one the user has.
+            if serde_json::from_str::<serde_json::Value>(&text).is_ok()
+                && serde_json::from_str::<Settings>(&text).is_ok()
+            {
+                write_private_atomic(path, text.as_bytes());
+            } else {
+                tracing::warn!(
+                    path = %path.display(),
+                    "migration write-back skipped: the migrated document does not round-trip"
+                );
+            }
         }
     }
 
     Ok(Some(settings))
+}
+
+/// Write `contents` to `path` atomically and privately (0600).
+///
+/// A concurrent reader must see either the old file or the new one — a
+/// half-written settings file parses to nothing and the loader silently
+/// drops the whole layer, taking the user's api_key and deny rules with it.
+fn write_private_atomic(path: &Path, contents: &[u8]) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let temp_path = parent.join(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name()
+            .map_or_else(|| "settings".into(), std::ffi::OsStr::to_string_lossy),
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+    ));
+    let write = || -> std::io::Result<()> {
+        {
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&temp_path)?;
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+                file.write_all(contents)?;
+                file.sync_all()?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(&temp_path, contents)?;
+            }
+        }
+        std::fs::rename(&temp_path, path)?;
+        // Sync the directory so the rename itself is durable.
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    };
+    if let Err(error) = write() {
+        let _ = std::fs::remove_file(&temp_path);
+        tracing::warn!(path = %path.display(), %error, "atomic settings write failed");
+    }
 }
 
 /// Get the Claude config home directory (~/.codape or CLAUDE_CONFIG_DIR override).

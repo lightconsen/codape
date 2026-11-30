@@ -861,6 +861,36 @@ fn a_workspace_that_grants_nothing_needs_no_decision() {
     assert!(request.is_empty(), "nothing here executes or pre-approves");
 }
 
+/// The migration write-back must produce a document the loader still
+/// accepts. The old write serialized the modelled `mcp_servers` beside the
+/// original's `mcpServers` — serde treats both spellings as one field, so
+/// the next start refused the whole document and the resolver's
+/// `unwrap_or(None)` silently dropped the user's api_key and deny rules.
+#[test]
+fn a_migration_write_back_with_the_claude_alias_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user.json");
+    // The Claude-compatible spelling, no config_version: exactly the
+    // document docs examples produce.
+    write_settings(
+        &user,
+        r#"{"api_key": "sk-test", "mcpServers": {"x": {"command": "true"}}}"#,
+    );
+
+    let resolved = ConfigService::new(user.clone(), None).resolve().unwrap();
+    assert_eq!(resolved.mcp_servers.as_ref().expect("servers").as_object().expect("map").len(), 1);
+
+    // Reload through the same path the loader uses: the written-back
+    // document must parse and carry everything.
+    let reloaded = ConfigService::new(user, None).resolve().unwrap();
+    assert_eq!(reloaded.mcp_servers.as_ref().expect("servers").as_object().expect("map").len(), 1);
+    assert_eq!(
+        resolved.api_key.as_deref(),
+        reloaded.api_key.as_deref(),
+        "the api key must survive the write-back"
+    );
+}
+
 #[test]
 fn a_repository_cannot_repoint_telemetry_at_itself() {
     let dir = tempfile::tempdir().unwrap();
