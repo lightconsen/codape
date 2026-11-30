@@ -1069,6 +1069,14 @@ impl Bridge {
     ///
     /// Every non-terminal state has an edge to `Failed`; a session already in
     /// a terminal state keeps the state it reached first.
+    ///
+    /// Failure releases the session's resources, exactly as completion does.
+    /// The old path only moved the state: every failing child (nonzero exit,
+    /// bridge shutdown, archive failure) left its worktree and session
+    /// directory on disk — a long-running worker's `git worktree list` and
+    /// disk grew with every failed session — and the `sessions` entry stayed,
+    /// so a re-assigned id reused the *dirty* tree of the previous failed
+    /// run.
     pub fn fail_session(&mut self, session_id: &str, reason: String) {
         if let Some(session) = self.sessions.get_mut(session_id)
             && !session.state_machine.is_terminal()
@@ -1081,6 +1089,29 @@ impl Bridge {
         // entry has to be dropped here or it would stay in the registry
         // forever. A clean session's entry is removed by cleanup instead.
         self.cleanup_manager.untrack_process(session_id);
+
+        // Release the disk resources and the tracking entry. The worktree is
+        // removed through `git worktree remove` by the spawner (validation
+        // and containment included); the session directory through the
+        // cleanup manager, which refuses an id that could escape its base.
+        if let Some(session) = self.sessions.remove(session_id)
+            && session.worktree_created
+            && let Err(error) = self.spawner.cleanup_worktree(session_id)
+        {
+            tracing::warn!(
+                session = %session_id,
+                %error,
+                "failed session's worktree could not be removed"
+            );
+        }
+        if let Err(error) = self.cleanup_manager.cleanup(session_id) {
+            tracing::warn!(
+                session = %session_id,
+                %error,
+                "failed session's directories could not be removed"
+            );
+        }
+
         self.emit(BridgeEvent::SessionFailed {
             session_id: session_id.to_string(),
             reason,
@@ -2511,10 +2542,9 @@ mod tests {
 
         bridge.fail_session("s1", "child exited 1".into());
 
-        assert!(matches!(
-            bridge.sessions.get("s1").unwrap().state_machine.current,
-            BridgeSessionState::Failed(ref reason) if reason == "child exited 1"
-        ));
+        // Failure is terminal and the session's resources are released: the
+        // entry no longer stays in the map for a re-assignment to trip over.
+        assert!(!bridge.sessions.contains_key("s1"));
     }
 
     #[tokio::test]
