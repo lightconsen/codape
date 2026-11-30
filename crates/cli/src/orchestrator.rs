@@ -1247,7 +1247,18 @@ impl StartupOrchestrator {
         let workspace_trusted =
             self.resolve_workspace_trust(&config_service, std::path::Path::new(&self.ctx.cwd));
         self.ctx.workspace_trusted = workspace_trusted;
-        let mut settings = config_service.resolve_with_workspace_trust(workspace_trusted)?;
+        let (mut settings, layer_diagnostics) =
+            config_service.resolve_with_workspace_trust_and_diagnostics(workspace_trusted)?;
+        // A layer that did not load is a real config error: the user's
+        // api_key, deny rules, or hooks are not in effect and the session
+        // runs on defaults while looking fine. This used to be a `debug!`
+        // log line, invisible at the default level.
+        for diagnostic in &layer_diagnostics {
+            eprintln!(
+                "codape: {} settings are not in effect — {}",
+                diagnostic.layer, diagnostic.error
+            );
+        }
         let plugin_host = config_service.load_plugin_host_config();
         self.ctx.plugin_settings = plugin_host.plugins;
         self.ctx.marketplaces = plugin_host.marketplaces;

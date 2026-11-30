@@ -862,6 +862,31 @@ fn a_workspace_that_grants_nothing_needs_no_decision() {
     assert!(request.is_empty(), "nothing here executes or pre-approves");
 }
 
+/// A layer whose file cannot parse contributes nothing — and the old
+/// failure path was a `debug!` log, invisible at the default level. The
+/// diagnostics now say which layer and why, so the caller can surface it.
+#[test]
+fn a_broken_layer_is_reported_in_the_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user.json");
+    let project = dir.path().join("project.json");
+    write_settings(&user, r#"{"model": "user-model"}"#);
+    // The typo that used to vanish into a debug log.
+    write_settings(&project, r#"{"model": "x", "hooks": [{"broken"}]"#);
+
+    let resolved = ConfigService::new(user, Some(project))
+        .resolve_with_workspace_trust_and_diagnostics(false)
+        .unwrap();
+    assert_eq!(resolved.0.model.as_deref(), Some("user-model"));
+    assert!(
+        resolved
+            .1
+            .iter()
+            .any(|d| d.layer == "project" && !d.error.is_empty()),
+        "the project layer's failure is reported: {resolved:?}"
+    );
+}
+
 /// The migration write-back must produce a document the loader still
 /// accepts. The old write serialized the modelled `mcp_servers` beside the
 /// original's `mcpServers` — serde treats both spellings as one field, so

@@ -31,9 +31,9 @@ pub use remote_settings::{
 };
 pub use settings::{
     CURRENT_SCHEMA_VERSION, ConfigDiff, ConfigDiffEntry, ConfigError, ConfigService, HookLayers,
-    MarketplaceSetting, MarketplaceSettingError, PermissionsSettings, PluginHostSettings,
-    ProviderSettings, RuntimeOverrides, SessionOverrides, Settings, check_unknown_fields,
-    config_home, migrate_settings, redact_key_values, resolve_api_key,
+    LayerDiagnostic, MarketplaceSetting, MarketplaceSettingError, PermissionsSettings,
+    PluginHostSettings, ProviderSettings, RuntimeOverrides, SessionOverrides, Settings,
+    check_unknown_fields, config_home, migrate_settings, redact_key_values, resolve_api_key,
 };
 #[cfg(feature = "enterprise")]
 pub use trusted_device::{

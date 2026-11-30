@@ -1255,23 +1255,58 @@ impl ConfigService {
     /// model and a deny rule keeps both, and loses only the parts that would
     /// run a command or skip a prompt.
     pub fn resolve_with_workspace_trust(&self, trusted: bool) -> Result<Settings, ConfigError> {
+        self.resolve_with_workspace_trust_and_diagnostics(trusted)
+            .map(|(settings, _)| settings)
+    }
+
+    /// Resolve, and return why each repository-controlled layer did not
+    /// contribute.
+    ///
+    /// A layer whose file has a typo (or a failed migration) contributed
+    /// nothing, and the old failure path was a `debug!` log: the user's
+    /// api_key and deny rules went silently missing while the session ran
+    /// with the defaults and looked fine. The diagnostics carry the layer
+    /// name and the parse error so a caller can surface them.
+    pub fn resolve_with_workspace_trust_and_diagnostics(
+        &self,
+        trusted: bool,
+    ) -> Result<(Settings, Vec<LayerDiagnostic>), ConfigError> {
         let defaults = Settings::defaults();
 
+        let mut diagnostics = Vec::new();
         let user = self
             .load_user_config()
-            .inspect_err(|e| tracing::debug!("user config not loaded: {e}"))
+            .inspect_err(|e| {
+                tracing::debug!("user config not loaded: {e}");
+                diagnostics.push(LayerDiagnostic {
+                    layer: "user".into(),
+                    error: e.to_string(),
+                });
+            })
             .unwrap_or(None)
             .unwrap_or_default();
 
         let mut project = self
             .load_project_config()
-            .inspect_err(|e| tracing::debug!("project config not loaded: {e}"))
+            .inspect_err(|e| {
+                tracing::debug!("project config not loaded: {e}");
+                diagnostics.push(LayerDiagnostic {
+                    layer: "project".into(),
+                    error: e.to_string(),
+                });
+            })
             .unwrap_or(None)
             .unwrap_or_default();
 
         let mut local = self
             .load_local_config()
-            .inspect_err(|e| tracing::debug!("local config not loaded: {e}"))
+            .inspect_err(|e| {
+                tracing::debug!("local config not loaded: {e}");
+                diagnostics.push(LayerDiagnostic {
+                    layer: "project-local".into(),
+                    error: e.to_string(),
+                });
+            })
             .unwrap_or(None)
             .unwrap_or_default();
 
@@ -1315,7 +1350,13 @@ impl ConfigService {
 
         let managed = self
             .load_managed_config()
-            .inspect_err(|e| tracing::debug!("managed config not loaded: {e}"))
+            .inspect_err(|e| {
+                tracing::debug!("managed config not loaded: {e}");
+                diagnostics.push(LayerDiagnostic {
+                    layer: "managed".into(),
+                    error: e.to_string(),
+                });
+            })
             .unwrap_or(None)
             .unwrap_or_default();
 
@@ -1350,7 +1391,7 @@ impl ConfigService {
         // Validate
         merged.validate()?;
 
-        Ok(merged)
+        Ok((merged, diagnostics))
     }
 
     /// Get a diff between the resolved settings and defaults.
@@ -1615,6 +1656,15 @@ fn load_settings_file(path: &Path, source: &str) -> Result<Option<Settings>, Con
     }
 
     Ok(Some(settings))
+}
+
+/// Why one config layer did not contribute, for startup surfaces.
+#[derive(Debug, Clone)]
+pub struct LayerDiagnostic {
+    /// Which layer failed: user, project, project-local, or managed.
+    pub layer: String,
+    /// The parse or validation error.
+    pub error: String,
 }
 
 /// Write `contents` to `path` atomically and privately (0600).
