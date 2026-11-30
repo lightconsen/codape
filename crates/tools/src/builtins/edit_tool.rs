@@ -154,6 +154,20 @@ impl Tool for EditTool {
                 message: format!("failed to seek file: {e}"),
             })?;
 
+        // An empty `old_string` matches every inter-character gap:
+        // `matches("")` is `len + 1`, and `replace_all` then splices
+        // `new_string` between every character of the file. The model means
+        // "create this file" — which the Write tool owns — or it means
+        // "append" — which the current content makes expressible without
+        // the gap trick. Either way this call is a refusal, not a clobber.
+        if old_string.is_empty() {
+            return Err(ToolError::InvalidInput {
+                message: "old_string must not be empty: to create a file use Write, \
+                          to append pass the existing tail of the file as old_string"
+                    .into(),
+            });
+        }
+
         let count = content.matches(&old_string).count();
         if count == 0 {
             return Err(ToolError::InvalidInput {
@@ -167,6 +181,20 @@ impl Tool for EditTool {
                 ),
             });
         }
+
+        // Line endings are matched the way the file actually carries them: a
+        // model that writes `\n` against a CRLF file used to find nothing
+        // and give up, though the edit itself was perfectly expressible.
+        let (content, old_string, new_string) =
+            if content.contains("\r\n") && !old_string.contains('\r') {
+                (
+                    content,
+                    old_string.replace('\n', "\r\n"),
+                    new_string.replace('\n', "\r\n"),
+                )
+            } else {
+                (content, old_string, new_string)
+            };
 
         let new_content = if replace_all {
             content.replace(&old_string, &new_string)
@@ -322,6 +350,58 @@ mod tests {
             )
             .await;
         assert!(result.is_err());
+    }
+
+    /// The empty-old_string shape: `matches("")` counts len+1 and
+    /// `replace_all` splices `new_string` between every character — the file
+    /// was destroyed, then written non-atomically. It is a refusal now.
+    #[tokio::test]
+    async fn empty_old_string_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("test.txt"), "keep this").unwrap();
+
+        let result = EditTool
+            .execute(
+                edit_input("test.txt", "", "clobber", true),
+                test_ctx(tmp.path()),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(
+            result
+                .unwrap_err()
+                .to_string()
+                .contains("old_string must not be empty")
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("test.txt")).unwrap(),
+            "keep this",
+            "the file is untouched"
+        );
+    }
+
+    /// A `\n`-written edit against a CRLF file used to report "not found":
+    /// the matcher now normalizes to the file's line endings.
+    #[tokio::test]
+    async fn crlf_files_match_lf_written_edits() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("crlf.txt"), "line one\r\nline two\r\n").unwrap();
+
+        let output = EditTool
+            .execute(
+                edit_input("crlf.txt", "line two", "line two (edited)", false),
+                test_ctx(tmp.path()),
+            )
+            .await
+            .unwrap();
+        assert!(output.output.contains("(edited)"), "{}", output.output);
+
+        let content = std::fs::read_to_string(tmp.path().join("crlf.txt")).unwrap();
+        assert!(content.contains("line two (edited)\r\n"), "{content:?}");
+        assert!(
+            !content.contains("line two\r\nline two (edited)"),
+            "the replacement matched the CRLF spelling, not a spliced LF: {content:?}"
+        );
     }
 
     #[tokio::test]

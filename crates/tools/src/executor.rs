@@ -14,8 +14,6 @@ use tokio::time::timeout;
 pub struct ExecutionConfig {
     /// Default timeout for tool execution.
     pub default_timeout: Duration,
-    /// Maximum number of concurrent tool executions.
-    pub max_concurrent: usize,
     /// Whether to enforce sandbox restrictions for tool execution.
     pub sandbox_enabled: bool,
     /// Operator ceiling on output size, in characters.
@@ -33,7 +31,6 @@ impl Default for ExecutionConfig {
     fn default() -> Self {
         Self {
             default_timeout: Duration::from_secs(60),
-            max_concurrent: 4,
             sandbox_enabled: true,
             // The widest finite tier, so a tool that declares nothing keeps
             // exactly the flat cap it had before the ladder existed.
