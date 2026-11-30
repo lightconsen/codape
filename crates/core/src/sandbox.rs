@@ -102,6 +102,11 @@ const CREDENTIAL_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_OAUTH_TOKEN",
+    "CODAPE_API_KEY",
+    "CODAPE_AUTH_TOKEN",
+    "CODAPE_CUSTOM_HEADERS",
+    "OPENAI_API_KEY",
+    "GROQ_API_KEY",
 ];
 
 /// Name prefixes whose variables are this session's identity and telemetry
@@ -109,8 +114,9 @@ const CREDENTIAL_KEYS: &[&str] = &[
 ///
 /// `CLAUDE_` covers `CLAUDE_CODE_OAUTH_TOKEN` and the `CLAUDE_CODE_*` switches;
 /// `OTEL_` covers exporter endpoints and the `Authorization` headers some of
-/// them carry.
-const CREDENTIAL_PREFIXES: &[&str] = &["CLAUDE_", "OTEL_"];
+/// them carry; `AWS_` covers the Bedrock credential chain the session
+/// configures for its own provider.
+const CREDENTIAL_PREFIXES: &[&str] = &["CLAUDE_", "OTEL_", "AWS_"];
 
 /// Whether a single variable name is one this process keeps to itself.
 ///
@@ -120,6 +126,12 @@ const CREDENTIAL_PREFIXES: &[&str] = &["CLAUDE_", "OTEL_"];
 /// provider client — one launched with an explicitly configured environment —
 /// gets back whatever its own configuration names, because an explicit
 /// environment entry always beats a removal.
+///
+/// [`crate::provider_config`]'s list is the source of truth: every key it
+/// reads as a credential must pass this check, and the consistency test
+/// pins it. The list used to be a hand-copied pair of tables that missed
+/// `CODAPE_API_KEY` — the session's *primary* key landed in every child
+/// process's `environ`.
 #[must_use]
 pub fn is_credential_key(key: &str) -> bool {
     CREDENTIAL_KEYS.contains(&key) || CREDENTIAL_PREFIXES.iter().any(|p| key.starts_with(p))
@@ -3543,8 +3555,37 @@ mod tests {
 
     #[test]
     fn ordinary_variables_are_not_credential_keys() {
-        for key in ["PATH", "HOME", "TERM", "GITHUB_TOKEN", "OPENAI_API_KEY"] {
+        for key in ["PATH", "HOME", "TERM", "GITHUB_TOKEN"] {
             assert!(!is_credential_key(key), "{key} should survive scrubbing");
+        }
+    }
+
+    /// The consistency the audit asked for: a key the provider config reads
+    /// as a credential that `is_credential_key` rejects is a key that lands
+    /// in every child process's `environ` — the session's own key among
+    /// them (`CODAPE_API_KEY` was exactly that).
+    #[test]
+    fn every_provider_config_credential_is_a_credential_key() {
+        for key in crate::provider_config::API_KEY_ENV {
+            assert!(
+                is_credential_key(key),
+                "{key} is read by the provider config and must be scrubbed"
+            );
+        }
+    }
+
+    #[test]
+    fn the_provider_credentials_the_audit_named_are_scrubbed() {
+        for key in [
+            "CODAPE_API_KEY",
+            "CODAPE_AUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "GROQ_API_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "CODAPE_CUSTOM_HEADERS",
+        ] {
+            assert!(is_credential_key(key), "{key} must be scrubbed");
         }
     }
 

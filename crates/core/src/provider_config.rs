@@ -71,9 +71,14 @@ pub struct NamedProviderEndpoint {
 }
 
 /// Environment variables that supply the Anthropic-protocol API key, in
-/// priority order. The CODAPE_ spellings win over the ANTHROPIC_ ones so a
-/// session can override a globally exported Claude configuration.
-const API_KEY_ENV: &[&str] = &[
+/// priority order.
+///
+/// The CODAPE_ spellings win over the ANTHROPIC_ ones so a session can
+/// override a globally exported Claude configuration. This list is also the
+/// credential scrubber's source of truth: every key the provider config
+/// reads as a credential must be stripped from child processes, so the two
+/// cannot drift.
+pub const API_KEY_ENV: &[&str] = &[
     "CODAPE_API_KEY",
     "CODAPE_AUTH_TOKEN",
     "ANTHROPIC_API_KEY",
