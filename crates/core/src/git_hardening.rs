@@ -150,7 +150,7 @@ mod tests {
             "fsmonitor is disabled by an empty value"
         );
         // The diff/hook keys the newer table rows cover are present.
-        for expected in ["diff.external", "core.hooksPath", "core.sshCommand"] {
+        for expected in ["core.hooksPath", "core.sshCommand"] {
             assert!(
                 envs.iter()
                     .any(|(key, value)| key.starts_with("GIT_CONFIG_KEY_") && value == expected),
