@@ -164,6 +164,7 @@ fn settings_json_serde_roundtrip() {
         max_budget_usd: Some(15.5),
         telemetry_enabled: Some(false),
         telemetry: Some(codape_config::settings::TelemetrySubConfig {
+            api_key: None,
             endpoint: Some("https://telemetry.example.com".into()),
             crash_endpoint: None,
             batch_size: Some(100),

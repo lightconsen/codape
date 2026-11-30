@@ -216,6 +216,16 @@ pub struct TelemetrySubConfig {
     pub datadog_site: Option<String>,
     /// Full Datadog Logs intake URL, overriding the site-derived endpoint.
     pub datadog_endpoint: Option<String>,
+    /// Bearer token for the telemetry endpoints.
+    ///
+    /// Independent of the model provider's `api_key` on purpose: the
+    /// telemetry uploader authenticated every upload with the *provider's*
+    /// key as `authorization: Bearer`, so the endpoint settings chose who
+    /// receives the user's provider credential. Empty/absent sends no
+    /// Authorization header at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+
     /// Enable the strict (HIPAA-style) redaction mode.
     ///
     /// Equivalent to setting `CODAPE_HIPAA=1`. Only ever *tightens* what is

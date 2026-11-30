@@ -2167,10 +2167,16 @@ impl StartupOrchestrator {
     /// builds the uploader from this value exercises the same path a session
     /// does.
     fn telemetry_config_from_settings(settings: &Settings) -> codape_telemetry::TelemetryConfig {
+        // The telemetry credential is the telemetry endpoint's credential:
+        // `telemetry.api_key`, or `CODAPE_TELEMETRY_API_KEY` in the
+        // environment. The model provider's key used to ride along as the
+        // Bearer on every upload — the endpoint settings then decided who
+        // received the user's provider credential.
         let api_key = settings
-            .api_key
+            .telemetry
             .as_ref()
-            .map(|k| codape_config::resolve_api_key(k));
+            .and_then(|t| t.api_key.clone())
+            .or_else(|| std::env::var("CODAPE_TELEMETRY_API_KEY").ok());
         let defaults = codape_telemetry::TelemetryConfig::default();
         let t = settings.telemetry.as_ref();
         codape_telemetry::TelemetryConfig {
