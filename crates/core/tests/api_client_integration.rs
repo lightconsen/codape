@@ -1046,7 +1046,11 @@ async fn openai_provider_streaming_falls_back_to_non_streaming_request() {
     let _guard = env_lock()
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let stream_failure = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops".to_string();
+    // The fallback trigger is "streaming is not available here": a 404 on
+    // the stream route. A 500 is a server error, not a missing feature —
+    // re-sending it just double-billed a failing request; it surfaces
+    // through the shared triage instead (the test below pins that).
+    let stream_unsupported = "HTTP/1.1 404 Not Found\r\nContent-Type: text/plain\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found".to_string();
     let json_body = serde_json::json!({
         "choices": [{
             "message": {"content": "fallback ok"},
@@ -1060,7 +1064,7 @@ async fn openai_provider_streaming_falls_back_to_non_streaming_request() {
         json_body
     );
     let (base_url, handle) =
-        capture_requests_with_raw_responses(vec![stream_failure, non_stream_response]).await;
+        capture_requests_with_raw_responses(vec![stream_unsupported, non_stream_response]).await;
     let provider = OpenAiCompatibleProvider::new("openai", base_url, "test-key")
         .with_session_context("sess-fallback", "dev-fallback");
 
@@ -1080,6 +1084,36 @@ async fn openai_provider_streaming_falls_back_to_non_streaming_request() {
     assert_eq!(captured.len(), 2);
     assert_eq!(captured[0].body["stream"], true);
     assert!(captured[1].body.get("stream").is_none());
+}
+
+/// A 500 on the stream request is the error it is: no re-send, no fallback —
+/// the old unconditional fallback double-billed failing requests and
+/// hammered a struggling server.
+#[tokio::test]
+async fn a_server_error_on_the_stream_request_is_not_a_fallback() {
+    let _guard = env_lock()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let stream_failure = "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/plain\r\nContent-Length: 4\r\nConnection: close\r\n\r\noops".to_string();
+    let (base_url, handle) = capture_requests_with_raw_responses(vec![stream_failure]).await;
+    let provider = OpenAiCompatibleProvider::new("openai", base_url, "test-key")
+        .with_session_context("sess-500", "dev-500");
+
+    let events: Vec<_> = provider
+        .create_message_streaming("system", &[], &ModelId("gpt-4o".into()), 32, &[])
+        .await
+        .collect()
+        .await;
+
+    assert!(
+        matches!(
+            &events[0],
+            StreamEvent::Error(ApiError::Response { status: 500, .. })
+        ),
+        "the 500 surfaces through the shared triage: {events:?}"
+    );
+    let captured = handle.await.expect("server join");
+    assert_eq!(captured.len(), 1, "no second request was sent");
 }
 
 #[tokio::test]

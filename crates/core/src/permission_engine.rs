@@ -457,12 +457,12 @@ impl PermissionEngine {
                             // this call either way, it just does not remember.
                             if !suppresses_always_allow {
                                 let mut checker = self.checker.lock().unwrap();
-                                checker.record_session_approval(tool_name.to_string(), true);
-                                // `request.arguments` is the JSON text; the
-                                // scope grant reads the call's own arguments.
+                                // `request.arguments` is the JSON text; both
+                                // grants read the call's own arguments.
                                 if let Ok(arguments) =
                                     serde_json::from_str::<serde_json::Value>(&request.arguments)
                                 {
+                                    checker.record_session_rule(tool_name, &arguments);
                                     Self::apply_scope_grant(&mut checker, tool_name, &arguments);
                                 }
                             }
@@ -526,7 +526,7 @@ impl PermissionEngine {
                     .suppresses_always_allow_rule
             {
                 let mut checker = self.checker.lock().unwrap();
-                checker.record_session_approval(tool.clone(), true);
+                checker.record_session_rule(&tool, &arguments);
                 Self::apply_scope_grant(&mut checker, &tool, &arguments);
             }
         }
@@ -1000,9 +1000,13 @@ mod tests {
             .respond("test_1", PermissionResponse::ApproveSession)
             .unwrap();
         let checker = engine.checker();
+        // The recorded grant is the call's rule, not the tool: the empty
+        // arguments here carry no command, so nothing was granted and a
+        // Bash call still asks. (A tool whose approval IS the tool — no
+        // subject to narrow on — gets a whole-tool session rule.)
         assert!(matches!(
             checker.lock().unwrap().check("bash", None),
-            PermissionResult::Allow
+            PermissionResult::Ask { .. }
         ));
     }
 
