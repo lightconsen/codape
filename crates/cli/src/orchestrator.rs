@@ -3649,8 +3649,21 @@ impl StartupOrchestrator {
     async fn run_server(&self, cwd: &str, port: u16) -> Result<()> {
         use codape_server::{DaemonServer, ServerConfig};
 
-        // Write PID file before starting
-        daemon::write_pid_file().map_err(|e| anyhow::anyhow!("Failed to write PID file: {e}"))?;
+        // Refuse to start over a live daemon. The PID file used to be
+        // overwritten here, before any validation: a second `codape serve`
+        // on the same port clobbered the first one's address and token, and
+        // if it then failed to bind it removed the file on the way out —
+        // leaving the still-running first daemon undiscoverable by
+        // `serve-stop`/`codape ide`. The full state (PID, address, token) is
+        // recorded once the listener is actually up, in `on_listening`.
+        if daemon::read_pid().is_some_and(daemon::is_process_running) {
+            anyhow::bail!(
+                "a codape serve daemon is already running ({}); \
+                 stop it with `codape serve-stop` first",
+                daemon::read_daemon_state()
+                    .map_or_else(|| "address unknown".to_string(), |state| state.address)
+            );
+        }
 
         // Build server config from environment. Trim and drop empty entries:
         // `CODAPE_API_KEYS="k1,"` used to leave an empty string in the list,
@@ -3796,7 +3809,9 @@ impl StartupOrchestrator {
 
         // The listener picks the real port when `port` is 0, and it is the
         // only component that knows it. Recording it here is what lets an
-        // editor find the daemon instead of being told a port by hand.
+        // editor find the daemon instead of being told a port by hand — and
+        // the state carries this process's PID, so this is where the PID
+        // file comes into existence: after validation, after the bind.
         let recorded_token = local_token.clone();
         server.on_listening(move |bound| {
             if let Err(error) = daemon::write_daemon_state(&bound, recorded_token.as_deref()) {
@@ -3811,8 +3826,10 @@ impl StartupOrchestrator {
 
         let result = server.run(addr).await.map_err(|e| anyhow::anyhow!(e));
 
-        // Clean up PID file on shutdown
-        let _ = daemon::remove_pid_file();
+        // Clean up PID file on shutdown — only the process that owns it.
+        if daemon::read_pid().is_some_and(|pid| pid == std::process::id()) {
+            let _ = daemon::remove_pid_file();
+        }
 
         result
     }

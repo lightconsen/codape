@@ -1495,7 +1495,12 @@ impl DaemonServer {
 
 /// Lightweight HTTP server serving a single `/health` endpoint.
 async fn run_health_server(port: u16, session_count: Arc<AtomicUsize>) {
-    let addr: SocketAddr = ([0, 0, 0, 0], port).into();
+    // The health endpoint has no authentication and reports the session
+    // count — binding it to every interface used to bypass the "non-loopback
+    // requires a token" invariant the main listener enforces. Loopback only:
+    // the operator who wants it reachable off-host can proxy it like any
+    // other unauthenticated admin surface.
+    let addr: SocketAddr = ([127, 0, 0, 1], port).into();
     let listener = match TcpListener::bind(addr).await {
         Ok(l) => l,
         Err(e) => {
@@ -1503,7 +1508,7 @@ async fn run_health_server(port: u16, session_count: Arc<AtomicUsize>) {
             return;
         }
     };
-    info!("Health endpoint listening on http://0.0.0.0:{port}/health");
+    info!("Health endpoint listening on http://127.0.0.1:{port}/health");
 
     loop {
         let Ok((stream, _)) = listener.accept().await else {

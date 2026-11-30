@@ -8323,7 +8323,22 @@ impl ReplLoop {
             return TuiKeyFlow::Handled;
         }
 
+        // Ctrl+D is "delete character"/EOF, and the shell's rule applies: it
+        // quits only an empty prompt with nothing in flight. The old branch
+        // quit unconditionally — a person editing a long prompt lost it, a
+        // running turn was abandoned mid-tool, and the SessionEnd hook
+        // recorded the abandonment as "completed".
         if key.code == KeyCode::Char('d') && key.modifiers.contains(KeyModifiers::CONTROL) {
+            let busy = !ui_state.input.text.is_empty()
+                || *thinking
+                || live.pending_confirmation.is_some()
+                || self.mcp.pending_form.is_some()
+                || self.mcp.pending_elicitation.is_some();
+            if busy {
+                // The shell's rule: an empty prompt is EOF, anything else
+                // means the key belongs to the input buffer, not to quit.
+                return TuiKeyFlow::Handled;
+            }
             return TuiKeyFlow::Quit;
         }
 
