@@ -452,6 +452,13 @@ pub fn bubblewrap_args(config: &SandboxConfig, cwd: &std::path::Path) -> Vec<Str
     let mut args: Vec<String> = vec![
         // Nothing of ours should outlive us in the namespace.
         "--die-with-parent".into(),
+        // A fresh session detaches the child from Codape's controlling
+        // terminal: the old spelling let a sandboxed command hold the same
+        // TTY and, on kernels with legacy TIOCSTI enabled, type keys back
+        // into it — answer permission prompts, or drive the outer shell
+        // after the TUI exits (the CVE-2017-5226 shape bwrap's own docs
+        // address with this flag).
+        "--new-session".into(),
         "--unshare-pid".into(),
         "--unshare-ipc".into(),
         "--unshare-uts".into(),
@@ -2975,8 +2982,25 @@ mod macos_impl {
             use std::fmt::Write;
             let mut profile = String::from("(version 1)\n\n(deny default)\n\n");
 
-            // Core IPC / system lookups
-            profile.push_str("(allow mach-lookup)\n");
+            // Core IPC / system lookups. The blanket `(allow mach-lookup)`
+            // this replaced was a sandbox exit: `open` and `osascript` run
+            // programs through LaunchServices / Apple Events, and the
+            // spawned process is owned by launchd, outside every restriction
+            // this profile writes. The allowlist covers the lookups a
+            // normal shell needs (logging, DNS-adjacent config, directory
+            // lookups); the launchers are named and denied.
+            profile.push_str("(allow mach-lookup (global-name \"com.apple.system.logger\"))\n");
+            profile.push_str(
+                "(allow mach-lookup (global-name \"com.apple.SystemConfiguration.configd\"))\n",
+            );
+            profile.push_str(
+                "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd-membership\"))\n",
+            );
+            profile.push_str(
+                "(deny mach-lookup (global-name \"com.apple.coreservices.launchservicesd\"))\n",
+            );
+            profile.push_str("(deny mach-lookup (global-name \"com.apple.lsd.*\"))\n");
+            profile.push_str("(deny mach-lookup (global-name \"com.apple.appleevents\"))\n");
             profile.push_str("(allow ipc-posix-shm)\n");
             profile.push_str("(allow signal (target same-sandbox))\n");
             profile.push_str("(allow sysctl-read)\n\n");
@@ -3395,6 +3419,31 @@ mod tests {
         assert!(isolation_refused(true, FilesystemIsolation::None));
         assert!(!isolation_refused(true, FilesystemIsolation::Kernel));
         assert!(!isolation_refused(false, FilesystemIsolation::None));
+    }
+
+    /// The profile must not offer LaunchServices or Apple Events: the escape
+    /// runs a program through `open`/`osascript`, and the process launchd
+    /// spawns is outside this profile entirely.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_seatbelt_profile_allowlists_mach_lookup() {
+        let config = SandboxConfig::default();
+        let sandbox = MacOsSandbox::create(config).unwrap();
+        let profile = sandbox.generate_profile();
+        assert!(
+            !profile.contains("(allow mach-lookup)\n"),
+            "the blanket allow must be gone: {profile}"
+        );
+        for denied in [
+            "com.apple.coreservices.launchservicesd",
+            "com.apple.lsd.",
+            "com.apple.appleevents",
+        ] {
+            assert!(
+                profile.contains(denied),
+                "{denied} must be explicitly denied: {profile}"
+            );
+        }
     }
 
     /// The requirement switch uses the same truthiness as the other switches.

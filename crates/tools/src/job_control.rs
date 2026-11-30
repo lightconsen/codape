@@ -30,6 +30,12 @@ pub const TERM_GRACE: Duration = Duration::from_secs(1);
 ///
 /// The child becomes the leader, so its pid is also the group id that
 /// [`terminate_group`] signals. No-op on platforms without process groups.
+///
+/// `setsid(2)` in `pre_exec` detaches the child from the controlling
+/// terminal — process_group(0) alone keeps it in Codape's session, and on
+/// kernels with legacy TIOCSTI enabled a sandboxed command could type keys
+/// back into it. The unsafe allow is file-scoped; the reason lives in
+/// `scripts/unsafe_allowlist.txt`.
 // Windows has no process groups to set, so the stub neither mutates its
 // argument nor does anything `const` cannot express — both lints only fire on
 // that build. The signature has to stay the same on every platform.
@@ -37,9 +43,37 @@ pub const TERM_GRACE: Duration = Duration::from_secs(1);
     not(unix),
     allow(clippy::missing_const_for_fn, clippy::needless_pass_by_ref_mut)
 )]
+#[allow(unsafe_code)] // pre_exec(setsid) is fork-adjacent by construction
 pub fn isolate(cmd: &mut tokio::process::Command) {
     #[cfg(unix)]
-    cmd.process_group(0);
+    use std::os::unix::process::CommandExt as _;
+    #[cfg(unix)]
+    {
+        cmd.process_group(0);
+        // A fresh session as well: `process_group(0)` keeps the child in
+        // Codape's session, with its controlling terminal — and on kernels
+        // with legacy TIOCSTI enabled a sandboxed command could type keys
+        // back into it (answer prompts, drive the outer shell after the TUI
+        // exits). `setsid` in `pre_exec` detaches; the process group above
+        // is set first so the child still leads its own group for
+        // `terminate_group`.
+        //
+        // SAFETY: `pre_exec` runs the closure between fork and execve;
+        // nothing here allocates or unwinds across the fork, and `setsid` is
+        // async-signal-safe with no preconditions. The workspace deny means
+        // both this call and the closure sit in explicit unsafe blocks, with
+        // the reason in `scripts/unsafe_allowlist.txt`.
+        //
+        // SAFETY: pre_exec runs the closure between fork and execve; nothing
+        // here allocates or unwinds across the fork. libc setsid is
+        // async-signal-safe with no preconditions.
+        unsafe {
+            cmd.as_std_mut().pre_exec(|| {
+                libc::setsid();
+                Ok(())
+            });
+        }
+    }
     #[cfg(not(unix))]
     let _ = cmd;
 }
