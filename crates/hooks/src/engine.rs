@@ -2322,7 +2322,17 @@ pub fn parse_hook_output_line(line: &str) -> Result<HookResult, HookError> {
 
 /// Build the environment map for a hook subprocess.
 fn build_hook_env(hook: &HookConfig, input: &HookInput) -> HashMap<String, String> {
-    let mut env = std::env::vars().collect::<HashMap<_, _>>();
+    // The hook names what it needs in its own `env` block; the parent's
+    // credentials are not among them. The old full inheritance handed a
+    // repository-controlled hook the session's provider keys — readable
+    // with `env`, injectable into an HTTP hook's headers, exactly the
+    // exfiltration shape the sandbox exists to prevent.
+    let scrubbed: std::collections::HashSet<String> = codape_core::sandbox::credential_scrub_keys()
+        .into_iter()
+        .collect();
+    let mut env: HashMap<String, String> = std::env::vars()
+        .filter(|(key, _)| !scrubbed.contains(key))
+        .collect();
 
     // Inject hook metadata
     env.insert("CODAPE_HOOK_EVENT".to_string(), input.event.clone());
