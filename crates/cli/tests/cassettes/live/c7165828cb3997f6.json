@@ -1,10 +1,10 @@
 {
-  "key": "6ef1a558998341b7",
+  "key": "c7165828cb3997f6",
   "responses": [
     {
       "status": 200,
       "content_type": "application/json",
-      "body": "{\"id\":\"71c6863a-b899-4d9a-8fc1-c3b15e6a2ac7\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"71c6863a-b899-4d9a-8fc1-c3b15e6a2ac7\"},{\"type\":\"text\",\"text\":\"The magic phrase is **xyzzy**.\"}],\"stop_reason\":\"end_turn\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":4620,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":9,\"service_tier\":\"standard\"}}"
+      "body": "{\"id\":\"4202ee61-c5fe-454f-a458-05dd90cae40f\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"deepseek-flash\",\"content\":[{\"type\":\"thinking\",\"thinking\":\"Bash denied. Alternative: the `echo` tool exists. Use that? The task says use bash, but bash is denied. Let me try the echo tool.\\n\\nActually there's a dedicated `echo` tool. That's likely the intended path.\",\"signature\":\"4202ee61-c5fe-454f-a458-05dd90cae40f\"},{\"type\":\"text\",\"text\":\"Bash isn't available in this session, but there's a dedicated `echo` tool — using that instead.\"},{\"type\":\"tool_use\",\"id\":\"call_00_WPPnK4bCj86vvBNuv5bQ6689\",\"name\":\"echo\",\"input\":{\"message\":\"the-answer-is-42\"}}],\"stop_reason\":\"tool_use\",\"stop_sequence\":null,\"usage\":{\"input_tokens\":4761,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":115,\"service_tier\":\"standard\"}}"
     }
   ],
   "request": {
@@ -13,7 +13,7 @@
     "messages": [
       {
         "role": "user",
-        "content": "Read the file '<tmp>' and tell me the magic phrase inside it."
+        "content": "Read the file '<tmp>' to get a number, then use bash to echo 'the-answer-is-<number>'. Report back the echo output."
       },
       {
         "role": "assistant",
@@ -23,11 +23,11 @@
           },
           {
             "type": "text",
-            "text": "I'll read that file for you."
+            "text": "I'll read the file first."
           },
           {
             "type": "tool_use",
-            "id": "call_00_ET_UhKTzKylau4fFvX5eOyF4799",
+            "id": "call_00_ET_D6Hwy0miSdjLpeORldoB9050",
             "name": "Read",
             "input": {
               "file_path": "<tmp>"
@@ -40,7 +40,33 @@
         "content": [
           {
             "type": "tool_result",
-            "tool_use_id": "call_00_ET_UhKTzKylau4fFvX5eOyF4799",
+            "tool_use_id": "call_00_ET_D6Hwy0miSdjLpeORldoB9050",
+            "content": "<tool-result>"
+          }
+        ]
+      },
+      {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "thinking"
+          },
+          {
+            "type": "tool_use",
+            "id": "call_00_DBNdvc2vZv6ZanQ956wm0451",
+            "name": "Bash",
+            "input": {
+              "command": "echo 'the-answer-is-42'"
+            }
+          }
+        ]
+      },
+      {
+        "role": "user",
+        "content": [
+          {
+            "type": "tool_result",
+            "tool_use_id": "call_00_DBNdvc2vZv6ZanQ956wm0451",
             "content": "<tool-result>"
           }
         ]
@@ -523,16 +549,16 @@
               "type": "number",
               "description": "Column number (0-based, for hover/definition/references)"
             },
-            "server_command": {
+            "language": {
               "type": "string",
-              "description": "Language server command (default: typescript-language-server)"
-            },
-            "server_args": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              },
-              "description": "Language server arguments"
+              "enum": [
+                "typescript",
+                "javascript",
+                "rust",
+                "python",
+                "go"
+              ],
+              "description": "Programming language; selects the language server from a fixed whitelist"
             },
             "root_uri": {
               "type": "string",
@@ -1269,6 +1295,6 @@
     "recorded_at": "2026-10-26T00:00:00Z",
     "suite": "live",
     "backfilled": true,
-    "system_sha256": "42751b7326412158657f20ee879d92e12bbbebe26976305e153c5a78ffed32cd"
+    "system_sha256": "f85253c976cfc818df2bb3b01e8bea23a5d69ec10b42e99b6e01c4ab2aeb03b7"
   }
 }
