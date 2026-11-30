@@ -10527,24 +10527,40 @@ impl ReplLoop {
     /// not show them and a new file is exactly the change a review must see.
     fn working_tree_diff(&self) -> String {
         const LIMIT: usize = 48 * 1024;
-        // `-c safe.directory=*`: inside a benchmark or dev container the
-        // checkout usually belongs to another uid, and git then refuses to
-        // read it — the review would get an empty tree to inspect.
-        let runs: [(&str, &[&str]); 3] = [
+        // The hardened command: the review runs `git` on a checkout the
+        // session may not have created, and the hardening table is what
+        // keeps a repo-set `core.fsmonitor` or `diff.external` from running
+        // a program of the checkout's choosing with the user's authority.
+        // `--no-ext-diff --no-textconv` stops the `.gitattributes` route
+        // (`diff.<driver>.textconv` can point anywhere); `-c
+        // safe.directory=<cwd>` keeps the container-checkout read working
+        // without the wildcard's blanket waiver.
+        let safe = format!("safe.directory={}", self.cwd);
+        let runs: [(&str, Vec<&str>); 3] = [
             (
                 "git status --porcelain",
-                &["-c", "safe.directory=*", "status", "--porcelain"],
+                vec!["-c", &safe, "--no-optional-locks", "status", "--porcelain"],
             ),
             (
                 "git diff --stat",
-                &["-c", "safe.directory=*", "diff", "--stat"],
+                vec![
+                    "-c",
+                    &safe,
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--stat",
+                ],
             ),
-            ("git diff", &["-c", "safe.directory=*", "diff"]),
+            (
+                "git diff",
+                vec!["-c", &safe, "diff", "--no-ext-diff", "--no-textconv"],
+            ),
         ];
         let mut out = String::new();
         for (label, args) in runs {
-            let output = match std::process::Command::new("git")
-                .args(args)
+            let output = match codape_core::git_hardening::git_command()
+                .args(&args)
                 .current_dir(&self.cwd)
                 .output()
             {
