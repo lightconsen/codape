@@ -878,12 +878,30 @@ fn a_migration_write_back_with_the_claude_alias_round_trips() {
     );
 
     let resolved = ConfigService::new(user.clone(), None).resolve().unwrap();
-    assert_eq!(resolved.mcp_servers.as_ref().expect("servers").as_object().expect("map").len(), 1);
+    assert_eq!(
+        resolved
+            .mcp_servers
+            .as_ref()
+            .expect("servers")
+            .as_object()
+            .expect("map")
+            .len(),
+        1
+    );
 
     // Reload through the same path the loader uses: the written-back
     // document must parse and carry everything.
     let reloaded = ConfigService::new(user, None).resolve().unwrap();
-    assert_eq!(reloaded.mcp_servers.as_ref().expect("servers").as_object().expect("map").len(), 1);
+    assert_eq!(
+        reloaded
+            .mcp_servers
+            .as_ref()
+            .expect("servers")
+            .as_object()
+            .expect("map")
+            .len(),
+        1
+    );
     assert_eq!(
         resolved.api_key.as_deref(),
         reloaded.api_key.as_deref(),

@@ -153,20 +153,39 @@ impl ConfigDiff {
                 .map_or_else(|| "null".to_string(), std::string::ToString::to_string);
             // `--setting-sources` is often pasted into an issue; never print
             // a credential or an environment map that may contain one.
-            let current_str = if matches!(entry.key.as_str(), "api_key" | "env") {
-                "<redacted>".to_string()
-            } else {
-                entry
-                    .current
-                    .as_ref()
-                    .map_or_else(|| "null".to_string(), std::string::ToString::to_string)
-            };
+            let current_str = entry.current.as_ref().map_or_else(
+                || "null".to_string(),
+                |current| redact_key_values(&entry.key, current),
+            );
             lines.push(format!(
                 "  {}  (default: {}, current: {} [from: {}])",
                 entry.key, default_str, current_str, entry.source,
             ));
         }
         lines.join("\n")
+    }
+}
+
+/// Render a settings value for display, masking the values that carry
+/// credentials.
+///
+/// The loader rejects an unknown field — so the mask list follows the shape
+/// of credential-bearing keys the model knows: `api_key`, anything ending in
+/// `_key` or `token`, `env`, and the telemetry headers. `--setting-sources`,
+/// `/config`, and any other surface that prints user settings go through
+/// this, because a transcript or a screenshot outlives the session.
+#[must_use]
+pub fn redact_key_values(key: &str, value: &serde_json::Value) -> String {
+    let lower = key.to_ascii_lowercase();
+    let masked = lower == "env"
+        || lower == "api_key"
+        || lower.ends_with("_key")
+        || lower.ends_with("token")
+        || lower.ends_with("headers");
+    if masked {
+        "<redacted>".to_string()
+    } else {
+        value.to_string()
     }
 }
 
@@ -1467,10 +1486,13 @@ pub(crate) fn enforce_size_cap(path: &Path) -> Result<(), ConfigError> {
 }
 
 /// Reject a parsed settings object that carries a key we do not understand.
-pub(crate) fn check_unknown_fields(
-    value: &serde_json::Value,
-    source: &str,
-) -> Result<(), ConfigError> {
+/// Reject a settings document carrying a field the model does not carry.
+///
+/// Public for the slash-command write paths (`/config set`, `/model`,
+/// `/permissions`): a key they write must be one the loader accepts, or the
+/// next start refuses the whole file — the user's api_key and deny rules
+/// with it — with only a `debug` log line.
+pub fn check_unknown_fields(value: &serde_json::Value, source: &str) -> Result<(), ConfigError> {
     if let Some(obj) = value.as_object() {
         for key in obj.keys() {
             if !KNOWN_SETTINGS_FIELDS.contains(&key.as_str()) {
