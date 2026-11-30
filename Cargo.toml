@@ -95,7 +95,7 @@ flate2 = "1"
 semver = "1"
 
 # Cryptography — signatures
-ed25519-dalek = "2"
+ed25519-dalek = "3"
 
 # Text processing
 nucleo-matcher = "0.3"
