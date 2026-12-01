@@ -34,6 +34,8 @@ else
         fuzz_settings_json
         fuzz_plugin_manifest
         fuzz_shell_ast
+        fuzz_scrubber
+        fuzz_permission_rules
     )
 fi
 

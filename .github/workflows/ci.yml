@@ -223,6 +223,33 @@ jobs:
       - name: Check the byte-slice allowlist
         run: python3 scripts/check-byte-slices.py
 
+  # Production code builds `git` processes only through
+  # `git_hardening::git_command()`, which pins the hardened environment on
+  # every spawn. A second constructor would run with whatever the ambient
+  # repository config says (diff.external, core.hooksPath) — the injection
+  # surface P1-10 closed.
+  git-spawns:
+    name: Git-spawn allowlist
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the git-spawn allowlist
+        run: python3 scripts/check-git-spawns.py
+
+  # `process::exit` skips destructors: telemetry and transcript writers never
+  # flush and in-flight teardown never runs. Library code returns errors; the
+  # entry points and the two signal handlers may exit, and their sites are
+  # listed with the reason.
+  process-exit:
+    name: Process-exit allowlist
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the process-exit allowlist
+        run: python3 scripts/check-process-exit.py
+
   site-version:
     name: Site version
     runs-on: ubuntu-latest

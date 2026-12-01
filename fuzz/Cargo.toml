@@ -22,6 +22,9 @@ path = "../crates/config"
 [dependencies.codape-plugins]
 path = "../crates/plugins"
 
+[dependencies.codape-telemetry]
+path = "../crates/telemetry"
+
 [[bin]]
 name = "fuzz_sse_stream"
 path = "fuzz_targets/fuzz_sse_stream.rs"
@@ -53,6 +56,20 @@ bench = false
 [[bin]]
 name = "fuzz_shell_ast"
 path = "fuzz_targets/fuzz_shell_ast.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_scrubber"
+path = "fuzz_targets/fuzz_scrubber.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_permission_rules"
+path = "fuzz_targets/fuzz_permission_rules.rs"
 test = false
 doc = false
 bench = false
