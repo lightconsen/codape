@@ -34,6 +34,7 @@ use crate::cost::{CostTracker, SharedCostTracker};
 use crate::elicitation::{ElicitationHandler, ElicitationResult, ReplElicitationHandler};
 use crate::hook_events;
 use crate::hook_executor::{HookExecutor, HookFireResult, NoOpHookExecutor};
+use crate::limits::TimeBudgetClock;
 use crate::loop_detector::{LoopDetection, LoopDetector};
 use crate::permission_engine::{PermissionEngine, PermissionResponse};
 use crate::permissions::{PermissionChecker, PermissionMode, PermissionResult};
@@ -680,50 +681,6 @@ pub struct ResolvedElicitation {
     pub response: Option<String>,
 }
 
-// ─── Time budget ────────────────────────────────────────────────────────────
-
-/// The run's wall-clock budget and the milestones already announced.
-#[derive(Debug, Clone, Copy)]
-struct TimeBudgetClock {
-    /// When the budget started counting.
-    started: std::time::Instant,
-    /// How long the run may take.
-    budget: Duration,
-    /// Milestones already told to the model, in order: 25 %, 50 %, 75 %, 90 %.
-    announced: [bool; 4],
-}
-
-impl TimeBudgetClock {
-    /// Fractions of the budget the model is told about, in order.
-    const MILESTONES: [f64; 4] = [0.25, 0.5, 0.75, 0.9];
-
-    /// Fraction of the budget already spent, as a number of at least zero.
-    fn fraction(&self) -> f64 {
-        let budget = self.budget.as_secs_f64();
-        if budget <= 0.0 {
-            return 1.0;
-        }
-        (self.started.elapsed().as_secs_f64() / budget).clamp(0.0, 1.0)
-    }
-
-    /// The highest milestone crossed since the last call, if any.
-    ///
-    /// A slow tool call can cross two milestones at once; only the later one
-    /// is reported, because the earlier one's advice is already stale.
-    fn next_milestone(&mut self) -> Option<u32> {
-        let fraction = self.fraction();
-        let mut due = None;
-        for (index, milestone) in Self::MILESTONES.iter().enumerate() {
-            if fraction >= *milestone && !self.announced[index] {
-                self.announced[index] = true;
-                due = Some(*milestone);
-            }
-        }
-        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
-        due.map(|milestone| (milestone * 100.0) as u32)
-    }
-}
-
 /// One required path that is not yet a deliverable: missing, an empty file,
 /// or an empty directory (the deliverable is a file inside it).
 fn artifact_missing(path: &Path) -> bool {
@@ -881,44 +838,6 @@ mod artifact_watch_tests {
             [false, false],
             "a changed path list starts a fresh watch"
         );
-    }
-}
-
-#[cfg(test)]
-mod time_budget_tests {
-    use super::TimeBudgetClock;
-    use std::time::{Duration, Instant};
-
-    fn clock_at(elapsed_secs: u64) -> TimeBudgetClock {
-        TimeBudgetClock {
-            started: Instant::now()
-                .checked_sub(Duration::from_secs(elapsed_secs))
-                .expect("instant arithmetic"),
-            budget: Duration::from_secs(100),
-            announced: [false; 4],
-        }
-    }
-
-    #[test]
-    fn each_milestone_is_reported_once() {
-        let mut clock = clock_at(30);
-        assert_eq!(clock.next_milestone(), Some(25));
-        assert_eq!(clock.next_milestone(), None);
-        assert!((clock.fraction() - 0.3).abs() < 0.05);
-    }
-
-    #[test]
-    fn crossing_two_milestones_reports_only_the_later_one() {
-        let mut clock = clock_at(60);
-        assert_eq!(clock.next_milestone(), Some(50));
-        assert_eq!(clock.next_milestone(), None);
-    }
-
-    #[test]
-    fn the_last_stretch_is_announced() {
-        let mut clock = clock_at(95);
-        assert_eq!(clock.next_milestone(), Some(90));
-        assert_eq!(clock.next_milestone(), None);
     }
 }
 
@@ -3033,34 +2952,15 @@ impl QueryEngine {
     /// cannot see how much time is left cannot decide when to stop exploring
     /// and write the deliverable.
     pub const fn set_time_budget(&mut self, started: std::time::Instant, budget: Duration) {
-        self.time_budget = Some(TimeBudgetClock {
-            started,
-            budget,
-            announced: [false; 4],
-        });
+        self.time_budget = Some(crate::limits::TimeBudgetClock::new(started, budget));
     }
 
-    /// The next budget milestone to tell the model about, if one is due.
+    /// The next budget reminder to hand the model, if one is due.
     ///
     /// Milestones fire once each and are reported on the turn boundary after
     /// they pass, so a long tool call does not delay or repeat them.
     fn take_time_budget_reminder(&mut self) -> Option<String> {
-        let clock = self.time_budget.as_mut()?;
-        let percent = clock.next_milestone()?;
-        let budget = clock.budget.as_secs();
-        let used = clock.started.elapsed().as_secs().min(budget);
-        let left = budget.saturating_sub(used);
-        let urgency = if percent >= 90 {
-            "The budget is nearly spent: stop exploring and make sure the deliverable is on disk"
-        } else if percent >= 50 {
-            "If the deliverable is not on disk yet, write the best version you have before continuing"
-        } else {
-            "Keep the remaining work inside the budget"
-        };
-        Some(format!(
-            "Time check ({percent} % of the budget used): {used} s of {budget} s have passed, \
-             about {left} s remain. {urgency}."
-        ))
+        self.time_budget.as_mut()?.next_reminder()
     }
 
     /// Register the deliverable paths a run owes.
@@ -3962,9 +3862,9 @@ impl QueryEngine {
     /// reads the metered total. One decision for all four continuation
     /// points.
     fn spend_exhausted(&self, turn: &TurnRuntime, options: &SubmitOptions) -> bool {
-        let limits = crate::limits::SpendLimits::from_options(options.max_budget_usd);
+        let limits = crate::limits::Limits::from_options(options.max_turns, options.max_budget_usd);
         matches!(
-            limits.verdict(
+            limits.spend(
                 !turn.budget.should_continue(),
                 self.cost_tracker.known_total_cost(),
                 &self.cost_tracker.session_usage(),
@@ -4069,8 +3969,11 @@ impl QueryEngine {
         self.interrupt.clear();
 
         loop {
-            if options.max_turns > 0 && turn_number > options.max_turns {
-                turn.terminate(TerminalReason::MaxTurnsReached);
+            if let crate::limits::LimitVerdict::Stop(reason) =
+                crate::limits::Limits::from_options(options.max_turns, options.max_budget_usd)
+                    .turn_entry(turn_number)
+            {
+                turn.terminate(reason);
                 break;
             }
 
@@ -4269,8 +4172,11 @@ impl QueryEngine {
         self.interrupt.clear();
 
         loop {
-            if options.max_turns > 0 && turn_number > options.max_turns {
-                turn.terminate(TerminalReason::MaxTurnsReached);
+            if let crate::limits::LimitVerdict::Stop(reason) =
+                crate::limits::Limits::from_options(options.max_turns, options.max_budget_usd)
+                    .turn_entry(turn_number)
+            {
+                turn.terminate(reason);
                 break;
             }
 
