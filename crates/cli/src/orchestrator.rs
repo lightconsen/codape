@@ -4871,6 +4871,56 @@ impl StartupOrchestrator {
     }
 }
 
+/// Strip ANSI escape sequences and control characters from text an
+/// out-of-process surface printed to the raw terminal.
+///
+/// The TUI is covered by ratatui's per-glyph filtering; headless paths
+/// (`println!`) are not, and server-provided text that reached them could
+/// inject ESC/OSC sequences — clipboard writes, window retitles, forged
+/// prompts.
+#[must_use]
+pub(crate) fn sanitize_for_terminal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else if chars.peek() == Some(&']') {
+                chars.next();
+                // OSC: terminated by BEL, or by ESC followed by backslash.
+                // A flag instead of a peek — `chars` is already borrowed by
+                // the drain loop.
+                let mut escape = false;
+                for c in chars.by_ref() {
+                    if escape {
+                        escape = c != '\\';
+                        if c == '\\' {
+                            break;
+                        }
+                        continue;
+                    }
+                    if c == '\u{7}' {
+                        break;
+                    }
+                    escape = c == '\u{1b}';
+                }
+            }
+            continue;
+        }
+        if c.is_control() && c != '\n' && c != '\t' {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
 /// One-line preview of a user message for the `--resume` summary.
 ///
 /// The 77-byte budget can land inside a multi-byte character; a raw byte
@@ -4958,6 +5008,27 @@ async fn run_gateway(port: u16) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Server-provided text reaching a headless `println!` must not carry
+    /// escape sequences: unfiltered, an ESC/OSC sequence could write the
+    /// clipboard, retitle the window, or forge a prompt the person then
+    /// answers.
+    #[test]
+    fn sanitize_for_terminal_strips_escapes_and_controls() {
+        // CSI retitle.
+        assert_eq!(sanitize_for_terminal("\u{1b}]0;evil\u{7}hello"), "hello");
+        // OSC with ST terminator.
+        assert_eq!(
+            sanitize_for_terminal("\u{1b}]52;c\u{1b}\\clipboard\n"),
+            "clipboard\n"
+        );
+        // SGR color codes.
+        assert_eq!(sanitize_for_terminal("\u{1b}[31mred\u{1b}[0m"), "red");
+        // Other control characters, newline/tab kept.
+        assert_eq!(sanitize_for_terminal("a\tb\u{7}c\nd"), "a\tbc\nd");
+        // Plain text untouched.
+        assert_eq!(sanitize_for_terminal("plain 中文"), "plain 中文");
+    }
 
     #[test]
     fn resume_message_preview_does_not_panic_on_multibyte_boundary() {

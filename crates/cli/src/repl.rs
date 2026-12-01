@@ -13077,7 +13077,10 @@ impl ReplLoop {
             Some(request) = elicit_rx.recv() => {
                 for (i, q) in request.questions.iter().enumerate() {
                     if let Some(text) = q.get("question").and_then(|v| v.as_str()) {
-                        println!("  [{}] {}", i + 1, text);
+                        // Server-provided text reaches a raw terminal here:
+                        // unfiltered, an ESC/OSC sequence could write the
+                        // clipboard, retitle the window, or forge a prompt.
+                        println!("  [{}] {}", i + 1, crate::orchestrator::sanitize_for_terminal(text));
                     }
                     if let Some(options) = q.get("options").and_then(|v| v.as_array()) {
                         for opt in options {
@@ -13085,7 +13088,11 @@ impl ReplLoop {
                                 opt.get("label").and_then(|v| v.as_str()),
                                 opt.get("description").and_then(|v| v.as_str()),
                             ) {
-                                println!("     {label} — {desc}");
+                                println!(
+                                    "     {} — {}",
+                                    crate::orchestrator::sanitize_for_terminal(label),
+                                    crate::orchestrator::sanitize_for_terminal(desc)
+                                );
                             }
                         }
                     }
