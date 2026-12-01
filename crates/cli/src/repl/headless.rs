@@ -12,6 +12,13 @@ use crate::session_resume;
 use super::ReplLoop;
 use super::ui_actions::protocol_frame;
 impl super::ReplLoop {
+    /// Run one prompt with no UI: the answer (or protocol stream) on stdout,
+    /// Run a single query in non-interactive (headless) mode.
+    ///
+    /// A headless session can publish artifacts just like an interactive one,
+    /// so the local origin is started before the turn and shut down after it.
+    /// A failure to serve is logged by [`Self::start_artifact_serving`] and
+    /// does not stop the turn.
     pub async fn run_headless(&mut self, prompt: &str) -> Result<String> {
         if let Some(error) = self.setup_error.as_deref() {
             return Err(anyhow::anyhow!("{error}"));

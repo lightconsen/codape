@@ -1,10 +1,12 @@
 //! The REPL's integration-style tests, split out of the monolith (6.5).
 
 use super::headless::{
+    MAX_AUTO_MOD_TURNS, ModDrainAction, ModUiKeyAction, mod_ui_key_action, plan_mod_drain,
+};
+use super::headless::{
     MAX_MOD_PROMPTS_PER_TURN, join_verification_report, truncate_for_row,
     truncate_on_char_boundary, verification_failed, verification_prompt,
 };
-use super::headless::{ModUiKeyAction, mod_ui_key_action};
 use super::session_lifecycle::{
     SnapshotJob, SnapshotWriter, file_changed_input, org_id_from_remote_settings_json,
 };
