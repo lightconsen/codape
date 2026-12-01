@@ -678,6 +678,40 @@ fn declared_permission_classes_match_the_checker_tables() {
     }
 }
 
+/// Every tool whose descriptor says `requires_approval: true` is asked about
+/// in Default mode.
+///
+/// `requires_approval` used to be a dead field: the checker judged tools by
+/// its own hardcoded name tables, the only reader of the flag was the
+/// AsyncAgent filter, and Chrome / Worktree / Team tools ran without a
+/// prompt (the audit's P1-1). The registry now turns the flag into a
+/// dangerous permission class for tools that did not declare one, and this
+/// test holds the promise for every tool, declared or not.
+#[test]
+fn requires_approval_tools_are_asked_about_in_default_mode() {
+    use codape_core::permissions::{PermissionChecker, PermissionMode};
+
+    let registry = test_registry();
+    let mut checker = PermissionChecker::new(PermissionMode::Default);
+    checker.set_permission_classes(codape_tools::tool_permission_classes(&registry));
+    let mut asked_about_any = false;
+    for desc in registry.all_descriptors() {
+        if !desc.requires_approval {
+            continue;
+        }
+        asked_about_any = true;
+        assert!(
+            checker.is_dangerous_tool(&desc.name),
+            "{}: requires_approval must map to Ask in Default mode",
+            desc.name
+        );
+    }
+    assert!(
+        asked_about_any,
+        "the registry ships tools that require approval; the table must not go empty"
+    );
+}
+
 /// The cache is opt-in and the declaration matches the tool: fetching a URL
 /// is a function of its arguments, reading a file is not.
 #[test]

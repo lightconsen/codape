@@ -438,10 +438,23 @@ pub fn tool_permission_classes(
 ) -> std::collections::HashMap<String, codape_core::permissions::ToolPermissionClass> {
     let mut classes = std::collections::HashMap::new();
     for tool in registry.all_tools() {
-        let class = tool.capabilities().permission_class;
-        if let Some(class) = class {
-            classes.insert(tool.descriptor().name.to_lowercase(), class);
-        }
+        let desc = tool.descriptor();
+        let class = match tool.capabilities().permission_class {
+            Some(class) => class,
+            // A tool that skipped the declaration but still set
+            // `requires_approval` on its descriptor is saying the same thing
+            // the class would: ask before this runs. Honour it here rather
+            // than leave the field dead (the audit's P1-1 — Chrome,
+            // Worktree and Team tools were approved nothing and asked
+            // nothing in Default mode).
+            None if desc.requires_approval => codape_core::permissions::ToolPermissionClass {
+                dangerous: true,
+                read_only: desc.is_read_only,
+                edits_paths: false,
+            },
+            None => continue,
+        };
+        classes.insert(desc.name.to_lowercase(), class);
     }
     classes
 }

@@ -1022,6 +1022,103 @@ impl ApiClient for EffortClient {
     }
 }
 
+/// An [`ApiClient`] that meters every request it carries into the run's cost
+/// tracker.
+///
+/// The turn's main path records usage itself; the auxiliary LLM calls — the
+/// compaction summary, the background summary prefetch, the session memory,
+/// the tool-use summary — had no accounting at all (the audit's P2-4), which
+/// undercounted `/cost`, telemetry and the dollar-ceiling enforcement by
+/// however much those calls spend. Wrapping the client those calls go through
+/// is the single usage entry the audit asked for: `create_message` records
+/// the response's usage, and the streaming wrapper records the usage event as
+/// it passes through, so what a stream already reported is not lost.
+pub struct MeteredClient {
+    inner: Box<dyn ApiClient>,
+    cost: crate::cost::SharedCostTracker,
+}
+
+impl MeteredClient {
+    /// Wrap `inner` so every response's usage is recorded into `cost`.
+    #[must_use]
+    pub fn new(inner: Box<dyn ApiClient>, cost: crate::cost::SharedCostTracker) -> Self {
+        Self { inner, cost }
+    }
+}
+
+impl Clone for MeteredClient {
+    fn clone(&self) -> Self {
+        Self {
+            inner: self.inner.clone_box(),
+            cost: self.cost.clone(),
+        }
+    }
+}
+
+impl std::fmt::Debug for MeteredClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("MeteredClient").finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl ApiClient for MeteredClient {
+    fn clone_box(&self) -> Box<dyn ApiClient> {
+        Box::new(self.clone())
+    }
+
+    fn with_request_context(&self, context: RequestContext) -> Box<dyn ApiClient> {
+        Box::new(Self {
+            inner: self.inner.with_request_context(context),
+            cost: self.cost.clone(),
+        })
+    }
+
+    /// Whatever the wrapped client can carry: this one only meters.
+    fn supports_server_tools(&self) -> bool {
+        self.inner.supports_server_tools()
+    }
+
+    async fn create_message(
+        &self,
+        system: &str,
+        messages: &[serde_json::Value],
+        model: &ModelId,
+        max_tokens: u32,
+        tools: &[ToolInfo],
+    ) -> Result<ApiResponse, ApiError> {
+        let response = self
+            .inner
+            .create_message(system, messages, model, max_tokens, tools)
+            .await?;
+        self.cost.record_usage(&response.usage, model);
+        Ok(response)
+    }
+
+    async fn create_message_streaming(
+        &self,
+        system: &str,
+        messages: &[serde_json::Value],
+        model: &ModelId,
+        max_tokens: u32,
+        tools: &[ToolInfo],
+    ) -> Pin<Box<dyn Stream<Item = StreamEvent> + Send + 'static>> {
+        use futures::StreamExt;
+        let cost = self.cost.clone();
+        let model = model.clone();
+        let stream = self
+            .inner
+            .create_message_streaming(system, messages, &model, max_tokens, tools)
+            .await;
+        Box::pin(stream.map(move |event| {
+            if let StreamEvent::UsageSummary(usage) = &event {
+                cost.record_usage(usage, &model);
+            }
+            event
+        }))
+    }
+}
+
 /// Anthropic API client implementation.
 ///
 /// Supports:
@@ -2829,6 +2926,71 @@ fn parse_custom_headers_env() -> BTreeMap<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cost::{CostTracker, SharedCostTracker};
+    use crate::test_utils::MockApiClient;
+
+    #[tokio::test]
+    async fn the_metered_client_records_non_streaming_usage() {
+        let mock = MockApiClient::new();
+        mock.enqueue_response("ok", 700, 300);
+        let tracker = SharedCostTracker::new(CostTracker::new());
+        let metered = MeteredClient::new(Box::new(mock), tracker.clone());
+        let model = ModelId("test-model".into());
+
+        let response = metered
+            .create_message("sys", &[], &model, 100, &[])
+            .await
+            .expect("the mock answers");
+
+        assert_eq!(response.usage.input_tokens, 700);
+        // The usage reached the run's tracker — the accounting an unmetered
+        // auxiliary call dropped on the floor (the audit's P2-4).
+        let usage = tracker.session_usage();
+        assert_eq!(usage.input_tokens, 700);
+        assert_eq!(usage.output_tokens, 300);
+    }
+
+    #[tokio::test]
+    async fn the_metered_client_records_the_streaming_usage_event_and_passes_it_through() {
+        use futures::StreamExt;
+
+        let mock = MockApiClient::new();
+        let usage = crate::types::UsageSummary {
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_tokens: 0,
+            cache_creation_tokens: 0,
+        };
+        mock.enqueue_stream(vec![
+            StreamEvent::TextDelta("hi".into()),
+            StreamEvent::UsageSummary(usage),
+            StreamEvent::StreamEnd,
+        ]);
+        let tracker = SharedCostTracker::new(CostTracker::new());
+        let metered = MeteredClient::new(Box::new(mock), tracker.clone());
+        let model = ModelId("test-model".into());
+
+        let stream = metered
+            .create_message_streaming("sys", &[], &model, 100, &[])
+            .await;
+        let events: Vec<StreamEvent> = stream.collect().await;
+
+        // The consumer still sees every event, including the usage summary.
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::UsageSummary(_)))
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::StreamEnd))
+        );
+        // And the tracker saw it too.
+        let recorded = tracker.session_usage();
+        assert_eq!(recorded.input_tokens, 10);
+        assert_eq!(recorded.output_tokens, 5);
+    }
 
     #[test]
     fn reasoning_effort_parses_and_round_trips() {

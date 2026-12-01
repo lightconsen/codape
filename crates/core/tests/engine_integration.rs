@@ -1935,25 +1935,42 @@ async fn compaction_without_backend_uses_local_path_unchanged() {
 
 // ─── Provider-reported context overflow, end to end ───────────────────────
 
-/// Refuses the first request the way a provider does when the input does not
-/// fit, then answers normally.
-struct OverflowOnceMock {
-    overflowed: std::sync::atomic::AtomicBool,
+/// Refuses the first oversized prompt, then answers everything.
+///
+/// Two properties, because the engine's callers are more than the turn:
+///
+/// - *Oversized*: the refusal keys on the request's own size, so a small
+///   auxiliary call — a summary prefetch, a session-memory update — is never
+///   refused and cannot steal the rejection from the turn that the test is
+///   about.
+/// - *Once*: after the first refusal everything is accepted, including a
+///   retry that is still oversized. The canned rejection claims 213462
+///   tokens against a 200000 window, but the engine's own estimate of this
+///   history is an order of magnitude lower, so its post-recovery pass has
+///   nothing to cut by its own arithmetic — a mock that refused every
+///   oversized request would fail the turn for reasons the code under test
+///   does not control.
+///
+/// Both flags are shared across clones: a refusal is a fact about the
+/// provider, not about whichever clone of this mock happened to carry the
+/// request.
+struct OversizedPromptMock {
+    refused: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
-impl OverflowOnceMock {
-    const fn new() -> Self {
+impl OversizedPromptMock {
+    fn new() -> Self {
         Self {
-            overflowed: std::sync::atomic::AtomicBool::new(false),
+            refused: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 }
 
 #[async_trait]
-impl ApiClient for OverflowOnceMock {
+impl ApiClient for OversizedPromptMock {
     fn clone_box(&self) -> Box<dyn ApiClient> {
         Box::new(Self {
-            overflowed: std::sync::atomic::AtomicBool::new(self.overflowed.load(Ordering::SeqCst)),
+            refused: std::sync::Arc::clone(&self.refused),
         })
     }
 
@@ -1965,10 +1982,14 @@ impl ApiClient for OverflowOnceMock {
         _max_tokens: u32,
         _tools: &[ToolInfo],
     ) -> Result<ApiResponse, ApiError> {
-        // Only the first request is refused; the post-compaction retry gets
-        // the answer.
-        let _ = messages;
-        if !self.overflowed.swap(true, Ordering::SeqCst) {
+        // The pre-compaction turn request (twelve 4k-char turns, ~49k chars
+        // serialized) is over this; every auxiliary call is far under it.
+        const PROMPT_CHAR_LIMIT: usize = 40_000;
+        let prompt_chars: usize = messages
+            .iter()
+            .map(|message| message.to_string().len())
+            .sum();
+        if prompt_chars > PROMPT_CHAR_LIMIT && !self.refused.swap(true, Ordering::SeqCst) {
             return Err(ApiError::Response {
                 status: 400,
                 message: "prompt is too long: 213462 tokens > 200000 maximum".into(),
@@ -2003,7 +2024,7 @@ impl ApiClient for OverflowOnceMock {
 #[tokio::test]
 async fn a_prompt_too_long_reply_is_compacted_and_retried() {
     let tools = Box::new(EchoToolExecutor);
-    let (mut engine, _rx) = make_engine(Box::new(OverflowOnceMock::new()), tools);
+    let (mut engine, _rx) = make_engine(Box::new(OversizedPromptMock::new()), tools);
     let mut session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
     session.messages.push(Message::user("the task"));
     for i in 0..12 {
@@ -2038,7 +2059,7 @@ async fn a_prompt_too_long_reply_is_compacted_and_retried() {
 #[tokio::test]
 async fn a_streamed_prompt_too_long_reply_is_compacted_and_retried() {
     let tools = Box::new(EchoToolExecutor);
-    let (mut engine, _rx) = make_engine(Box::new(OverflowOnceMock::new()), tools);
+    let (mut engine, _rx) = make_engine(Box::new(OversizedPromptMock::new()), tools);
     let mut session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
     session.messages.push(Message::user("the task"));
     for i in 0..12 {

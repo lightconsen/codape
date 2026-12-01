@@ -26,6 +26,7 @@ pub mod hook_events;
 pub mod hook_executor;
 pub mod hook_security;
 pub mod job_record;
+pub mod limits;
 pub mod loop_detector;
 pub mod markdown;
 pub mod model_router;
