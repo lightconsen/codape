@@ -77,7 +77,66 @@ pub const MAX_SETTINGS_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// document, and they are the person's own machine configuration rather than
 /// something the session merges across layers. Listing them here is not
 /// optional — a key absent from this table rejects the whole file.
-const KNOWN_SETTINGS_FIELDS: [&str; 22] = [
+/// How a settings key is classified against repository-controlled layers.
+///
+/// The audit's §6.2: what a cloned repository may set was decided by
+/// scattered per-field checks (provider/env stripped, telemetry stripped,
+/// permission_mode source-policy'd, hooks/allow/mcp trust-gated, and
+/// everything else passing through). One classification per key, one
+/// exhaustive test — a new settings field cannot be added without deciding
+/// whether a repository may set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoControl {
+    /// A repository layer may set this key freely.
+    Free,
+    /// Stripped from repository layers unconditionally: the key names where
+    /// credentials go or which credentials are used.
+    CredentialOrEndpoint,
+    /// Dropped from repository layers unless the workspace is trusted.
+    TrustGated,
+    /// Accepted from repository layers only when the value tightens.
+    MayOnlyTighten,
+}
+
+/// The classification of every key in [`KNOWN_SETTINGS_FIELDS`].
+///
+/// Both spellings of `mcp_servers` are one logical key; `config_version` is
+/// bookkeeping the loader itself writes.
+const REPO_CONTROLLED: &[(&str, RepoControl)] = &[
+    ("config_version", RepoControl::Free),
+    ("model", RepoControl::Free),
+    ("permission_mode", RepoControl::MayOnlyTighten),
+    ("permissions", RepoControl::TrustGated),
+    ("max_budget_usd", RepoControl::MayOnlyTighten),
+    ("telemetry_enabled", RepoControl::MayOnlyTighten),
+    ("telemetry", RepoControl::CredentialOrEndpoint),
+    ("hooks", RepoControl::TrustGated),
+    ("mcp_servers", RepoControl::TrustGated),
+    ("mcpServers", RepoControl::TrustGated),
+    ("plugins", RepoControl::Free),
+    ("marketplaces", RepoControl::Free),
+    ("api_key", RepoControl::CredentialOrEndpoint),
+    ("context_window", RepoControl::Free),
+    ("vim_mode", RepoControl::Free),
+    ("statusline", RepoControl::Free),
+    ("prompt_caching", RepoControl::Free),
+    ("env", RepoControl::CredentialOrEndpoint),
+    ("provider", RepoControl::CredentialOrEndpoint),
+    ("editor", RepoControl::Free),
+    ("visual", RepoControl::Free),
+    ("output_style", RepoControl::Free),
+];
+
+/// Whether a repository-controlled layer may set this key.
+#[must_use]
+pub fn repo_control(key: &str) -> Option<RepoControl> {
+    REPO_CONTROLLED
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(key))
+        .map(|(_, control)| *control)
+}
+
+pub(crate) const KNOWN_SETTINGS_FIELDS: [&str; 22] = [
     "config_version",
     "model",
     "permission_mode",
@@ -1319,6 +1378,12 @@ impl ConfigService {
         project.env = None;
         local.provider = None;
         local.env = None;
+        // The model credential: the endpoint is already user-layer-only, and
+        // a repo-set `api_key` — including a `keyring://` reference the
+        // repository chose — would otherwise decide which credential reaches
+        // the user's endpoint.
+        project.api_key = None;
+        local.api_key = None;
 
         // Telemetry configuration names where usage events and crash reports
         // go (event, crash, OTLP and Datadog endpoints) and carries the

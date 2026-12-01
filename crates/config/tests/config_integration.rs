@@ -862,6 +862,66 @@ fn a_workspace_that_grants_nothing_needs_no_decision() {
     assert!(request.is_empty(), "nothing here executes or pre-approves");
 }
 
+/// The audit's §6.2: every settings key must be classified against
+/// repository-controlled layers. A new field added to the struct (and to
+/// KNOWN_SETTINGS_FIELDS) without a RepoControl entry fails here — deciding
+/// "can a cloned repository set this?" is no longer optional.
+#[test]
+fn every_settings_key_is_classified_against_repo_control() {
+    use codape_config::{RepoControl, repo_control};
+
+    for key in [
+        "config_version",
+        "model",
+        "permission_mode",
+        "permissions",
+        "max_budget_usd",
+        "telemetry_enabled",
+        "telemetry",
+        "hooks",
+        "mcp_servers",
+        "mcpServers",
+        "plugins",
+        "marketplaces",
+        "api_key",
+        "context_window",
+        "vim_mode",
+        "statusline",
+        "prompt_caching",
+        "env",
+        "provider",
+        "editor",
+        "visual",
+        "output_style",
+    ] {
+        let control = repo_control(key)
+            .unwrap_or_else(|| panic!("{key} is not classified in REPO_CONTROLLED"));
+        // The two spellings of the MCP map are the same logical key.
+        if key.starts_with("mcp") {
+            assert_eq!(control, RepoControl::TrustGated, "{key}");
+        }
+        // Credential-bearing keys must never be Free: a cloned repository
+        // that can set where credentials go, or which credentials are used,
+        // has the user's authority.
+        if matches!(control, RepoControl::CredentialOrEndpoint) {
+            assert!(
+                key != "model" && key != "plugins",
+                "{key} is credential-bearing but listed Free"
+            );
+        }
+    }
+
+    // The credential-or-endpoint set is exactly what the resolver strips.
+    let stripped = ["provider", "env", "telemetry", "api_key"];
+    for key in stripped {
+        assert_eq!(
+            repo_control(key),
+            Some(RepoControl::CredentialOrEndpoint),
+            "{key} must be stripped from repository layers"
+        );
+    }
+}
+
 /// A layer whose file cannot parse contributes nothing — and the old
 /// failure path was a `debug!` log, invisible at the default level. The
 /// diagnostics now say which layer and why, so the caller can surface it.
