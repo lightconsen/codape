@@ -6777,6 +6777,16 @@ impl QueryEngine {
                 && stream_text.delivered().is_empty()
                 && early_results.is_empty()
                 && deferred_calls.is_empty()
+                // A prompt the provider rejected does not fit any better as a
+                // non-streamed request — it is the same prompt. Leave the
+                // failure to the classification below, which maps an overflow
+                // to the recoverable `ContextOverflow` the turn loop compacts
+                // and retries on. This fallback used to swallow the overflow:
+                // it re-requested, accepted whatever came back, and the
+                // window the provider had just stated was never learned.
+                && stream_failure.as_ref().is_none_or(|failure| {
+                    crate::context_overflow::detect_from_error(failure).is_none()
+                })
             {
                 tracing::info!(
                     "streaming request yielded no usable events; retrying same turn non-streaming"
