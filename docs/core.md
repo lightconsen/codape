@@ -98,7 +98,7 @@ non-zero read, so a session can be checked.
 - Full SSE streaming parser with tool call assembly, stress-tested (50 concurrent tool calls, 100KB payloads, fragmented chunks).
 - Thinking-block round-tripping: `thinking` + `signature` are parsed from non-streaming responses and accumulated from streaming deltas, stored as `MessageContent::Thinking`, and prepended to the matching assistant turn when the next request is built. Nothing is sent unless the provider returned a block; none are synthesized.
 - Turn state machine with both blocking and streaming paths.
-- Permission engine with Allow/Deny/Ask/AllowForPath/Elevated results, hooks and compiled rule specs. Session-wide approval is recorded with `record_session_approval`.
+- Permission engine with Allow/Deny/Ask/AllowForPath/Elevated results, hooks and compiled rule specs. Session-wide approval is recorded with `record_session_rule`.
 - Token budget tracking and cost estimation with config-home `pricing.json` loading.
 - Context compaction with 4 strategies (micro, auto, reactive, snip).
 - Transcript persistence (atomic temp-file + rename).

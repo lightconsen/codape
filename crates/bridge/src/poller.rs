@@ -342,7 +342,7 @@ impl ControlPlaneClient for HttpControlPlaneClient {
         Ok(parsed
             .assignments
             .into_iter()
-            .map(ServerAssignment::into_work_assignment)
+            .filter_map(ServerAssignment::into_work_assignment)
             .collect())
     }
 
@@ -464,14 +464,27 @@ struct ServerAssignment {
 impl ServerAssignment {
     /// Turn the control-plane spelling into a runnable assignment, carrying
     /// the SSH target (when any) into [`SpawnMode::Ssh`].
-    fn into_work_assignment(self) -> WorkAssignment {
-        WorkAssignment {
+    ///
+    /// Returns `None` for an assignment whose `session_id` could not safely
+    /// become a path fragment: the worker joins it onto base directories it
+    /// later deletes, and `Path::join` with an absolute id or one containing
+    /// `..` escapes the base entirely.
+    fn into_work_assignment(self) -> Option<WorkAssignment> {
+        if !codape_core::session_id::is_safe_path_segment(&self.session_id) {
+            tracing::warn!(
+                assignment_id = %self.assignment_id,
+                session_id = %self.session_id,
+                "rejecting assignment whose session_id is not a safe path segment"
+            );
+            return None;
+        }
+        Some(WorkAssignment {
             assignment_id: self.assignment_id,
             session_id: self.session_id,
             working_directory: self.working_directory,
             prompt: self.prompt,
             spawn_mode: SpawnMode::from_str_with_ssh(&self.spawn_mode, self.ssh),
-        }
+        })
     }
 }
 
@@ -904,7 +917,8 @@ mod tests {
             .into_iter()
             .next()
             .unwrap()
-            .into_work_assignment();
+            .into_work_assignment()
+            .unwrap();
 
         assert_eq!(
             assignment.spawn_mode,
@@ -914,6 +928,52 @@ mod tests {
                 identity_file: Some("/home/deploy/.ssh/id_ed25519".into()),
             }
         );
+    }
+
+    #[test]
+    fn assignments_with_unsafe_session_ids_are_dropped() {
+        // The worker joins `session_id` onto base directories and later
+        // `remove_dir_all`s the result; an absolute id replaces the base and
+        // `..` walks out of it. All of these must be filtered, not run.
+        let overlong = "a".repeat(65);
+        let shapes = [
+            "/home/alice",
+            "../../etc",
+            "a/b",
+            "..",
+            "",
+            " ",
+            "会话",
+            overlong.as_str(),
+        ];
+        for session_id in shapes {
+            let assignment = ServerAssignment {
+                assignment_id: "a1".into(),
+                session_id: session_id.to_string(),
+                working_directory: "/srv/work".into(),
+                prompt: "x".into(),
+                spawn_mode: "single".into(),
+                ssh: None,
+            };
+            assert!(
+                assignment.into_work_assignment().is_none(),
+                "session_id {session_id:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn a_well_formed_session_id_survives_conversion() {
+        let assignment = ServerAssignment {
+            assignment_id: "a1".into(),
+            session_id: "sess_abc-123".into(),
+            working_directory: "/srv/work".into(),
+            prompt: "x".into(),
+            spawn_mode: "single".into(),
+            ssh: None,
+        };
+        let converted = assignment.into_work_assignment().unwrap();
+        assert_eq!(converted.session_id, "sess_abc-123");
     }
 
     #[test]

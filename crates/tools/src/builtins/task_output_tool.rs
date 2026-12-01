@@ -101,7 +101,10 @@ impl Tool for TaskOutputTool {
             })?;
 
         let truncated = if content.len() > MAX_OUTPUT_CHARS {
-            format!("{}\n\n... (truncated)", &content[..MAX_OUTPUT_CHARS])
+            format!(
+                "{}\n\n... (truncated)",
+                codape_core::text_utils::truncate_on_char_boundary(&content, MAX_OUTPUT_CHARS)
+            )
         } else {
             content
         };
@@ -146,7 +149,7 @@ mod tests {
         r.output_file_path = Some("/tmp/task_output.txt".into());
         store.create(r);
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(TASK_STORE_KEY.to_string(), Box::new(store));
+        extra.insert(TASK_STORE_KEY.to_string(), Arc::new(store));
         ToolContext {
             elicit_tx: None,
             path_verifier: None,
@@ -161,7 +164,7 @@ mod tests {
         let store = Arc::new(TaskStore::new());
         store.create(TaskRecord::new("2", "no output"));
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(TASK_STORE_KEY.to_string(), Box::new(store));
+        extra.insert(TASK_STORE_KEY.to_string(), Arc::new(store));
         let ctx = ToolContext {
             elicit_tx: None,
             path_verifier: None,
@@ -181,5 +184,41 @@ mod tests {
             )
             .await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn task_output_truncation_does_not_panic_on_multibyte_boundary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out_file = tmp.path().join("out.txt");
+        // 超过 MAX_OUTPUT_CHARS（10000 字节），且第 10000 字节落在汉字中间。
+        std::fs::write(&out_file, "汉".repeat(4000)).unwrap();
+
+        let store = Arc::new(TaskStore::new());
+        let mut r = TaskRecord::new("cjk", "cjk task");
+        r.output_file_path = Some(out_file.to_string_lossy().into_owned());
+        store.create(r);
+        let mut extra = HashMap::<String, crate::tool::SharedState>::new();
+        extra.insert(TASK_STORE_KEY.to_string(), Arc::new(store));
+        let ctx = ToolContext {
+            elicit_tx: None,
+            path_verifier: None,
+            execution_context: ExecutionContext::Normal,
+            cwd: tmp.path(),
+            extra: Arc::new(extra),
+        };
+
+        let output = TaskOutputTool
+            .execute(
+                ToolInput {
+                    call_id: "1".into(),
+                    name: "TaskOutput".into(),
+                    arguments: serde_json::json!({ "taskId": "cjk" }),
+                },
+                ctx,
+            )
+            .await
+            .unwrap();
+        assert!(output.output.contains("(truncated)"));
+        assert!(!output.output.contains('\u{FFFD}'));
     }
 }

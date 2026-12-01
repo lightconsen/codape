@@ -236,14 +236,7 @@ pub fn register(registry: &mut CommandRegistry) {
                                     let preview =
                                         msg.get("content").and_then(|c| c.as_str()).map_or_else(
                                             || "(non-text)".to_string(),
-                                            |s| {
-                                                let s = s.trim();
-                                                if s.len() > 60 {
-                                                    format!("{}...", &s[..57])
-                                                } else {
-                                                    s.to_string()
-                                                }
-                                            },
+                                            thinkback_message_preview,
                                         );
                                     let role_label = match role {
                                         "user" => "User",
@@ -339,10 +332,40 @@ pub fn register(registry: &mut CommandRegistry) {
     ).with_agent_backend());
 }
 
+/// One-line preview of a transcript message for `/thinkback`.
+///
+/// The 57-byte budget can land inside a multi-byte character; a raw byte
+/// slice panics, and the release profile aborts on panic.
+fn thinkback_message_preview(content: &str) -> String {
+    let trimmed = content.trim();
+    if trimmed.len() > 60 {
+        format!(
+            "{}...",
+            codape_core::text_utils::truncate_on_char_boundary(trimmed, 57)
+        )
+    } else {
+        trimmed.to_string()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use codape_core::types::ModelId;
+
+    #[test]
+    fn thinkback_preview_does_not_panic_on_multibyte_boundary() {
+        // 25 个汉字 = 75 字节 > 60，字节下标 57 落在汉字中间。
+        let long_cjk = "汉".repeat(25);
+        let preview = thinkback_message_preview(&long_cjk);
+        assert!(preview.ends_with("..."));
+        assert!(!preview.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn thinkback_preview_keeps_short_messages() {
+        assert_eq!(thinkback_message_preview("  hello  "), "hello");
+    }
 
     fn ctx() -> CommandContext {
         CommandContext::new("/src".into(), "s1".into(), "Test".into(), ModelId::sonnet())

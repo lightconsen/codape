@@ -1112,6 +1112,22 @@ impl AnthropicApiClient {
         )
     }
 
+    /// Cloud providers whose streaming endpoint is not Server-Sent Events.
+    ///
+    /// Bedrock and Mantle answer `/invoke-with-response-stream` with the AWS
+    /// binary event-stream framing; the SSE parser read it line by line and
+    /// produced an empty answer reported as a clean `end_turn`. Until a
+    /// frame decoder exists, these providers run on the non-streaming
+    /// endpoint, whose JSON the blocking parser understands.
+    #[must_use]
+    const fn cloud_lacks_sse_streaming(kind: crate::providers::cloud::ProviderKind) -> bool {
+        matches!(
+            kind,
+            crate::providers::cloud::ProviderKind::Bedrock
+                | crate::providers::cloud::ProviderKind::Mantle
+        )
+    }
+
     /// The URL a request goes to.
     ///
     /// A cloud provider puts the model in a path of its own — Bedrock names it
@@ -1124,7 +1140,7 @@ impl AnthropicApiClient {
         };
 
         let shape = crate::providers::cloud::RequestShape::for_provider(cloud.kind);
-        let shape = if streaming {
+        let shape = if streaming && !Self::cloud_lacks_sse_streaming(cloud.kind) {
             shape.streaming(cloud.kind)
         } else {
             shape
@@ -1680,105 +1696,7 @@ impl ApiClient for AnthropicApiClient {
                 }
 
                 let json: serde_json::Value = resp.json().await.map_err(ApiError::from)?;
-
-                let content_blocks = json["content"].as_array();
-                let mut text_parts = Vec::new();
-                let mut text_len = 0usize;
-                let mut tool_calls = Vec::new();
-                let mut thinking = None;
-                let mut server_blocks = Vec::new();
-                if let Some(blocks) = content_blocks {
-                    for block in blocks {
-                        match block.get("type").and_then(|v| v.as_str()) {
-                            Some("text") => {
-                                if let Some(t) = block["text"].as_str() {
-                                    text_parts.push(t);
-                                    text_len += t.len();
-                                }
-                            }
-                            Some("tool_use") => {
-                                if let (Some(id), Some(name)) =
-                                    (block["id"].as_str(), block["name"].as_str())
-                                {
-                                    tool_calls.push(ToolCall {
-                                        id: id.to_string(),
-                                        name: name.to_string(),
-                                        input: block["input"].clone(),
-                                    });
-                                }
-                            }
-                            Some("thinking") => {
-                                // Providers in thinking mode require the block
-                                // — including its opaque signature — to be
-                                // passed back on the next request.
-                                thinking = Some(ThinkingBlock {
-                                    thinking: block["thinking"]
-                                        .as_str()
-                                        .unwrap_or_default()
-                                        .to_string(),
-                                    signature: block["signature"]
-                                        .as_str()
-                                        .unwrap_or_default()
-                                        .to_string(),
-                                });
-                            }
-                            Some(block_type) if is_server_block_type(block_type) => {
-                                // The provider ran this one itself. Keep the
-                                // block whole — the next request is validated
-                                // against exactly the shape that came out —
-                                // and remember where in the text it sat.
-                                server_blocks.push((text_len, block.clone()));
-                            }
-                            _ => {}
-                        }
-                    }
-                }
-                let content = text_parts.join("");
-
-                let stop_reason = json["stop_reason"]
-                    .as_str()
-                    .unwrap_or("unknown")
-                    .to_string();
-
-                #[allow(clippy::cast_possible_truncation)]
-                let usage = UsageSummary {
-                    input_tokens: json["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize,
-                    output_tokens: json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
-                    cache_read_tokens: json["usage"]["cache_read_input_tokens"]
-                        .as_u64()
-                        .unwrap_or(0) as usize,
-                    cache_creation_tokens: json["usage"]["cache_creation_input_tokens"]
-                        .as_u64()
-                        .unwrap_or(0) as usize,
-                };
-
-                tracing::info!(
-                    provider = "anthropic",
-                    profile = self.profile_name(),
-                    request_id = %request_id,
-                    status,
-                    server_request_id = server_request_id.as_deref().unwrap_or(""),
-                    tool_fallback,
-                    "provider response received"
-                );
-                if usage.cache_read_tokens > 0 {
-                    tracing::debug!(
-                        provider = "anthropic",
-                        request_id = %request_id,
-                        cache_read_input_tokens = usage.cache_read_tokens,
-                        cache_creation_input_tokens = usage.cache_creation_tokens,
-                        "prompt cache hit"
-                    );
-                }
-
-                Ok(ApiResponse {
-                    content,
-                    tool_calls,
-                    usage,
-                    stop_reason,
-                    thinking,
-                    server_blocks,
-                })
+                Ok(parse_anthropic_json(&json))
             })
             .await?;
 
@@ -1804,6 +1722,16 @@ impl ApiClient for AnthropicApiClient {
         }
 
         let model_name = Self::resolve_model(model).to_string();
+        // Bedrock and Mantle stream over the AWS event-stream framing, which
+        // the SSE parser cannot read — its answer arrived as an empty, clean
+        // "end_turn". Until a frame decoder exists, these run the
+        // non-streaming endpoint and the JSON response is converted to the
+        // same events; the engine's view does not change.
+        let lacks_sse = self
+            .config
+            .cloud
+            .as_ref()
+            .is_some_and(|cloud| Self::cloud_lacks_sse_streaming(cloud.kind));
         let url = self.request_url(&model_name, true);
         let request_id = Uuid::new_v4().to_string();
         let mut body = serde_json::json!({
@@ -1811,7 +1739,7 @@ impl ApiClient for AnthropicApiClient {
             "system": system,
             "messages": messages,
             "max_tokens": max_tokens,
-            "stream": true,
+            "stream": !lacks_sse,
         });
         self.attach_metadata(&mut body, &request_id);
         self.shape_body(&mut body, &model_name);
@@ -1934,6 +1862,35 @@ impl ApiClient for AnthropicApiClient {
                             "streaming provider response started"
                         );
 
+                        if Self::cloud_lacks_sse_streaming(
+                            temp_client
+                                .config
+                                .cloud
+                                .as_ref()
+                                .map_or(crate::providers::cloud::ProviderKind::FirstParty, |c| {
+                                    c.kind
+                                }),
+                        ) {
+                            // The non-streaming endpoint answered with the
+                            // complete JSON; convert it to the same events a
+                            // stream would have produced.
+                            let json: serde_json::Value = match resp.json().await {
+                                Ok(json) => json,
+                                Err(error) => {
+                                    return futures::stream::once(async move {
+                                        StreamEvent::Error(ApiError::from(error))
+                                    })
+                                    .chain(futures::stream::once(
+                                        async move { StreamEvent::StreamEnd },
+                                    ))
+                                    .boxed();
+                                }
+                            };
+                            let response = parse_anthropic_json(&json);
+                            let events = response_to_stream_events(response);
+                            return futures::stream::iter(events).boxed();
+                        }
+
                         parse_sse_stream(resp.bytes_stream()).boxed()
                     }
                     Err(e) => {
@@ -1969,6 +1926,13 @@ impl ApiClient for AnthropicApiClient {
 struct SseParserState {
     /// Maps content block index -> tool_call_id for tool_use blocks.
     index_to_id: std::collections::HashMap<usize, String>,
+    /// Whether `message_start` has been seen. A body that ends with an open
+    /// message and no `message_stop` was cut off mid-answer, which is a
+    /// retryable failure — not a normal end the engine may report as a
+    /// completed turn.
+    message_opened: bool,
+    /// Whether `message_stop` has been seen.
+    message_closed: bool,
     /// Input-JSON deltas that arrived before their `content_block_start`.
     /// Buffered and flushed once the mapping is known.
     deferred_deltas: Vec<(usize, String)>,
@@ -2288,6 +2252,141 @@ fn split_first(events: Vec<StreamEvent>) -> Option<(StreamEvent, Vec<StreamEvent
     Some((first, it.collect()))
 }
 
+/// Parse an Anthropic-shaped response body into an [`ApiResponse`].
+///
+/// Shared by the blocking request and the Bedrock/Mantle streaming
+/// mitigation, which runs the non-streaming endpoint and converts the
+/// complete JSON to stream events — one parser, so the two transports
+/// cannot drift.
+#[must_use]
+pub(crate) fn parse_anthropic_json(json: &serde_json::Value) -> ApiResponse {
+    let content_blocks = json["content"].as_array();
+    let mut text_parts = Vec::new();
+    let mut text_len = 0usize;
+    let mut tool_calls = Vec::new();
+    let mut thinking = None;
+    let mut server_blocks = Vec::new();
+    if let Some(blocks) = content_blocks {
+        for block in blocks {
+            match block.get("type").and_then(|v| v.as_str()) {
+                Some("text") => {
+                    if let Some(t) = block["text"].as_str() {
+                        text_parts.push(t);
+                        text_len += t.len();
+                    }
+                }
+                Some("tool_use") => {
+                    if let (Some(id), Some(name)) = (block["id"].as_str(), block["name"].as_str()) {
+                        tool_calls.push(ToolCall {
+                            id: id.to_string(),
+                            name: name.to_string(),
+                            input: block["input"].clone(),
+                        });
+                    }
+                }
+                Some("thinking") => {
+                    // Providers in thinking mode require the block
+                    // — including its opaque signature — to be
+                    // passed back on the next request.
+                    thinking = Some(ThinkingBlock {
+                        thinking: block["thinking"].as_str().unwrap_or_default().to_string(),
+                        signature: block["signature"].as_str().unwrap_or_default().to_string(),
+                    });
+                }
+                Some(block_type) if is_server_block_type(block_type) => {
+                    // The provider ran this one itself. Keep the
+                    // block whole — the next request is validated
+                    // against exactly the shape that came out —
+                    // and remember where in the text it sat.
+                    server_blocks.push((text_len, block.clone()));
+                }
+                _ => {}
+            }
+        }
+    }
+    let content = text_parts.join("");
+
+    let stop_reason = json["stop_reason"]
+        .as_str()
+        .unwrap_or("unknown")
+        .to_string();
+
+    #[allow(clippy::cast_possible_truncation)]
+    let usage = UsageSummary {
+        input_tokens: json["usage"]["input_tokens"].as_u64().unwrap_or(0) as usize,
+        output_tokens: json["usage"]["output_tokens"].as_u64().unwrap_or(0) as usize,
+        cache_read_tokens: json["usage"]["cache_read_input_tokens"]
+            .as_u64()
+            .unwrap_or(0) as usize,
+        cache_creation_tokens: json["usage"]["cache_creation_input_tokens"]
+            .as_u64()
+            .unwrap_or(0) as usize,
+    };
+
+    ApiResponse {
+        content,
+        tool_calls,
+        usage,
+        stop_reason,
+        thinking,
+        server_blocks,
+    }
+}
+
+/// Convert a complete response into the stream events the engine consumes.
+///
+/// Providers whose streaming transport is not SSE (Bedrock and Mantle answer
+/// with the AWS event-stream framing) run their non-streaming endpoint and
+/// convert here, so the engine's view does not change with the transport.
+/// `StopReason` rides after the blocks, mirroring the order a stream emits
+/// them in.
+#[must_use]
+pub fn response_to_stream_events(resp: ApiResponse) -> Vec<StreamEvent> {
+    let mut events = Vec::new();
+    if let Some(block) = resp.thinking {
+        if !block.thinking.is_empty() {
+            events.push(StreamEvent::ThinkingDelta(block.thinking));
+        }
+        if !block.signature.is_empty() {
+            events.push(StreamEvent::SignatureDelta(block.signature));
+        }
+    }
+    // Text and provider-run tool blocks go out in the order the provider
+    // produced them: a search result precedes the text that cites it, and
+    // replaying it afterwards would be a turn the provider never emitted.
+    let mut cursor = 0usize;
+    for (offset, block) in resp.server_blocks {
+        let mut offset = offset.min(resp.content.len());
+        while offset > cursor && !resp.content.is_char_boundary(offset) {
+            offset -= 1;
+        }
+        if offset > cursor {
+            events.push(StreamEvent::TextDelta(
+                resp.content[cursor..offset].to_string(),
+            ));
+            cursor = offset;
+        }
+        events.push(StreamEvent::ServerBlock(block));
+    }
+    if cursor < resp.content.len() {
+        events.push(StreamEvent::TextDelta(resp.content[cursor..].to_string()));
+    }
+    for tc in resp.tool_calls {
+        events.push(StreamEvent::ToolCallBlockStart {
+            id: tc.id.clone(),
+            name: tc.name.clone(),
+        });
+        events.push(StreamEvent::ToolCallBlockEnd {
+            id: tc.id,
+            input: tc.input,
+        });
+    }
+    events.push(StreamEvent::UsageSummary(resp.usage));
+    events.push(StreamEvent::StopReason(resp.stop_reason));
+    events.push(StreamEvent::StreamEnd);
+    events
+}
+
 fn parse_sse_stream(
     stream: impl futures::Stream<Item = Result<bytes::Bytes, reqwest::Error>> + Send + 'static,
 ) -> impl futures::Stream<Item = StreamEvent> + Send + 'static {
@@ -2351,7 +2450,21 @@ fn parse_sse_stream(
                     }
                     None => {
                         buffer.push_str(&decoder.finish());
-                        let events = drain_sse_buffer(&mut buffer, &mut state);
+                        let mut events = drain_sse_buffer(&mut buffer, &mut state);
+                        // A body that ends with an open message — the
+                        // provider closed the connection after a 200 and
+                        // after `message_start` but before `message_stop` —
+                        // is a cut-off answer, not a completion. Without
+                        // this the half answer reported a clean turn, and
+                        // nothing re-asked for the rest.
+                        if state.message_opened && !state.message_closed {
+                            events.push(StreamEvent::Error(ApiError::Response {
+                                status: 500,
+                                message:
+                                    "the stream ended before the message completed (no message_stop)"
+                                        .to_string(),
+                            }));
+                        }
                         let (first, rest) = split_first(events)?;
                         outbox = rest;
                         return Some((first, (inner, buffer, state, decoder, outbox, true)));
@@ -2571,12 +2684,46 @@ fn parse_sse_message(message: &str, state: &mut SseParserState) -> Vec<StreamEve
             // Hold the request's input tokens. Nothing is billable until a
             // `message_delta` closes the message, so emitting here would
             // double-count the moment the delta arrives.
+            state.message_opened = true;
             state.start_usage = value
                 .get("message")
                 .and_then(|m| m.get("usage"))
                 .map(usage_from_json);
             state.start_usage_spent = false;
             Vec::new()
+        }
+        "message_stop" => {
+            // The message closed cleanly. Nothing to emit: the usage and the
+            // stop reason already went out with `message_delta`, and the
+            // engine treats `StreamEnd` as the finish line.
+            state.message_closed = true;
+            Vec::new()
+        }
+        "error" => {
+            // Anthropic reports mid-stream failures after a 200 —
+            // `overloaded_error` at peak hours is the common one. Dropping
+            // the event made the half answer look like a finished turn, and
+            // none of the engine's retry or fallback machinery saw it. The
+            // subtype maps to an HTTP status so `is_retryable` decides, not
+            // this parser.
+            let subtype = value
+                .get("error")
+                .and_then(|e| e.get("type"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("api_error");
+            let message = value
+                .get("error")
+                .and_then(|e| e.get("message"))
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or(subtype)
+                .to_string();
+            let status = match subtype {
+                "overloaded_error" => 529,
+                "rate_limit_error" => 429,
+                "invalid_request_error" => 400,
+                _ => 500,
+            };
+            vec![StreamEvent::Error(ApiError::Response { status, message })]
         }
         "message_delta" => {
             #[allow(clippy::cast_possible_truncation)]
@@ -3262,10 +3409,13 @@ mod tests {
             client.request_url("claude-sonnet-4-6", false),
             "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude-sonnet-4-6/invoke"
         );
+        // The streaming URL is the same as the blocking one: the Bedrock
+        // stream endpoint speaks the AWS event-stream framing, which the SSE
+        // parser cannot read, so Bedrock runs on the non-streaming endpoint
+        // and converts the JSON to stream events.
         assert_eq!(
             client.request_url("claude-sonnet-4-6", true),
-            "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude-sonnet-4-6/\
-             invoke-with-response-stream"
+            "https://bedrock-runtime.us-east-1.amazonaws.com/model/claude-sonnet-4-6/invoke"
         );
 
         let mut body = serde_json::json!({"model": "claude-sonnet-4-6", "max_tokens": 10});
@@ -3819,6 +3969,62 @@ mod tests {
         let mut state = SseParserState::default();
         let events = parse_sse_message(msg, &mut state);
         assert!(matches!(events.as_slice(), [StreamEvent::TextDelta(t)] if t == "Hello"));
+    }
+
+    /// An in-stream `error` event — how Anthropic reports an overloaded
+    /// backend after the 200 and the `message_start` — becomes a retryable
+    /// `StreamEvent::Error`, not silence the engine reads as a finished turn.
+    #[test]
+    fn parse_sse_message_error_event() {
+        let msg = "event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}\n\n";
+        let mut state = SseParserState::default();
+        let events = parse_sse_message(msg, &mut state);
+        match events.as_slice() {
+            [StreamEvent::Error(ApiError::Response { status, message })] => {
+                assert_eq!(*status, 529, "overloaded maps to 529 and is retryable");
+                assert_eq!(message, "Overloaded");
+                assert!(is_retryable(&ApiError::Response {
+                    status: 529,
+                    message: "Overloaded".into(),
+                }));
+            }
+            other => panic!("expected one Error event, got {other:?}"),
+        }
+    }
+
+    /// `message_stop` is recorded on the state; a body that ends with the
+    /// message still open is reported as a truncation the engine may retry,
+    /// while a body that closed cleanly stays clean.
+    #[tokio::test]
+    async fn a_stream_without_message_stop_is_a_truncation() {
+        let sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":10}}}\n\nevent: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n";
+        let events = parse_sse_stream(futures::stream::iter(vec![Ok(bytes::Bytes::from(sse))]));
+        let events: Vec<_> = events.collect().await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Error(ApiError::Response { message, .. }) if message.contains("message_stop"))),
+            "a body that ends with an open message is a truncation: {events:?}"
+        );
+
+        // The clean shape closes the message and carries no error.
+        let sse = format!(
+            "{sse}event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\nevent: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":5}}}}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+        );
+        let events = parse_sse_stream(futures::stream::iter(vec![Ok(bytes::Bytes::from(sse))]));
+        let events: Vec<_> = events.collect().await;
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Error(_))),
+            "a closed message is a normal end: {events:?}"
+        );
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::StopReason(r) if r == "end_turn")),
+            "{events:?}"
+        );
     }
 
     #[test]

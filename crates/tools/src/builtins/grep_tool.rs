@@ -3,7 +3,7 @@
 use regex::Regex;
 
 use crate::context::{ToolError, ToolOutput};
-use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
+use crate::tool::{Tool, ToolCapabilities, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
 use std::path::PathBuf;
 
@@ -56,6 +56,17 @@ impl Tool for GrepTool {
         }
     }
 
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: false,
+                read_only: true,
+                edits_paths: false,
+            }),
+            ..ToolCapabilities::default()
+        }
+    }
+
     async fn execute(
         &self,
         input: ToolInput,
@@ -87,9 +98,17 @@ impl Tool for GrepTool {
             message: format!("invalid regex pattern: {e}"),
         })?;
 
-        let root = path
-            .as_ref()
-            .map_or_else(|| ctx.cwd.to_path_buf(), PathBuf::from);
+        let root = path.as_ref().map_or_else(
+            || ctx.cwd.to_path_buf(),
+            |p| {
+                let p = PathBuf::from(p);
+                // A relative `path` is judged against the session's working
+                // directory; the process cwd is an accident of how the
+                // binary was launched. (`PathBuf::from("relative")` used to
+                // hit the process cwd and searched the wrong tree.)
+                if p.is_absolute() { p } else { ctx.cwd.join(p) }
+            },
+        );
 
         let glob_matcher = glob_pattern
             .as_ref()
@@ -152,7 +171,13 @@ impl Tool for GrepTool {
                     }
                 }
 
-                if head_limit > 0 && results.len() >= head_limit && output_mode == "content" {
+                if head_limit > 0 && results.len() >= head_limit {
+                    // Both modes stop here: the old check only broke the
+                    // inner line loop in content mode, so a `head_limit`
+                    // of 20 over 2000 matching files returned thousands of
+                    // lines (every later file still appended at least one
+                    // match plus its context) until the executor's 1 MiB
+                    // cap truncated.
                     break;
                 }
             }
@@ -166,7 +191,7 @@ impl Tool for GrepTool {
                 results.push(format!("{}:{count}", entry.relative.display()));
             }
 
-            if results.len() >= head_limit && !matches!(output_mode.as_str(), "content") {
+            if head_limit > 0 && results.len() >= head_limit {
                 break;
             }
         }
@@ -225,6 +250,60 @@ mod tests {
             name: "Grep".into(),
             arguments: serde_json::Value::Object(map),
         }
+    }
+
+    /// `head_limit` counts in both modes: the old check only broke the
+    /// inner line loop in content mode, so 20 results over 2000 matching
+    /// files returned thousands of lines.
+    #[tokio::test]
+    async fn head_limit_bounds_content_mode() {
+        let tmp = tempfile::tempdir().unwrap();
+        for i in 0..30 {
+            std::fs::write(tmp.path().join(format!("f{i}.txt")), "needle here\n").unwrap();
+        }
+
+        let input = grep_input(
+            "needle",
+            serde_json::json!({"output_mode": "content", "head_limit": 5}),
+        );
+        let output = GrepTool.execute(input, test_ctx(tmp.path())).await.unwrap();
+        // Result lines (those naming a file) are bounded by head_limit; the
+        // only extra line is the truncation note.
+        let result_lines: Vec<&str> = output
+            .output
+            .lines()
+            .filter(|line| line.contains("needle"))
+            .collect();
+        assert!(
+            result_lines.len() <= 5,
+            "head_limit must bound content mode: {} result lines",
+            result_lines.len()
+        );
+        assert!(output.output.contains("truncated"), "{}", output.output);
+    }
+
+    /// A relative `path` is judged against the session's working directory,
+    /// not the process cwd: a session whose cwd is a subdirectory searched
+    /// the wrong tree.
+    #[tokio::test]
+    async fn a_relative_path_resolves_against_the_session_cwd() {
+        let root = tempfile::tempdir().unwrap();
+        let sub = root.path().join("subdir");
+        std::fs::create_dir_all(&sub).unwrap();
+        std::fs::write(sub.join("marker.txt"), "in subdir\n").unwrap();
+
+        // Session cwd is the subdir; the pattern asks for the parent's
+        // sibling — reachable only if `path` joins onto the session cwd.
+        let input = grep_input(
+            "in subdir",
+            serde_json::json!({"path": ".", "output_mode": "files_with_matches"}),
+        );
+        let output = GrepTool.execute(input, test_ctx(&sub)).await.unwrap();
+        assert!(
+            output.output.contains("marker.txt"),
+            "the relative path searched the session's cwd: {}",
+            output.output
+        );
     }
 
     #[tokio::test]

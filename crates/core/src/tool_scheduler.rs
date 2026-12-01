@@ -23,6 +23,7 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 /// A tool call that has passed validation and is ready for concurrent execution.
+#[derive(Clone)]
 struct ApprovedCall {
     id: String,
     name: String,
@@ -284,13 +285,41 @@ pub async fn run_tool_calls<S: std::hash::BuildHasher + Sync>(
         }
     }
 
-    // ─── Phase 2: Parallel execution ───────────────────────────────────────
-    let exec_futures: Vec<_> = approved
-        .iter()
-        .map(|(_, c)| tools.execute(&c.id, &c.name, &c.input))
-        .collect();
+    // ─── Phase 2: Segmented execution ──────────────────────────────────────
+    //
+    // Consecutive concurrency-safe calls run concurrently; a call whose tool
+    // declares itself unsafe is a barrier that runs alone, in the order the
+    // model wrote. The old `join_all` over the whole batch let
+    // `[Write foo.py, Bash "python foo.py"]` or `[Edit a.rs, Bash "cargo
+    // test"]` race — the shell could read the file before the write landed —
+    // and the executor's per-*name* lock does not help, because a repeated
+    // name is exactly the case it does serialize.
+    let mut segments: Vec<Vec<(usize, ApprovedCall)>> = Vec::new();
+    for entry in &approved {
+        let owned = (entry.0, entry.1.clone());
+        let safe = tools.concurrency_safe(&owned.1.name);
+        match segments.last_mut() {
+            Some(segment) if safe => {
+                // Consecutive safe calls share one concurrent segment; a
+                // non-safe call starts a new one below.
+                segment.push(owned);
+            }
+            _ => segments.push(vec![owned]),
+        }
+    }
 
-    let outcomes: Vec<ToolDispatchOutcome> = futures::future::join_all(exec_futures).await;
+    let mut outcomes: Vec<Option<ToolDispatchOutcome>> = vec![None; approved.len()];
+    for segment in &segments {
+        let segment_futures: Vec<_> = segment
+            .iter()
+            .map(|(_, call)| tools.execute(&call.id, &call.name, &call.input))
+            .collect();
+        let segment_outcomes = futures::future::join_all(segment_futures).await;
+        for ((pos, _), outcome) in segment.iter().zip(segment_outcomes) {
+            outcomes[*pos] = Some(outcome);
+        }
+    }
+    let outcomes: Vec<ToolDispatchOutcome> = outcomes.into_iter().flatten().collect();
 
     // ─── Phase 3: Post-execution hooks & events ────────────────────────────
     for ((idx, call), outcome) in approved.iter().zip(outcomes) {

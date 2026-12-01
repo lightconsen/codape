@@ -81,7 +81,7 @@ mod tests {
         let scheduler = Arc::new(CronScheduler::new());
         scheduler.create(CronJob::new("* * * * *".into(), "job1".into(), true, false));
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(CRON_SCHEDULER_KEY.to_string(), Box::new(scheduler));
+        extra.insert(CRON_SCHEDULER_KEY.to_string(), Arc::new(scheduler));
         ToolContext {
             elicit_tx: None,
             path_verifier: None,
@@ -111,7 +111,7 @@ mod tests {
     async fn cron_list_empty() {
         let scheduler = Arc::new(CronScheduler::new());
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(CRON_SCHEDULER_KEY.to_string(), Box::new(scheduler));
+        extra.insert(CRON_SCHEDULER_KEY.to_string(), Arc::new(scheduler));
         let ctx = ToolContext {
             elicit_tx: None,
             path_verifier: None,

@@ -412,7 +412,7 @@ fn every_builtin_tool_declares_its_attributes() {
     const MATRIX: &[(&str, bool, bool, bool)] = &[
         ("Agent", false, false, false),
         ("AskUserQuestion", true, false, false),
-        ("Bash", false, true, false),
+        ("Bash", false, false, false),
         ("Brief", true, true, false),
         ("Config", false, false, false),
         ("CronCreate", false, false, false),
@@ -430,7 +430,7 @@ fn every_builtin_tool_declares_its_attributes() {
         ("JobKill", false, false, false),
         ("JobList", true, true, false),
         ("JobOutput", true, true, false),
-        ("LSP", true, false, false),
+        ("LSP", false, false, true),
         ("ListDir", true, true, false),
         ("ListMcpPrompts", true, true, false),
         ("ListMcpResources", true, true, false),
@@ -586,10 +586,12 @@ async fn read_only_tool_result_cached() {
         .await;
     assert!(!outcome1.result.is_error);
 
-    // Modify file behind the cache
+    // Modify the file. The result cache is opt-in and Read does not declare
+    // itself cacheable — the old default cached this call, so a repeat after
+    // the file changed returned the pre-edit content and the model concluded
+    // its edit had not taken.
     std::fs::write(tmp.path().join("cache.txt"), "modified content").unwrap();
 
-    // Second call should return cached result (old content)
     let outcome2 = dispatcher
         .execute(
             "tc-17b",
@@ -598,8 +600,109 @@ async fn read_only_tool_result_cached() {
         )
         .await;
     assert!(!outcome2.result.is_error);
-    // Should still have original content due to caching
-    assert!(outcome2.result.output.contains("cached content"));
+    assert!(
+        outcome2.result.output.contains("modified content"),
+        "a file read must see the file as it is, not the five-minute-old cache"
+    );
+}
+
+/// The capability declaration model: every builtin tool declares its
+/// permission class, and the checker consumes it. A class that disagrees
+/// with the checker's built-in tables would silently change behavior when
+/// the tables are removed — the two must agree while both exist.
+#[test]
+fn declared_permission_classes_match_the_checker_tables() {
+    use codape_core::permissions::{PermissionChecker, PermissionMode, ToolPermissionClass};
+
+    let registry = test_registry();
+    for name in [
+        codape_tools::platform_shell_tool(),
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "LSP",
+        "Read",
+        "Grep",
+        "Glob",
+        "ListDir",
+        "CurrentDir",
+        "ToolSearch",
+        "WebSearch",
+        "WebFetch",
+    ] {
+        let declared = registry
+            .get_tool(name)
+            .expect("registered")
+            .capabilities()
+            .permission_class;
+        let class = declared.unwrap_or_else(|| {
+            panic!("{name} must declare its permission class (the audit's \u{a7}6.1)")
+        });
+
+        // The checker's own verdict, from the tables.
+        let checker = PermissionChecker::new(PermissionMode::Default);
+        let table_dangerous = checker.is_dangerous_tool(name);
+        let table_read_only = checker.is_tool_read_only(name);
+        let table_edits = checker.is_edit_tool(name);
+
+        let expected = ToolPermissionClass {
+            dangerous: table_dangerous,
+            read_only: table_read_only,
+            edits_paths: table_edits,
+        };
+        assert_eq!(
+            class, expected,
+            "{name}: the declaration and the checker tables disagree"
+        );
+
+        // The checker consults the declaration: an empty-table checker with
+        // the class installed gives the same verdict as the table-carrying
+        // checker.
+        let mut bare = PermissionChecker::new(PermissionMode::Default);
+        bare.set_permission_classes([(name.to_lowercase(), class)]);
+        assert_eq!(
+            bare.is_dangerous_tool(name),
+            table_dangerous,
+            "{name}: declaration must drive the checker"
+        );
+        assert_eq!(
+            bare.is_tool_read_only(name),
+            table_read_only,
+            "{name}: declaration must drive the checker"
+        );
+        assert_eq!(
+            bare.is_edit_tool(name),
+            table_edits,
+            "{name}: declaration must drive the checker"
+        );
+    }
+}
+
+/// The cache is opt-in and the declaration matches the tool: fetching a URL
+/// is a function of its arguments, reading a file is not.
+#[test]
+fn the_result_cache_opt_in_matches_the_tools() {
+    let registry = test_registry();
+    let caps = |name: &str| {
+        registry
+            .get_tool(name)
+            .expect("the tool is registered")
+            .capabilities()
+    };
+    assert!(
+        !caps("Read").cacheable,
+        "Read must not be cached: its answer is the file, which anything can \
+         change underneath the cache"
+    );
+    assert!(
+        !caps("Grep").cacheable && !caps("Glob").cacheable,
+        "a listing is stale the moment a write lands"
+    );
+    assert!(
+        caps("WebFetch").cacheable,
+        "a URL's body is a function of its arguments; the cache is what makes \
+         a repeat fetch cheap"
+    );
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

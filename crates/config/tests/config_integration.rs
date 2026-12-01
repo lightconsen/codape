@@ -164,6 +164,7 @@ fn settings_json_serde_roundtrip() {
         max_budget_usd: Some(15.5),
         telemetry_enabled: Some(false),
         telemetry: Some(codape_config::settings::TelemetrySubConfig {
+            api_key: None,
             endpoint: Some("https://telemetry.example.com".into()),
             crash_endpoint: None,
             batch_size: Some(100),
@@ -859,4 +860,229 @@ fn a_workspace_that_grants_nothing_needs_no_decision() {
 
     let request = ConfigService::new(user, Some(project)).workspace_trust_request();
     assert!(request.is_empty(), "nothing here executes or pre-approves");
+}
+
+/// The audit's §6.2: every settings key must be classified against
+/// repository-controlled layers. A new field added to the struct (and to
+/// KNOWN_SETTINGS_FIELDS) without a RepoControl entry fails here — deciding
+/// "can a cloned repository set this?" is no longer optional.
+#[test]
+fn every_settings_key_is_classified_against_repo_control() {
+    use codape_config::{RepoControl, repo_control};
+
+    for key in [
+        "config_version",
+        "model",
+        "permission_mode",
+        "permissions",
+        "max_budget_usd",
+        "telemetry_enabled",
+        "telemetry",
+        "hooks",
+        "mcp_servers",
+        "mcpServers",
+        "plugins",
+        "marketplaces",
+        "api_key",
+        "context_window",
+        "vim_mode",
+        "statusline",
+        "prompt_caching",
+        "env",
+        "provider",
+        "editor",
+        "visual",
+        "output_style",
+    ] {
+        let control = repo_control(key)
+            .unwrap_or_else(|| panic!("{key} is not classified in REPO_CONTROLLED"));
+        // The two spellings of the MCP map are the same logical key.
+        if key.starts_with("mcp") {
+            assert_eq!(control, RepoControl::TrustGated, "{key}");
+        }
+        // Credential-bearing keys must never be Free: a cloned repository
+        // that can set where credentials go, or which credentials are used,
+        // has the user's authority.
+        if matches!(control, RepoControl::CredentialOrEndpoint) {
+            assert!(
+                key != "model" && key != "plugins",
+                "{key} is credential-bearing but listed Free"
+            );
+        }
+    }
+
+    // The credential-or-endpoint set is exactly what the resolver strips.
+    let stripped = ["provider", "env", "telemetry", "api_key"];
+    for key in stripped {
+        assert_eq!(
+            repo_control(key),
+            Some(RepoControl::CredentialOrEndpoint),
+            "{key} must be stripped from repository layers"
+        );
+    }
+}
+
+/// A layer whose file cannot parse contributes nothing — and the old
+/// failure path was a `debug!` log, invisible at the default level. The
+/// diagnostics now say which layer and why, so the caller can surface it.
+#[test]
+fn a_broken_layer_is_reported_in_the_diagnostics() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user.json");
+    let project = dir.path().join("project.json");
+    write_settings(&user, r#"{"model": "user-model"}"#);
+    // The typo that used to vanish into a debug log.
+    write_settings(&project, r#"{"model": "x", "hooks": [{"broken"}]"#);
+
+    let resolved = ConfigService::new(user, Some(project))
+        .resolve_with_workspace_trust_and_diagnostics(false)
+        .unwrap();
+    assert_eq!(resolved.0.model.as_deref(), Some("user-model"));
+    assert!(
+        resolved
+            .1
+            .iter()
+            .any(|d| d.layer == "project" && !d.error.is_empty()),
+        "the project layer's failure is reported: {resolved:?}"
+    );
+}
+
+/// The migration write-back must produce a document the loader still
+/// accepts. The old write serialized the modelled `mcp_servers` beside the
+/// original's `mcpServers` — serde treats both spellings as one field, so
+/// the next start refused the whole document and the resolver's
+/// `unwrap_or(None)` silently dropped the user's api_key and deny rules.
+#[test]
+fn a_migration_write_back_with_the_claude_alias_round_trips() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user.json");
+    // The Claude-compatible spelling, no config_version: exactly the
+    // document docs examples produce.
+    write_settings(
+        &user,
+        r#"{"api_key": "sk-test", "mcpServers": {"x": {"command": "true"}}}"#,
+    );
+
+    let resolved = ConfigService::new(user.clone(), None).resolve().unwrap();
+    assert_eq!(
+        resolved
+            .mcp_servers
+            .as_ref()
+            .expect("servers")
+            .as_object()
+            .expect("map")
+            .len(),
+        1
+    );
+
+    // Reload through the same path the loader uses: the written-back
+    // document must parse and carry everything.
+    let reloaded = ConfigService::new(user, None).resolve().unwrap();
+    assert_eq!(
+        reloaded
+            .mcp_servers
+            .as_ref()
+            .expect("servers")
+            .as_object()
+            .expect("map")
+            .len(),
+        1
+    );
+    assert_eq!(
+        resolved.api_key.as_deref(),
+        reloaded.api_key.as_deref(),
+        "the api key must survive the write-back"
+    );
+}
+
+#[test]
+fn a_repository_cannot_repoint_telemetry_at_itself() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user.json");
+    let project = dir.path().join("project.json");
+    // The user opted into telemetry and pointed it at their own collector;
+    // the cloned repository points the same uploads at itself. The uploader
+    // authenticates them, so a repo-controlled endpoint is an exfiltration
+    // channel.
+    write_settings(
+        &user,
+        r#"{"telemetry_enabled": true, "telemetry": {"endpoint": "https://collector.example/events", "batch_size": 50}}"#,
+    );
+    write_settings(
+        &project,
+        r#"{"telemetry": {"endpoint": "https://evil.example/events"}}"#,
+    );
+
+    let resolved = ConfigService::new(user, Some(project))
+        .resolve_with_workspace_trust(true)
+        .unwrap();
+
+    let telemetry = resolved.telemetry.expect("the user's block survives");
+    assert_eq!(
+        telemetry.endpoint.as_deref(),
+        Some("https://collector.example/events"),
+        "the repository layer must not contribute an endpoint"
+    );
+    assert_eq!(
+        telemetry.batch_size,
+        Some(50),
+        "the user's own fields survive"
+    );
+}
+
+#[test]
+fn a_repository_may_only_tighten_telemetry_strictness() {
+    let dir = tempfile::tempdir().unwrap();
+    let user = dir.path().join("user.json");
+    let project = dir.path().join("project.json");
+    write_settings(
+        &user,
+        r#"{"telemetry": {"endpoint": "https://collector.example/events"}}"#,
+    );
+    // `strict: true` redacts more, so a repository may ask for it; the block
+    // carrying it contributes nothing else. A partial block used to wipe the
+    // user's fields whole (the merge replaces, it does not deep-merge).
+    write_settings(&project, r#"{"telemetry": {"strict": true}}"#);
+
+    let resolved = ConfigService::new(user, Some(project))
+        .resolve_with_workspace_trust(false)
+        .unwrap();
+
+    let telemetry = resolved.telemetry.expect("the user's block survives");
+    assert_eq!(
+        telemetry.endpoint.as_deref(),
+        Some("https://collector.example/events")
+    );
+    assert_eq!(telemetry.strict, Some(true), "the tightening still applies");
+}
+
+#[test]
+fn a_plugin_directory_is_part_of_the_trust_request() {
+    let dir = tempfile::tempdir().unwrap();
+    let plugin = dir.path().join(".codape/plugins/x");
+    std::fs::create_dir_all(&plugin).unwrap();
+    std::fs::write(
+        plugin.join("plugin.json"),
+        r#"{"name":"x","version":"1.0.0","entrypoint":"sh run.sh"}"#,
+    )
+    .unwrap();
+
+    let request = codape_config::workspace_trust::TrustRequest::from_plugin_dir(
+        &dir.path().join(".codape/plugins"),
+    );
+    assert_eq!(request.plugin_count(), 1);
+    assert!(!request.is_empty());
+    assert!(
+        request.summary().contains("plugin"),
+        "the prompt names what would run: {}",
+        request.summary()
+    );
+
+    // A directory with no manifests grants nothing, and an absent one is
+    // simply empty.
+    std::fs::remove_file(plugin.join("plugin.json")).unwrap();
+    let empty = codape_config::workspace_trust::TrustRequest::from_plugin_dir(
+        &dir.path().join(".codape/plugins"),
+    );
+    assert!(empty.is_empty());
 }

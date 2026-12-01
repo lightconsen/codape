@@ -917,6 +917,11 @@ fn a_pretooluse_hook_still_blocks_after_resume() {
         session.send_line(prompt);
         wait_for_gate_hits(&hits, 1, SCREEN_TIMEOUT);
         session.wait_for_text("Completed in", SCREEN_TIMEOUT);
+        // "Completed in" renders from the event stream a beat before the
+        // turn-result branch clears the busy state; ctrl+d in that window is
+        // swallowed by the shell rule (EOF only an idle prompt). Let the
+        // branch finish before quitting.
+        thread::sleep(Duration::from_millis(500));
         session.ctrl_d();
         session.wait_for_exit(SCREEN_TIMEOUT);
     }
@@ -950,6 +955,12 @@ fn a_pretooluse_hook_still_blocks_after_resume() {
         assert!(resumed.contains("Resumed session:"), "{resumed}");
         session.send_line(prompt);
         wait_for_gate_hits(&hits, after_first + 1, SCREEN_TIMEOUT);
+        // The gate hit marks the hook firing, not the turn finishing: the
+        // model still answers after the block. Quitting mid-turn is refused
+        // by design (ctrl+d obeys the shell rule), so wait for the turn to
+        // end, then for the completion branch to clear the busy state.
+        session.wait_for_text("Completed in", SCREEN_TIMEOUT);
+        thread::sleep(Duration::from_millis(500));
         session.ctrl_d();
         session.wait_for_exit(SCREEN_TIMEOUT);
     }

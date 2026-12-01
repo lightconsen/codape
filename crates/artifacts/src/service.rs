@@ -114,7 +114,28 @@ impl ArtifactService {
     }
 
     /// Remove an asset.
+    ///
+    /// `asset_id` is model-controlled and is joined onto the page's assets
+    /// directory before `remove_file`, so it must be a real asset id (32 hex
+    /// characters) *and* one the page's manifest lists. An absolute path or
+    /// `../..` would otherwise delete any file the process can reach, with
+    /// no permission check in the way. (`read_asset` already validates; this
+    /// path was the one that did not.)
     pub fn delete_asset(&self, slug: &Slug, asset_id: &str) -> Result<bool, StoreError> {
+        if !crate::slug::is_asset_id(asset_id) {
+            return Err(StoreError::Invalid(format!(
+                "'{asset_id}' is not an asset id (32 hex characters)"
+            )));
+        }
+        if !self
+            .store
+            .manifest(slug)?
+            .assets
+            .iter()
+            .any(|listed| listed == asset_id)
+        {
+            return Err(StoreError::NotFound(format!("asset {asset_id}")));
+        }
         let path = self.assets_dir(slug).join(asset_id);
         let removed = match std::fs::remove_file(&path) {
             Ok(()) => true,
@@ -347,9 +368,43 @@ mod tests {
         let id = service.upload_asset(&slug, b"bytes").unwrap();
 
         assert!(service.delete_asset(&slug, &id).unwrap());
-        assert!(!service.delete_asset(&slug, &id).unwrap());
+        // The id is gone from the manifest, so a second delete is a NotFound
+        // rather than a second walk of the assets directory.
+        assert!(service.delete_asset(&slug, &id).is_err());
         assert!(service.list_assets(&slug).unwrap().is_empty());
         assert!(service.read_asset(&slug, &id).is_err());
+    }
+
+    #[test]
+    fn deleting_rejects_asset_ids_that_are_not_asset_ids() {
+        let (service, _dir) = service();
+        let slug = publish(&service);
+
+        // `delete_asset` joins the id onto the assets directory and removes
+        // the result; an absolute path or traversal used to name any file
+        // the process could reach, with no permission check in the way.
+        // `read_asset` validated; this path was the one that did not.
+        for asset_id in ["/home/u/.ssh/id_ed25519", "../../../../.bashrc", "", "zz"] {
+            let result = service.delete_asset(&slug, asset_id);
+            assert!(
+                matches!(result, Err(StoreError::Invalid(_))),
+                "asset_id {asset_id:?} must be rejected as invalid, got {result:?}"
+            );
+        }
+        // The planted target was never touched.
+        assert!(!std::path::Path::new("/home/u/.ssh/id_ed25519").exists());
+    }
+
+    #[test]
+    fn deleting_rejects_a_valid_id_that_is_not_listed() {
+        let (service, _dir) = service();
+        let slug = publish(&service);
+
+        // 32 hex characters that were never uploaded: not in the manifest,
+        // so the delete refuses rather than probing the filesystem.
+        let unlisted = "0".repeat(32);
+        let result = service.delete_asset(&slug, &unlisted);
+        assert!(matches!(result, Err(StoreError::NotFound(_))), "{result:?}");
     }
 
     #[test]

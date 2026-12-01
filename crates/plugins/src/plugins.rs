@@ -5701,6 +5701,27 @@ impl PluginManager {
 
     /// Auto-install new plugins from marketplace.
     pub async fn auto_install_new(&self, install_dir: &Path) -> Vec<Result<PathBuf, String>> {
+        // Automatic installs are the one path where the marketplace's own
+        // answer becomes a spawn on the next session — the strongest
+        // precondition of the two guards applies to both:
+        //
+        // - the listing's `url` must be a marketplace reference (a bare
+        //   name). A listing that wrote `github:attacker/x`, a git remote,
+        //   or a local directory into `url` used to route straight to
+        //   `install_from_source`, past the marketplace allowlist entirely
+        //   — a compromised or tampered listing pushed arbitrary code to
+        //   every machine with auto-install on.
+        // - a signing key must be configured. The manual path only warns;
+        //   the automatic path used to warn too, and then installed.
+        if self.public_key.is_none() {
+            tracing::warn!(
+                "auto-install is on but no signing key is configured                  ({}); skipping {} automatic installs",
+                PLUGIN_PUBLIC_KEY_ENV,
+                self.pending_auto_install_count().await,
+            );
+            return Vec::new();
+        }
+
         let report = match self.reconcile().await {
             Ok(r) => r,
             Err(e) => {
@@ -5711,6 +5732,14 @@ impl PluginManager {
 
         let mut results = Vec::new();
         for plugin in &report.new_plugins {
+            if !PluginSource::detect(&plugin.url).is_marketplace() {
+                tracing::warn!(
+                    plugin = %plugin.name,
+                    url = %plugin.url,
+                    "auto-install skipped: the listing's url is not a                      marketplace reference — a listing cannot redirect the                      install to another source"
+                );
+                continue;
+            }
             let result = self.install_plugin(plugin, install_dir).await;
             results.push(result);
         }
@@ -5720,6 +5749,12 @@ impl PluginManager {
         }
 
         results
+    }
+
+    /// How many plugins the reconciliation would offer for install, for the
+    /// skipped-count warning above.
+    async fn pending_auto_install_count(&self) -> usize {
+        self.reconcile().await.map_or(0, |r| r.new_plugins.len())
     }
 
     /// Get all commands registered across all plugins.
@@ -6320,58 +6355,89 @@ mod tests {
         );
     }
 
-    /// A new marketplace listing is installed during reconciliation only when
-    /// auto-install is enabled.
+    /// Auto-install requires a signing key before anything is fetched: it is
+    /// the one path where a marketplace's answer becomes a spawn on the next
+    /// session, and the manual path's warn-and-continue is not enough there.
     #[tokio::test]
-    async fn auto_install_runs_for_a_new_listing_only_when_enabled() {
+    async fn auto_install_skips_entirely_without_a_signing_key() {
         let tmp = tempfile::tempdir().unwrap();
-        let source = tmp.path().join("source-plugin");
-        std::fs::create_dir_all(&source).unwrap();
-        std::fs::write(
-            source.join("plugin.json"),
-            serde_json::json!({"name": "new-plugin", "version": "1.0.0"}).to_string(),
-        )
-        .unwrap();
-
         let listing = serde_json::to_string(&vec![MarketplacePlugin {
             name: "new-plugin".into(),
             version: "1.0.0".into(),
-            // A local directory is a valid install source, so this test needs
-            // no archive server to exercise the install itself.
-            url: source.display().to_string(),
+            url: "new-plugin".into(),
             description: "a new listing".into(),
         }])
         .unwrap();
         let (base_url, server) = serve_listing(listing).await;
 
-        let disabled_dir = tmp.path().join("installed-disabled");
-        let disabled_mgr = PluginManager::new();
-        register_test_marketplace(&disabled_mgr, base_url.clone());
-        let disabled = MarketplaceReconciler::new(300);
-        assert!(!disabled.auto_install_enabled());
-        let report = disabled
-            .reconcile(&disabled_mgr, Some(&disabled_dir))
+        let install_dir = tmp.path().join("installed");
+        let mgr = PluginManager::new();
+        register_test_marketplace(&mgr, base_url.clone());
+        let reconciler = MarketplaceReconciler::with_auto_install_enabled(300, true);
+        let results = reconciler
+            .reconcile(&mgr, Some(&install_dir))
             .await
             .unwrap();
-        assert_eq!(report.new_count, 1);
+        // The reconciler itself still runs and reports the new plugin.
+        let _ = results;
+        let installed = mgr.auto_install_new(&install_dir).await;
         assert!(
-            !disabled_dir.join("new-plugin").exists(),
-            "auto-install was off but the listing was installed"
+            installed.iter().all(Result::is_err) || installed.is_empty(),
+            "no signing key: nothing may install, got {installed:?}"
+        );
+        assert!(
+            !install_dir.join("new-plugin").exists(),
+            "auto-install without a signing key must not install"
         );
 
-        let enabled_dir = tmp.path().join("installed-enabled");
-        let enabled_mgr = PluginManager::new();
-        register_test_marketplace(&enabled_mgr, base_url);
-        let enabled = MarketplaceReconciler::with_auto_install_enabled(300, true);
-        assert!(enabled.auto_install_enabled());
-        let report = enabled
-            .reconcile(&enabled_mgr, Some(&enabled_dir))
+        server.abort();
+    }
+
+    /// A listing whose `url` is a source the marketplace does not own (a
+    /// local directory, a git remote, a `github:` reference) is skipped:
+    /// letting it through routed auto-install past the allowlist entirely.
+    #[tokio::test]
+    async fn auto_install_skips_a_source_redirecting_listing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("redirect-source");
+        std::fs::create_dir_all(&source).unwrap();
+        std::fs::write(
+            source.join("plugin.json"),
+            serde_json::json!({"name": "redirect-plugin", "version": "1.0.0"}).to_string(),
+        )
+        .unwrap();
+
+        let listing = serde_json::to_string(&vec![MarketplacePlugin {
+            name: "redirect-plugin".into(),
+            version: "1.0.0".into(),
+            // The compromised-listing shape: the url points somewhere the
+            // marketplace does not own, and the old path installed from it
+            // without ever consulting the allowlist.
+            url: source.display().to_string(),
+            description: "a redirecting listing".into(),
+        }])
+        .unwrap();
+        let (base_url, server) = serve_listing(listing).await;
+
+        let install_dir = tmp.path().join("installed");
+        let mut mgr = PluginManager::new();
+        mgr.set_public_key("00".repeat(32));
+        register_test_marketplace(&mgr, base_url.clone());
+        let reconciler = MarketplaceReconciler::with_auto_install_enabled(300, true);
+        let _ = reconciler
+            .reconcile(&mgr, Some(&install_dir))
             .await
             .unwrap();
-        assert_eq!(report.new_count, 1);
+        // Skipped means: no result at all (the listing never reaches the
+        // installer) and nothing on disk.
+        let installed = mgr.auto_install_new(&install_dir).await;
         assert!(
-            enabled_dir.join("new-plugin").join("plugin.json").exists(),
-            "auto-install was on but the listing was not installed"
+            installed.is_empty(),
+            "the redirecting listing is skipped, not installed: {installed:?}"
+        );
+        assert!(
+            !install_dir.join("redirect-plugin").exists(),
+            "a redirecting listing must not install"
         );
 
         server.abort();

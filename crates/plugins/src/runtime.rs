@@ -140,10 +140,36 @@ impl PluginProcess {
     }
 
     /// Spawn the subprocess and capture stdio handles.
+    ///
+    /// The child's environment is the plugin's own declared variables —
+    /// exactly what the WASM runtime gives its guests — not the parent's
+    /// whole `environ`. The old `envs(&self.env)` over a fresh `Command`
+    /// *inherited everything*: a plugin from a marketplace started with the
+    /// session's provider credentials (`ANTHROPIC_API_KEY`,
+    /// `CODAPE_API_KEY`, the OAuth token) in reach, where the same plugin
+    /// compiled to WASM had been stripped. The security boundary depended
+    /// on the plugin author's choice of runtime.
     pub fn spawn(&mut self) -> Result<(), String> {
         let mut cmd = Command::new(&self.command);
         cmd.args(&self.args);
-        cmd.envs(&self.env);
+        // The plugin names what it needs (its `env` block plus the resolved
+        // userConfig values); everything else the parent carries — the
+        // session's provider credentials among it — stays with the parent.
+        // `PATH` and the platform minimums ride along so the entrypoint can
+        // find its interpreter.
+        cmd.env_clear();
+        for (key, value) in &self.env {
+            cmd.env(key, value);
+        }
+        if let Some(path) = std::env::var_os("PATH") {
+            cmd.env("PATH", path);
+        }
+        #[cfg(target_os = "windows")]
+        for key in ["SystemRoot", "windir", "COMSPEC", "PATHEXT", "TEMP", "TMP"] {
+            if let Some(value) = std::env::var_os(key) {
+                cmd.env(key, value);
+            }
+        }
         cmd.current_dir(&self.cwd);
         cmd.stdin(Stdio::piped());
         cmd.stdout(Stdio::piped());

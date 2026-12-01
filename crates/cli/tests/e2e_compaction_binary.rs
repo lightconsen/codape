@@ -250,8 +250,11 @@ async fn a_provider_stated_window_is_remembered_for_the_next_session() {
                 String::from_utf8_lossy(&output.stderr)
             )
         });
+    // The lesson is the stated limit. 213 462 is the size the provider just
+    // rejected — learning that as the window raised the ceiling above
+    // reality and made the next request more likely to overflow again.
     assert!(
-        recorded.contains("claude-sonnet-4-6") && recorded.contains("213462"),
+        recorded.contains("claude-sonnet-4-6") && recorded.contains("200000"),
         "the provider's number was not what was remembered: {recorded}"
     );
 }

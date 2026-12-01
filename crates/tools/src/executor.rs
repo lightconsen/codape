@@ -14,8 +14,6 @@ use tokio::time::timeout;
 pub struct ExecutionConfig {
     /// Default timeout for tool execution.
     pub default_timeout: Duration,
-    /// Maximum number of concurrent tool executions.
-    pub max_concurrent: usize,
     /// Whether to enforce sandbox restrictions for tool execution.
     pub sandbox_enabled: bool,
     /// Operator ceiling on output size, in characters.
@@ -33,7 +31,6 @@ impl Default for ExecutionConfig {
     fn default() -> Self {
         Self {
             default_timeout: Duration::from_secs(60),
-            max_concurrent: 4,
             sandbox_enabled: true,
             // The widest finite tier, so a tool that declares nothing keeps
             // exactly the flat cap it had before the ladder existed.
@@ -170,7 +167,7 @@ async fn run_tool_call(
     // (a poll of a running job) opts out: the same arguments would otherwise
     // keep returning the first look for the cache's whole lifetime.
     if desc.is_read_only
-        && !capabilities.skip_result_cache
+        && capabilities.cacheable
         && let Some(cache) = cache
         && let Some(cached) = cache.get(&desc.name, &input.arguments).await
     {
@@ -182,18 +179,20 @@ async fn run_tool_call(
         // default would cut a ten-minute command off at sixty seconds.
         tool.execute(input.clone(), ctx).await
     } else {
-        timeout(config.default_timeout, tool.execute(input.clone(), ctx))
+        // The deadline is the tool's own when it declares one — a sleep of
+        // 600 s is not a timeout, it is the job — and the flat default
+        // otherwise.
+        let deadline = capabilities.timeout.unwrap_or(config.default_timeout);
+        timeout(deadline, tool.execute(input.clone(), ctx))
             .await
-            .map_err(|_| ToolError::Timeout {
-                timeout: config.default_timeout,
-            })?
+            .map_err(|_| ToolError::Timeout { timeout: deadline })?
     };
 
     let result = result.map(|output| truncate_output(output, cap));
 
     // Cache successful read-only results
     if desc.is_read_only
-        && !capabilities.skip_result_cache
+        && capabilities.cacheable
         && let (Some(cache), Ok(output)) = (cache, &result)
     {
         cache
@@ -650,10 +649,13 @@ mod tests {
     /// The cache is what makes a repeated read cheap, so a read-only tool is
     /// cached by default.
     #[tokio::test]
-    async fn a_read_only_tool_is_served_from_cache_on_a_repeat_call() {
+    async fn a_cacheable_tool_is_served_from_cache_on_a_repeat_call() {
         let executor = ToolExecutor::new(ExecutionConfig::default());
         let tool = PollTool {
-            caps: ToolCapabilities::default(),
+            caps: ToolCapabilities {
+                cacheable: true,
+                ..ToolCapabilities::default()
+            },
             calls: Arc::new(AtomicUsize::new(0)),
         };
 
@@ -676,13 +678,10 @@ mod tests {
     /// A tool that reports on something still moving opts out: polling with
     /// unchanged arguments must reach the tool, not a five-minute-old answer.
     #[tokio::test]
-    async fn a_tool_that_skips_the_cache_is_called_every_time() {
+    async fn a_tool_that_does_not_declare_cacheable_is_called_every_time() {
         let executor = ToolExecutor::new(ExecutionConfig::default());
         let tool = PollTool {
-            caps: ToolCapabilities {
-                skip_result_cache: true,
-                ..ToolCapabilities::default()
-            },
+            caps: ToolCapabilities::default(),
             calls: Arc::new(AtomicUsize::new(0)),
         };
 

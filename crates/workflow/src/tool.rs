@@ -213,7 +213,30 @@ impl WorkflowTool {
                     "a workflow script is plain JavaScript, not TypeScript",
                 ));
             }
-            std::fs::read_to_string(path)
+            // The script source is model-controlled and was read from
+            // anywhere on the machine: a file-existence oracle at best, and
+            // a copy of ~/.ssh/id_rsa into the run directory at worst.
+            // Confined to the same directories a named script may live in —
+            // the project's workflows dir (the registered one) and the
+            // user's workflow root.
+            let project_root = self
+                .project_dir
+                .clone()
+                .unwrap_or_else(|| Path::new(".").join(".codape/workflows"));
+            let absolute = if path.is_absolute() {
+                path.to_path_buf()
+            } else {
+                project_root.join(path)
+            };
+            let allowed = [project_root, default_root()];
+            if !allowed.iter().any(|root| absolute.starts_with(root)) {
+                return Err(invalid(&format!(
+                    "scriptPath {} is outside the workflow directories \
+                     (project .codape/workflows or the user's workflow root)",
+                    path.display()
+                )));
+            }
+            std::fs::read_to_string(&absolute)
                 .map_err(|error| invalid(&format!("cannot read {}: {error}", path.display())))?
         } else if let Some(inline) = string_argument(arguments, "script") {
             inline
@@ -682,10 +705,14 @@ mod tests {
     async fn an_explicit_script_wins_over_a_registered_name() {
         let dir = tempfile::tempdir().unwrap();
         let (tool, runner) = tool(dir.path(), true);
-        let tool = tool.with_named_scripts(named(&[(
-            "chosen",
-            "export const meta = { name: 'a', description: 'b' }\nreturn await agent('plugin version')",
-        )]));
+        // The script sits in the project workflows dir — the tree the tool's
+        // `project_dir` allows `scriptPath` to read from.
+        let tool = tool
+            .with_project_dir(dir.path().join(".codape/workflows"))
+            .with_named_scripts(named(&[(
+                "chosen",
+                "export const meta = { name: 'a', description: 'b' }\nreturn await agent('plugin version')",
+            )]));
 
         let output = call(
             &tool,
@@ -707,14 +734,18 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path_script = "export const meta = { name: 'a', description: 'b' }\n\
                            return await agent('path version')";
-        let script_path = dir.path().join("path.js");
+        let project_scripts = dir.path().join(".codape/workflows");
+        std::fs::create_dir_all(&project_scripts).unwrap();
+        let script_path = project_scripts.join("path.js");
         std::fs::write(&script_path, path_script).unwrap();
 
         let (tool, runner) = tool(dir.path(), true);
-        let tool = tool.with_named_scripts(named(&[(
-            "chosen",
-            "export const meta = { name: 'a', description: 'b' }\nreturn await agent('plugin version')",
-        )]));
+        let tool = tool
+            .with_project_dir(dir.path().join(".codape/workflows"))
+            .with_named_scripts(named(&[(
+                "chosen",
+                "export const meta = { name: 'a', description: 'b' }\nreturn await agent('plugin version')",
+            )]));
 
         let output = call(
             &tool,

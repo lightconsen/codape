@@ -623,8 +623,15 @@ impl Scrubber {
             patterns.push((re, "<API_KEY>".to_string()));
         }
 
-        // Home directory paths — attempt to catch /home/username or /Users/username
+        // Home directory paths — /home/username, /Users/username, and the
+        // Windows spelling C:\Users\username. The project runs on Windows
+        // (AppContainer, registry-managed settings), and an unscrubbed
+        // C:\Users\<name> is exactly the PII the Error events used to
+        // upload.
         if let Ok(re) = Regex::new(r"(/(?:home|Users)/)[^/\s]+") {
+            patterns.push((re, "${1}<USER>".to_string()));
+        }
+        if let Ok(re) = Regex::new(r"([A-Za-z]:\\Users\\)[^\\\s]+") {
             patterns.push((re, "${1}<USER>".to_string()));
         }
 
@@ -1300,5 +1307,18 @@ mod tests {
         let text = "at /home/somebody/project/src/main.rs:123:5 codape_core::engine::run https://example.com/docs/reference";
         let scrubbed = scrubber.scrub(text);
         assert_eq!(scrubbed.replace("/home/<USER>", "/home/somebody"), text);
+    }
+
+    /// Windows home paths are scrubbed too: the project runs on Windows,
+    /// and `C:\\Users\\<name>` used to pass through to the upload.
+    #[test]
+    fn windows_user_paths_are_scrubbed() {
+        let scrubber = Scrubber::new();
+        let out = scrubber.scrub("error reading C:\\Users\\alice\\notes.txt");
+        assert!(!out.contains("alice"), "{out}");
+        assert!(out.contains("<USER>"), "{out}");
+
+        let out = scrubber.scrub("config at C:/Users/bob/.codape/settings.json");
+        assert!(!out.contains("bob"), "{out}");
     }
 }

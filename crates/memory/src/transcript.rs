@@ -45,7 +45,7 @@ use codape_core::types::{Message, Role};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use std::fs::{File, OpenOptions};
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use thiserror::Error;
 
@@ -132,14 +132,29 @@ impl TranscriptStore {
     /// The line is the bare message, exactly what every existing transcript
     /// contains. Compaction boundaries are written through this method as the
     /// system messages the engine produces.
+    ///
+    /// The whole line — text and its newline — goes out in one `write_all`:
+    /// `writeln!` on an unbuffered file issues two writes, and a process
+    /// killed between them left a line with no newline, so the next append
+    /// ran the two halves together and both messages were lost on read. A
+    /// half line left by a crash is repaired on the way in: the newline goes
+    /// back, the unreadable fragment is skipped by the reader with a warning,
+    /// and every later line survives.
     pub fn append(&self, session_id: &str, message: &Message) -> Result<(), TranscriptError> {
         let path = self.session_path(session_id)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        let mut file = OpenOptions::new().create(true).append(true).open(&path)?;
+        // Readable as well as appendable: the partial-line repair reads the
+        // last byte, and an append-only handle is write-only.
+        let mut file = OpenOptions::new()
+            .create(true)
+            .read(true)
+            .append(true)
+            .open(&path)?;
+        repair_trailing_partial_line(&mut file, &path)?;
         let line = serde_json::to_string(message)?;
-        writeln!(file, "{line}")?;
+        file.write_all(format!("{line}\n").as_bytes())?;
         file.sync_all()?;
         Ok(())
     }
@@ -239,22 +254,16 @@ impl TranscriptStore {
         }
 
         let messages = self.read_all(session_id)?;
-        if keep_from_index >= messages.len() {
-            // Nothing to keep — truncate to empty
-            std::fs::write(&path, "")?;
-            return Ok(());
-        }
-
-        // Write kept messages to a temp file
-        let temp_path = path.with_extension("jsonl.tmp");
-        let mut file = std::fs::File::create(&temp_path)?;
-        for msg in &messages[keep_from_index..] {
-            let line = serde_json::to_string(msg)?;
-            writeln!(file, "{line}")?;
-        }
-
-        // Atomically rename
-        std::fs::rename(&temp_path, &path)?;
+        // The kept tail goes through the same atomic path as a full rewrite:
+        // a fixed `.tmp` name let two processes rewriting the same session
+        // (two resumes of one transcript, headless beside interactive)
+        // truncate each other's temp file mid-write, and an fsync-less rename
+        // could leave a zero-length transcript after a power cut.
+        let lines = messages[keep_from_index.min(messages.len())..]
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()?;
+        atomic_replace_lines(&path, &lines)?;
         Ok(())
     }
 
@@ -271,17 +280,11 @@ impl TranscriptStore {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-
-        // Write to a temp file
-        let temp_path = path.with_extension("jsonl.tmp");
-        let mut file = std::fs::File::create(&temp_path)?;
-        for msg in messages {
-            let line = serde_json::to_string(msg)?;
-            writeln!(file, "{line}")?;
-        }
-
-        // Atomically rename
-        std::fs::rename(&temp_path, &path)?;
+        let lines = messages
+            .iter()
+            .map(serde_json::to_string)
+            .collect::<Result<Vec<_>, _>>()?;
+        atomic_replace_lines(&path, &lines)?;
         Ok(())
     }
 
@@ -540,6 +543,81 @@ pub struct PruneResult {
     pub remaining: usize,
 }
 
+/// Append a newline if the file's last byte is not one.
+///
+/// A process killed between the content write and the newline write used to
+/// leave a half line on disk; the next append then ran its own line straight
+/// after it, and the reader dropped both. The half line itself is unreadable
+/// JSON either way — keeping its bytes and ending the line is what makes the
+/// damage stop growing, and the reader already warns about the fragment.
+fn repair_trailing_partial_line(file: &mut File, path: &Path) -> std::io::Result<()> {
+    let length = file.metadata()?.len();
+    if length == 0 {
+        return Ok(());
+    }
+    let mut last = [0_u8; 1];
+    file.seek(std::io::SeekFrom::End(-1))?;
+    file.read_exact(&mut last)?;
+    file.seek(std::io::SeekFrom::End(0))?;
+    if last[0] != b'\n' {
+        tracing::warn!(
+            "transcript {:?} ended mid-line ({} bytes); appending a newline so \
+             the next append starts clean — the partial line will be skipped on read",
+            path,
+            length
+        );
+        file.write_all(b"\n")?;
+    }
+    Ok(())
+}
+
+/// Replace a file's contents with the given JSONL lines, atomically.
+///
+/// The temp file has a unique name (a fixed `<id>.jsonl.tmp` let two writers
+/// of the same session — two resumes, headless beside interactive — open the
+/// same temp file and truncate each other mid-write), is synced before the
+/// rename, and the directory entry is synced after it, so a power cut between
+/// the two leaves either the old file or the new one, never a partial one.
+fn atomic_replace_lines(path: &Path, lines: &[String]) -> Result<(), TranscriptError> {
+    let mut body = Vec::new();
+    for line in lines {
+        body.extend_from_slice(line.as_bytes());
+        body.push(b'\n');
+    }
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let temp_path = parent.join(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name()
+            .map_or_else(|| "transcript".into(), std::ffi::OsStr::to_string_lossy),
+        std::process::id(),
+        TEMP_SUFFIX_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+    ));
+
+    let write = || -> std::io::Result<()> {
+        {
+            let mut file = std::fs::File::create(&temp_path)?;
+            file.write_all(&body)?;
+            file.sync_all()?;
+        }
+        std::fs::rename(&temp_path, path)?;
+        // Sync the directory so the rename itself is durable.
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    };
+    match write() {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            let _ = std::fs::remove_file(&temp_path);
+            Err(error.into())
+        }
+    }
+}
+
+/// Names the `.tmp-` files a concurrent `atomic_replace_lines` creates.
+static TEMP_SUFFIX_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -581,6 +659,63 @@ mod tests {
         assert_eq!(messages[0].role, codape_core::types::Role::User);
         assert_eq!(messages[1].role, codape_core::types::Role::Assistant);
         assert_eq!(messages[2].role, codape_core::types::Role::User);
+    }
+
+    #[test]
+    fn a_crash_left_half_line_does_not_swallow_the_next_append() {
+        let (store, tmp) = temp_store();
+        store.append("session_3", &Message::user("first")).unwrap();
+
+        // Simulate the crash: the content write landed, the newline write
+        // did not. (`writeln!` on an unbuffered file issues two writes.)
+        let path = tmp.path().join("session_3.jsonl");
+        let mut file = std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"{\"trunc").unwrap();
+
+        // The next append used to concatenate onto the half line, so both
+        // the fragment and this message were lost on read.
+        store.append("session_3", &Message::user("second")).unwrap();
+
+        let messages = store.read_all("session_3").unwrap();
+        assert_eq!(
+            messages.len(),
+            2,
+            "the half line must not take the next one"
+        );
+        if let codape_core::types::MessageContent::Text(s) = &messages[1].content {
+            assert_eq!(s, "second");
+        }
+    }
+
+    #[test]
+    fn a_rewrite_leaves_no_temp_file_behind() {
+        let (store, tmp) = temp_store();
+        store.append("session_4", &Message::user("a")).unwrap();
+        store.rewrite("session_4", &[Message::user("b")]).unwrap();
+        let residue: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".tmp"))
+            .collect();
+        assert!(
+            residue.is_empty(),
+            "a completed rewrite must not leave temp files: {residue:?}"
+        );
+    }
+
+    #[test]
+    fn an_empty_truncate_writes_atomically_not_in_place() {
+        let (store, _tmp) = temp_store();
+        store.append("session_5", &Message::user("a")).unwrap();
+        // keep_from_index at the end keeps nothing: the "truncate to empty"
+        // branch, which used to be an in-place `fs::write(path, "")`.
+        store.truncate_before("session_5", 1).unwrap();
+        assert!(store.read_all("session_5").unwrap().is_empty());
+        // And the file still exists as an empty, valid transcript.
+        assert!(store.session_path("session_5").unwrap().exists());
     }
 
     #[test]

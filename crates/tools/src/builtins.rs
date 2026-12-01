@@ -67,7 +67,7 @@ pub use glob_tool::GlobTool;
 pub use grep_tool::GrepTool;
 pub use job_tools::{JobKillTool, JobListTool, JobOutputTool};
 pub use list_dir_tool::ListDirTool;
-pub use lsp_tool::LspTool;
+pub use lsp_tool::{LSP_DEFAULT_SERVER_KEY, LspServerDefault, LspTool, SharedLspDefault};
 pub use mcp_auth_tool::{
     McpAuthTool, cache_discovery_at, default_token_path, persist_token_at,
     persist_token_with_endpoints_at,
@@ -433,7 +433,9 @@ mod tests {
     fn bash_tool_is_not_read_only() {
         let desc = BashTool::new().descriptor();
         assert!(!desc.is_read_only);
-        assert!(desc.is_concurrency_safe);
+        // Two Bash calls in one batch share the session's shell cwd; the
+        // scheduler runs the second as a barrier.
+        assert!(!desc.is_concurrency_safe);
     }
 
     #[test]

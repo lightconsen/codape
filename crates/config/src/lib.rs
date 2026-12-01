@@ -31,8 +31,9 @@ pub use remote_settings::{
 };
 pub use settings::{
     CURRENT_SCHEMA_VERSION, ConfigDiff, ConfigDiffEntry, ConfigError, ConfigService, HookLayers,
-    MarketplaceSetting, MarketplaceSettingError, PermissionsSettings, PluginHostSettings,
-    ProviderSettings, RuntimeOverrides, SessionOverrides, Settings, config_home, migrate_settings,
+    LayerDiagnostic, MarketplaceSetting, MarketplaceSettingError, PermissionsSettings,
+    PluginHostSettings, ProviderSettings, RepoControl, RuntimeOverrides, SessionOverrides,
+    Settings, check_unknown_fields, config_home, migrate_settings, redact_key_values, repo_control,
     resolve_api_key,
 };
 #[cfg(feature = "enterprise")]

@@ -682,6 +682,8 @@ pub struct AgentRunSpec {
     pub system_prompt: String,
     /// Directory the engine runs in (a worktree, when isolated).
     pub working_directory: PathBuf,
+    /// The parent's own working directory, for rules written against it.
+    pub parent_working_directory: PathBuf,
     /// Permission mode, inherited from the parent at spawn.
     pub permission_mode: PermissionMode,
     /// Parent rules recompiled against the child's directory.
@@ -945,18 +947,48 @@ impl AgentManager {
 
     /// Wait for an agent to complete (synchronous execution).
     pub async fn wait_for_completion(&self, agent_id: &str) -> Result<AgentResult, AgentError> {
-        let (mut status_rx, output_file, transcript) = {
-            let agent = self
-                .agents
-                .get(agent_id)
-                .ok_or_else(|| AgentError::NotFound(agent_id.to_string()))?;
-            (
-                agent.status_rx.clone(),
-                agent.output_file.clone(),
-                agent.transcript.clone(),
-            )
-        };
+        let (status_rx, output_file, transcript) = self.completion_watch(agent_id)?;
+        Self::await_completion(status_rx, output_file, transcript).await
+    }
 
+    /// The handles one needs to await an agent's completion *without* holding
+    /// the manager's lock.
+    ///
+    /// Waiting under the lock serialized everything that shares the manager —
+    /// another spawn, a stop, a SendMessage — for the whole life of the
+    /// agent, which is minutes for a real task.
+    ///
+    /// # Errors
+    /// [`AgentError::NotFound`] when no agent carries this id.
+    pub fn completion_watch(
+        &self,
+        agent_id: &str,
+    ) -> Result<
+        (
+            tokio::sync::watch::Receiver<AgentStatus>,
+            Option<PathBuf>,
+            Option<Arc<std::sync::Mutex<Vec<Message>>>>,
+        ),
+        AgentError,
+    > {
+        let agent = self
+            .agents
+            .get(agent_id)
+            .ok_or_else(|| AgentError::NotFound(agent_id.to_string()))?;
+        Ok((
+            agent.status_rx.clone(),
+            agent.output_file.clone(),
+            agent.transcript.clone(),
+        ))
+    }
+
+    /// Await an agent's completion from its status watch, without the
+    /// manager. The counterpart of [`Self::completion_watch`].
+    pub async fn await_completion(
+        mut status_rx: tokio::sync::watch::Receiver<AgentStatus>,
+        output_file: Option<PathBuf>,
+        transcript: Option<Arc<std::sync::Mutex<Vec<Message>>>>,
+    ) -> Result<AgentResult, AgentError> {
         loop {
             let status = *status_rx.borrow();
             if matches!(
@@ -985,7 +1017,7 @@ impl AgentManager {
             // between the status read and this await, `changed()` returns
             // immediately instead of losing the completion notification.
             status_rx.changed().await.map_err(|_| {
-                AgentError::ChannelClosed(format!("agent {agent_id} stopped without a status"))
+                AgentError::ChannelClosed("agent stopped without a status".to_string())
             })?;
         }
     }
@@ -1206,6 +1238,7 @@ impl AgentManager {
                     .map_or_else(|| self.model.clone(), |m| ModelId(m.clone())),
                 system_prompt,
                 working_directory,
+                parent_working_directory: base_directory.clone(),
                 permission_mode,
                 permission_rules,
                 confirmation_bus: self.confirmation_bus.clone(),
@@ -1977,6 +2010,7 @@ async fn run_agent_task(
         model,
         system_prompt,
         working_directory,
+        parent_working_directory,
         permission_mode,
         permission_rules,
         confirmation_bus,
@@ -2068,16 +2102,52 @@ async fn run_agent_task(
         }
 
         let mut checker = PermissionChecker::new(permission_mode);
+        // The child's reads stay inside its own working directory (a
+        // worktree's root, or the parent's) — the same scope the parent's
+        // checker was seeded with for its own cwd.
+        checker.set_read_roots(vec![working_directory.clone()]);
         // A child gets the parent's rules recompiled against its own working
-        // directory, so relative patterns follow a worktree.
+        // directory, so relative patterns follow a worktree. A recompile that
+        // fails is fail-closed: the rules are the parent's deny and ask
+        // grant, and a child that starts without them runs *wider* than the
+        // session the person configured. The old path logged the error and
+        // continued with an empty rule set.
         if !permission_rules.is_empty() {
             let home = home::home_dir();
             let ctx = RuleCompileContext {
                 cwd: &working_directory,
                 home: home.as_deref(),
             };
-            if let Err(error) = checker.add_specs(&permission_rules, &ctx) {
-                tracing::error!(%error, "sub-agent permission rules were not compiled");
+            // Relative path patterns follow the child's cwd; the parent's
+            // absolute spelling is kept beside it, so a rule the parent wrote
+            // for its own tree still denies when the child names a path
+            // there.
+            let mut specs = permission_rules.clone();
+            for spec in &mut specs {
+                if let codape_core::permissions::RuleMatcher::Glob { patterns } = &mut spec.matcher
+                {
+                    let parent_relative: Vec<String> = patterns
+                        .iter()
+                        .filter(|p| p.starts_with("./") || p.starts_with("../"))
+                        .map(|p| {
+                            parent_working_directory
+                                .join(p.trim_start_matches("./"))
+                                .to_string_lossy()
+                                .into_owned()
+                        })
+                        .collect();
+                    patterns.extend(parent_relative);
+                }
+            }
+            if let Err(error) = checker.add_specs(&specs, &ctx) {
+                tracing::error!(
+                    %error,
+                    "sub-agent permission rules did not compile — refusing the spawn"
+                );
+                return Err(AgentError::SpawnFailed(format!(
+                    "sub-agent permission rules did not compile ({error}); \
+                     refusing to run a child without the parent's deny rules"
+                )));
             }
         }
         let mut permission_engine = PermissionEngine::new(checker);

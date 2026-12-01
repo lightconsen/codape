@@ -51,3 +51,6 @@ crates/cli/1
 # macOS Finder's per-directory metadata. Written whenever a folder is opened in
 # Finder, so it appears without anyone meaning to add it.
 .DS_Store
+审计报告.md
+审计报告-分领域/*
+修复计划.md 

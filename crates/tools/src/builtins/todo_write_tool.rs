@@ -128,7 +128,7 @@ mod tests {
     fn test_ctx_with_store() -> ToolContext<'static> {
         let store = Arc::new(TodoStore::new());
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(TODO_STORE_KEY.to_string(), Box::new(Arc::new(store)));
+        extra.insert(TODO_STORE_KEY.to_string(), Arc::new(Arc::new(store)));
         ToolContext {
             elicit_tx: None,
             path_verifier: None,

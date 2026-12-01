@@ -115,7 +115,7 @@ mod tests {
         let store = Arc::new(TaskStore::new());
         store.create(TaskRecord::new("1", "task1"));
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(TASK_STORE_KEY.to_string(), Box::new(store));
+        extra.insert(TASK_STORE_KEY.to_string(), Arc::new(store));
         ToolContext {
             elicit_tx: None,
             path_verifier: None,
@@ -150,8 +150,8 @@ mod tests {
         let hooks = Arc::new(RecordingHooks::default());
         let typed: Arc<dyn HookExecutor> = hooks.clone();
         let mut extra = HashMap::<String, crate::tool::SharedState>::new();
-        extra.insert(TASK_STORE_KEY.to_string(), Box::new(store));
-        extra.insert(crate::tool::HOOK_EXECUTOR_KEY.to_string(), Box::new(typed));
+        extra.insert(TASK_STORE_KEY.to_string(), Arc::new(store));
+        extra.insert(crate::tool::HOOK_EXECUTOR_KEY.to_string(), Arc::new(typed));
         let ctx = ToolContext {
             elicit_tx: None,
             path_verifier: None,

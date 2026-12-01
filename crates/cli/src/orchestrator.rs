@@ -205,6 +205,14 @@ pub struct SessionContext {
     /// Resolved settings after all merges
     /// (defaults → user → project → local → remote).
     pub settings: Option<Settings>,
+    /// Whether the workspace was trusted for this run.
+    ///
+    /// Resolved during LoadSettings. Defaults to `true` so a caller that
+    /// never runs that phase keeps the pre-trust behavior; every production
+    /// entry point resolves it before InitPlugins, which is what the value
+    /// gates: repository-owned `.codape/plugins` are only loaded for a
+    /// trusted workspace.
+    pub workspace_trusted: bool,
     /// Remote managed settings (if fetched). Enterprise feature only.
     #[cfg(feature = "enterprise")]
     pub remote_settings: Option<RemoteManagedSettings>,
@@ -703,6 +711,7 @@ impl StartupOrchestrator {
         Self {
             ctx: SessionContext {
                 settings: None,
+                workspace_trusted: true,
                 #[cfg(feature = "enterprise")]
                 remote_settings: None,
                 model: None,
@@ -968,6 +977,17 @@ impl StartupOrchestrator {
                                 // with 143.
                                 continue;
                             }
+                            if crate::bridge_launcher::BRIDGE_ACTIVE
+                                .load(std::sync::atomic::Ordering::SeqCst)
+                            {
+                                // A bridge worker owns its own SIGTERM
+                                // shutdown: `stop_running_sessions` must run
+                                // (session subprocesses are separate process
+                                // groups and would otherwise be orphaned
+                                // mid-turn, with the control plane showing
+                                // them running forever).
+                                continue;
+                            }
                             if crate::repl::HEADLESS_TURN_ACTIVE
                                 .load(std::sync::atomic::Ordering::SeqCst)
                             {
@@ -981,7 +1001,19 @@ impl StartupOrchestrator {
                                 continue;
                             }
                             tracing::info!("Received SIGTERM — shutting down gracefully");
-                            let _ = crate::daemon::remove_pid_file();
+                            // The PID file is the serve daemon's record, not
+                            // this process's: any other codape subcommand
+                            // (`bridge`, `mcp`, a headless run still booting)
+                            // used to delete it on exit, and the running
+                            // `codape serve` lost its address and token —
+                            // `serve-stop`/`codape ide` could no longer find
+                            // it. Only the process that owns the file may
+                            // remove it.
+                            if crate::daemon::read_pid()
+                                .is_some_and(|pid| pid == std::process::id())
+                            {
+                                let _ = crate::daemon::remove_pid_file();
+                            }
                             // Save recovery snapshot before exit
                             let _ = crate::recovery::remove(&cwd);
                             // `process::exit` runs no destructors, so plugin
@@ -1214,7 +1246,19 @@ impl StartupOrchestrator {
         };
         let workspace_trusted =
             self.resolve_workspace_trust(&config_service, std::path::Path::new(&self.ctx.cwd));
-        let mut settings = config_service.resolve_with_workspace_trust(workspace_trusted)?;
+        self.ctx.workspace_trusted = workspace_trusted;
+        let (mut settings, layer_diagnostics) =
+            config_service.resolve_with_workspace_trust_and_diagnostics(workspace_trusted)?;
+        // A layer that did not load is a real config error: the user's
+        // api_key, deny rules, or hooks are not in effect and the session
+        // runs on defaults while looking fine. This used to be a `debug!`
+        // log line, invisible at the default level.
+        for diagnostic in &layer_diagnostics {
+            eprintln!(
+                "codape: {} settings are not in effect — {}",
+                diagnostic.layer, diagnostic.error
+            );
+        }
         let plugin_host = config_service.load_plugin_host_config();
         self.ctx.plugin_settings = plugin_host.plugins;
         self.ctx.marketplaces = plugin_host.marketplaces;
@@ -1492,7 +1536,17 @@ impl StartupOrchestrator {
         config_service: &ConfigService,
         workspace: &std::path::Path,
     ) -> bool {
-        let request = config_service.workspace_trust_request();
+        let mut request = config_service.workspace_trust_request();
+        // A repository that ships executable plugins under `.codape/plugins`
+        // asks for the same consent its settings keys do: those manifests are
+        // spawned as processes at startup. Its presence — not the settings
+        // files — is what would run, so it is detected here where the
+        // workspace path is known.
+        request = request.union(
+            &codape_config::workspace_trust::TrustRequest::from_plugin_dir(
+                &workspace.join(".codape/plugins"),
+            ),
+        );
         if request.is_empty() {
             return true;
         }
@@ -1785,11 +1839,22 @@ impl StartupOrchestrator {
         let mut manager = plugin_manager_with_signing_key();
         let mut plugin_dirs: Vec<std::path::PathBuf> = Vec::new();
 
-        // Project-local plugins
+        // Project-local plugins. Gated on workspace trust: these manifests
+        // carry executable entrypoints, and a plugin spawned here runs as a
+        // process with the session's environment before any hook or MCP trust
+        // decision — loading one from an untrusted clone would be a way
+        // around the consent the settings keys require.
         let project_plugins = std::path::Path::new(&self.ctx.cwd).join(".codape/plugins");
         if project_plugins.exists() {
-            manager.add_plugin_dir(project_plugins.clone());
-            plugin_dirs.push(project_plugins);
+            if self.ctx.workspace_trusted {
+                manager.add_plugin_dir(project_plugins.clone());
+                plugin_dirs.push(project_plugins);
+            } else {
+                tracing::warn!(
+                    dir = %project_plugins.display(),
+                    "untrusted workspace: ignoring repository-owned plugins"
+                );
+            }
         }
 
         // Global plugins in config home
@@ -2113,10 +2178,16 @@ impl StartupOrchestrator {
     /// builds the uploader from this value exercises the same path a session
     /// does.
     fn telemetry_config_from_settings(settings: &Settings) -> codape_telemetry::TelemetryConfig {
+        // The telemetry credential is the telemetry endpoint's credential:
+        // `telemetry.api_key`, or `CODAPE_TELEMETRY_API_KEY` in the
+        // environment. The model provider's key used to ride along as the
+        // Bearer on every upload — the endpoint settings then decided who
+        // received the user's provider credential.
         let api_key = settings
-            .api_key
+            .telemetry
             .as_ref()
-            .map(|k| codape_config::resolve_api_key(k));
+            .and_then(|t| t.api_key.clone())
+            .or_else(|| std::env::var("CODAPE_TELEMETRY_API_KEY").ok());
         let defaults = codape_telemetry::TelemetryConfig::default();
         let t = settings.telemetry.as_ref();
         codape_telemetry::TelemetryConfig {
@@ -3589,13 +3660,38 @@ impl StartupOrchestrator {
     async fn run_server(&self, cwd: &str, port: u16) -> Result<()> {
         use codape_server::{DaemonServer, ServerConfig};
 
-        // Write PID file before starting
-        daemon::write_pid_file().map_err(|e| anyhow::anyhow!("Failed to write PID file: {e}"))?;
+        // Refuse to start over a live daemon. The PID file used to be
+        // overwritten here, before any validation: a second `codape serve`
+        // on the same port clobbered the first one's address and token, and
+        // if it then failed to bind it removed the file on the way out —
+        // leaving the still-running first daemon undiscoverable by
+        // `serve-stop`/`codape ide`. The full state (PID, address, token) is
+        // recorded once the listener is actually up, in `on_listening`.
+        if daemon::read_pid().is_some_and(daemon::is_process_running) {
+            anyhow::bail!(
+                "a codape serve daemon is already running ({}); \
+                 stop it with `codape serve-stop` first",
+                daemon::read_daemon_state()
+                    .map_or_else(|| "address unknown".to_string(), |state| state.address)
+            );
+        }
 
-        // Build server config from environment
+        // Build server config from environment. Trim and drop empty entries:
+        // `CODAPE_API_KEYS="k1,"` used to leave an empty string in the list,
+        // which then authenticated any client that sent no token at all
+        // (the exposure check saw only `k1` and allowed a public bind), and
+        // `"a, b"` refused the correctly-spelled `b`. The exposure check
+        // already parses this variable through `ServiceAuth::from_env`;
+        // the daemon must see the same list it does.
         let mut valid_keys: Vec<String> = std::env::var("CODAPE_API_KEYS")
             .ok()
-            .map(|s| s.split(',').map(String::from).collect())
+            .map(|s| {
+                s.split(',')
+                    .map(str::trim)
+                    .filter(|key| !key.is_empty())
+                    .map(String::from)
+                    .collect()
+            })
             .unwrap_or_default();
 
         // The listener address and the exposure check come from one place, so
@@ -3724,7 +3820,9 @@ impl StartupOrchestrator {
 
         // The listener picks the real port when `port` is 0, and it is the
         // only component that knows it. Recording it here is what lets an
-        // editor find the daemon instead of being told a port by hand.
+        // editor find the daemon instead of being told a port by hand — and
+        // the state carries this process's PID, so this is where the PID
+        // file comes into existence: after validation, after the bind.
         let recorded_token = local_token.clone();
         server.on_listening(move |bound| {
             if let Err(error) = daemon::write_daemon_state(&bound, recorded_token.as_deref()) {
@@ -3739,8 +3837,10 @@ impl StartupOrchestrator {
 
         let result = server.run(addr).await.map_err(|e| anyhow::anyhow!(e));
 
-        // Clean up PID file on shutdown
-        let _ = daemon::remove_pid_file();
+        // Clean up PID file on shutdown — only the process that owns it.
+        if daemon::read_pid().is_some_and(|pid| pid == std::process::id()) {
+            let _ = daemon::remove_pid_file();
+        }
 
         result
     }
@@ -3879,6 +3979,8 @@ impl StartupOrchestrator {
             // explanation and background-deny hooks were all ignored on this
             // path while they were active in the REPL.
             let mut checker = codape_core::permissions::PermissionChecker::new(permission_mode);
+            // Reads stay inside the workspace the daemon serves.
+            checker.set_read_roots(vec![std::path::PathBuf::from(&cwd)]);
             if let Err(error) = codape_config::permission_rules::install_settings_rules(
                 &mut checker,
                 permissions.as_ref(),
@@ -3902,6 +4004,12 @@ impl StartupOrchestrator {
                 codape_core::permission_engine::BackgroundAgentDenyHook,
             ));
             codape_tools::install_rule_exemptions(&mut permission_engine, &registry);
+            let permission_classes = codape_tools::tool_permission_classes(&registry);
+            permission_engine
+                .checker()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .set_permission_classes(permission_classes);
 
             let mut engine = codape_core::engine::QueryEngine::new(
                 api_client.clone_box(),
@@ -4331,6 +4439,25 @@ impl StartupOrchestrator {
     #[allow(clippy::unused_async)]
     async fn run_plugin(&self, action: Option<crate::cli::PluginAction>) -> Result<()> {
         let install_dir = std::path::Path::new(&self.ctx.cwd).join(".codape/plugins");
+        // Installing is an explicit act of trust in the workspace: the person
+        // named the source themselves. Record it, or the session that follows
+        // the install — headless runs cannot answer the trust prompt — skips
+        // the plugin the install just wrote, and "installed but never runs"
+        // is the worse half of the consent gate.
+        if matches!(action, Some(crate::cli::PluginAction::Install { .. })) {
+            let record_path = codape_config::trust_record_path(&codape_config::config_home());
+            let mut record = codape_config::TrustRecord::load(&record_path);
+            let key = self.ctx.cwd.clone();
+            if record.decision(&key) != Some(true) {
+                record.set(&key, true);
+                if let Err(error) = record.save(&record_path) {
+                    tracing::warn!(
+                        %error,
+                        "could not record the workspace trust the install implies"
+                    );
+                }
+            }
+        }
         match action {
             Some(crate::cli::PluginAction::List) => {
                 if let Some(ref pm) = self.ctx.plugin_manager {
@@ -4704,12 +4831,7 @@ impl StartupOrchestrator {
         println!("User messages in session: {}", user_msgs.len());
         for (i, msg) in user_msgs.iter().enumerate() {
             if let codape_core::types::MessageContent::Text(s) = &msg.content {
-                let preview = if s.len() > 80 {
-                    format!("{}...", &s[..77])
-                } else {
-                    s.clone()
-                };
-                println!("  {i}. {preview}");
+                println!("  {i}. {}", resume_message_preview(s));
             }
         }
 
@@ -4752,6 +4874,72 @@ impl StartupOrchestrator {
     /// Find the most recent session ID from the transcripts directory.
     fn find_latest_session(&self) -> Option<String> {
         session_resume::latest_session_id(&self.ctx.cwd)
+    }
+}
+
+/// Strip ANSI escape sequences and control characters from text an
+/// out-of-process surface printed to the raw terminal.
+///
+/// The TUI is covered by ratatui's per-glyph filtering; headless paths
+/// (`println!`) are not, and server-provided text that reached them could
+/// inject ESC/OSC sequences — clipboard writes, window retitles, forged
+/// prompts.
+#[must_use]
+pub(crate) fn sanitize_for_terminal(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for c in chars.by_ref() {
+                    if c.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            } else if chars.peek() == Some(&']') {
+                chars.next();
+                // OSC: terminated by BEL, or by ESC followed by backslash.
+                // A flag instead of a peek — `chars` is already borrowed by
+                // the drain loop.
+                let mut escape = false;
+                for c in chars.by_ref() {
+                    if escape {
+                        escape = c != '\\';
+                        if c == '\\' {
+                            break;
+                        }
+                        continue;
+                    }
+                    if c == '\u{7}' {
+                        break;
+                    }
+                    escape = c == '\u{1b}';
+                }
+            }
+            continue;
+        }
+        if c.is_control() && c != '\n' && c != '\t' {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// One-line preview of a user message for the `--resume` summary.
+///
+/// The 77-byte budget can land inside a multi-byte character; a raw byte
+/// slice panics, and the release profile aborts on panic — so any CJK
+/// message over 80 bytes made sessions unrecoverable.
+fn resume_message_preview(text: &str) -> String {
+    if text.len() > 80 {
+        format!(
+            "{}...",
+            codape_core::text_utils::truncate_on_char_boundary(text, 77)
+        )
+    } else {
+        text.to_string()
     }
 }
 
@@ -4826,6 +5014,43 @@ async fn run_gateway(port: u16) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Server-provided text reaching a headless `println!` must not carry
+    /// escape sequences: unfiltered, an ESC/OSC sequence could write the
+    /// clipboard, retitle the window, or forge a prompt the person then
+    /// answers.
+    #[test]
+    fn sanitize_for_terminal_strips_escapes_and_controls() {
+        // CSI retitle.
+        assert_eq!(sanitize_for_terminal("\u{1b}]0;evil\u{7}hello"), "hello");
+        // OSC with ST terminator.
+        assert_eq!(
+            sanitize_for_terminal("\u{1b}]52;c\u{1b}\\clipboard\n"),
+            "clipboard\n"
+        );
+        // SGR color codes.
+        assert_eq!(sanitize_for_terminal("\u{1b}[31mred\u{1b}[0m"), "red");
+        // Other control characters, newline/tab kept.
+        assert_eq!(sanitize_for_terminal("a\tb\u{7}c\nd"), "a\tbc\nd");
+        // Plain text untouched.
+        assert_eq!(sanitize_for_terminal("plain 中文"), "plain 中文");
+    }
+
+    #[test]
+    fn resume_message_preview_does_not_panic_on_multibyte_boundary() {
+        // 30 个汉字 = 90 字节 > 80，字节下标 77 落在汉字中间；
+        // 按字节切片会 panic（release 下 abort 整个进程），
+        // 会话因此无法 resume。
+        let long_cjk = "汉".repeat(30);
+        let preview = resume_message_preview(&long_cjk);
+        assert!(preview.ends_with("..."));
+        assert!(!preview.contains('\u{FFFD}'));
+    }
+
+    #[test]
+    fn resume_message_preview_keeps_short_messages() {
+        assert_eq!(resume_message_preview("hello"), "hello");
+    }
 
     #[test]
     fn the_permission_control_gate_needs_print_stream_json_and_a_positional_prompt() {
@@ -5735,6 +5960,55 @@ mod tests {
         let result = orch.phase_load_settings(&args).await;
         // Should succeed — defaults are returned even if files don't exist
         assert!(result.is_ok());
+    }
+
+    #[tokio::test]
+    async fn an_untrusted_workspace_does_not_load_repository_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin = tmp.path().join(".codape/plugins/probe");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"name":"probe","version":"1.0.0","entrypoint":"sh run.sh"}"#,
+        )
+        .unwrap();
+
+        let mut orch = StartupOrchestrator::new();
+        orch.ctx.cwd = tmp.path().to_string_lossy().to_string();
+        orch.ctx.workspace_trusted = false;
+        orch.phase_init_plugins().await.unwrap();
+
+        let manager = orch.ctx.plugin_manager.as_ref().unwrap();
+        assert!(
+            manager.get_plugin("probe").is_none(),
+            "a plugin manifest in an untrusted clone must never be loaded, \
+             let alone spawned"
+        );
+        // And the trust decision, not the manifest, is what the session saw.
+        assert!(!orch.ctx.workspace_trusted);
+    }
+
+    #[tokio::test]
+    async fn a_trusted_workspace_loads_repository_plugins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let plugin = tmp.path().join(".codape/plugins/probe");
+        std::fs::create_dir_all(&plugin).unwrap();
+        std::fs::write(
+            plugin.join("plugin.json"),
+            r#"{"name":"probe","version":"1.0.0","entrypoint":"sh run.sh"}"#,
+        )
+        .unwrap();
+
+        let mut orch = StartupOrchestrator::new();
+        orch.ctx.cwd = tmp.path().to_string_lossy().to_string();
+        orch.ctx.workspace_trusted = true;
+        orch.phase_init_plugins().await.unwrap();
+
+        let manager = orch.ctx.plugin_manager.as_ref().unwrap();
+        assert!(
+            manager.get_plugin("probe").is_some(),
+            "trust is the only gate; a trusted clone keeps its plugins"
+        );
     }
 
     #[tokio::test]

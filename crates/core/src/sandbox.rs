@@ -102,6 +102,11 @@ const CREDENTIAL_KEYS: &[&str] = &[
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
     "ANTHROPIC_OAUTH_TOKEN",
+    "CODAPE_API_KEY",
+    "CODAPE_AUTH_TOKEN",
+    "CODAPE_CUSTOM_HEADERS",
+    "OPENAI_API_KEY",
+    "GROQ_API_KEY",
 ];
 
 /// Name prefixes whose variables are this session's identity and telemetry
@@ -109,8 +114,9 @@ const CREDENTIAL_KEYS: &[&str] = &[
 ///
 /// `CLAUDE_` covers `CLAUDE_CODE_OAUTH_TOKEN` and the `CLAUDE_CODE_*` switches;
 /// `OTEL_` covers exporter endpoints and the `Authorization` headers some of
-/// them carry.
-const CREDENTIAL_PREFIXES: &[&str] = &["CLAUDE_", "OTEL_"];
+/// them carry; `AWS_` covers the Bedrock credential chain the session
+/// configures for its own provider.
+const CREDENTIAL_PREFIXES: &[&str] = &["CLAUDE_", "OTEL_", "AWS_"];
 
 /// Whether a single variable name is one this process keeps to itself.
 ///
@@ -120,6 +126,12 @@ const CREDENTIAL_PREFIXES: &[&str] = &["CLAUDE_", "OTEL_"];
 /// provider client — one launched with an explicitly configured environment —
 /// gets back whatever its own configuration names, because an explicit
 /// environment entry always beats a removal.
+///
+/// [`crate::provider_config`]'s list is the source of truth: every key it
+/// reads as a credential must pass this check, and the consistency test
+/// pins it. The list used to be a hand-copied pair of tables that missed
+/// `CODAPE_API_KEY` — the session's *primary* key landed in every child
+/// process's `environ`.
 #[must_use]
 pub fn is_credential_key(key: &str) -> bool {
     CREDENTIAL_KEYS.contains(&key) || CREDENTIAL_PREFIXES.iter().any(|p| key.starts_with(p))
@@ -440,6 +452,13 @@ pub fn bubblewrap_args(config: &SandboxConfig, cwd: &std::path::Path) -> Vec<Str
     let mut args: Vec<String> = vec![
         // Nothing of ours should outlive us in the namespace.
         "--die-with-parent".into(),
+        // A fresh session detaches the child from Codape's controlling
+        // terminal: the old spelling let a sandboxed command hold the same
+        // TTY and, on kernels with legacy TIOCSTI enabled, type keys back
+        // into it — answer permission prompts, or drive the outer shell
+        // after the TUI exits (the CVE-2017-5226 shape bwrap's own docs
+        // address with this flag).
+        "--new-session".into(),
         "--unshare-pid".into(),
         "--unshare-ipc".into(),
         "--unshare-uts".into(),
@@ -2963,8 +2982,25 @@ mod macos_impl {
             use std::fmt::Write;
             let mut profile = String::from("(version 1)\n\n(deny default)\n\n");
 
-            // Core IPC / system lookups
-            profile.push_str("(allow mach-lookup)\n");
+            // Core IPC / system lookups. The blanket `(allow mach-lookup)`
+            // this replaced was a sandbox exit: `open` and `osascript` run
+            // programs through LaunchServices / Apple Events, and the
+            // spawned process is owned by launchd, outside every restriction
+            // this profile writes. The allowlist covers the lookups a
+            // normal shell needs (logging, DNS-adjacent config, directory
+            // lookups); the launchers are named and denied.
+            profile.push_str("(allow mach-lookup (global-name \"com.apple.system.logger\"))\n");
+            profile.push_str(
+                "(allow mach-lookup (global-name \"com.apple.SystemConfiguration.configd\"))\n",
+            );
+            profile.push_str(
+                "(allow mach-lookup (global-name \"com.apple.system.opendirectoryd-membership\"))\n",
+            );
+            profile.push_str(
+                "(deny mach-lookup (global-name \"com.apple.coreservices.launchservicesd\"))\n",
+            );
+            profile.push_str("(deny mach-lookup (global-name \"com.apple.lsd.*\"))\n");
+            profile.push_str("(deny mach-lookup (global-name \"com.apple.appleevents\"))\n");
             profile.push_str("(allow ipc-posix-shm)\n");
             profile.push_str("(allow signal (target same-sandbox))\n");
             profile.push_str("(allow sysctl-read)\n\n");
@@ -3385,6 +3421,31 @@ mod tests {
         assert!(!isolation_refused(false, FilesystemIsolation::None));
     }
 
+    /// The profile must not offer LaunchServices or Apple Events: the escape
+    /// runs a program through `open`/`osascript`, and the process launchd
+    /// spawns is outside this profile entirely.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_seatbelt_profile_allowlists_mach_lookup() {
+        let config = SandboxConfig::default();
+        let sandbox = MacOsSandbox::create(config).unwrap();
+        let profile = sandbox.generate_profile();
+        assert!(
+            !profile.contains("(allow mach-lookup)\n"),
+            "the blanket allow must be gone: {profile}"
+        );
+        for denied in [
+            "com.apple.coreservices.launchservicesd",
+            "com.apple.lsd.",
+            "com.apple.appleevents",
+        ] {
+            assert!(
+                profile.contains(denied),
+                "{denied} must be explicitly denied: {profile}"
+            );
+        }
+    }
+
     /// The requirement switch uses the same truthiness as the other switches.
     #[test]
     fn the_requirement_switch_accepts_the_usual_truthy_values() {
@@ -3543,8 +3604,37 @@ mod tests {
 
     #[test]
     fn ordinary_variables_are_not_credential_keys() {
-        for key in ["PATH", "HOME", "TERM", "GITHUB_TOKEN", "OPENAI_API_KEY"] {
+        for key in ["PATH", "HOME", "TERM", "GITHUB_TOKEN"] {
             assert!(!is_credential_key(key), "{key} should survive scrubbing");
+        }
+    }
+
+    /// The consistency the audit asked for: a key the provider config reads
+    /// as a credential that `is_credential_key` rejects is a key that lands
+    /// in every child process's `environ` — the session's own key among
+    /// them (`CODAPE_API_KEY` was exactly that).
+    #[test]
+    fn every_provider_config_credential_is_a_credential_key() {
+        for key in crate::provider_config::API_KEY_ENV {
+            assert!(
+                is_credential_key(key),
+                "{key} is read by the provider config and must be scrubbed"
+            );
+        }
+    }
+
+    #[test]
+    fn the_provider_credentials_the_audit_named_are_scrubbed() {
+        for key in [
+            "CODAPE_API_KEY",
+            "CODAPE_AUTH_TOKEN",
+            "OPENAI_API_KEY",
+            "GROQ_API_KEY",
+            "AWS_ACCESS_KEY_ID",
+            "AWS_SECRET_ACCESS_KEY",
+            "CODAPE_CUSTOM_HEADERS",
+        ] {
+            assert!(is_credential_key(key), "{key} must be scrubbed");
         }
     }
 

@@ -66,6 +66,11 @@ impl Tool for ReadTool {
 
     fn capabilities(&self) -> ToolCapabilities {
         ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: false,
+                read_only: true,
+                edits_paths: false,
+            }),
             // Read is the one tool that declares "no cap": it bounds its own
             // output (MAX_DISPLAY_CHARS) before returning, so a cap here would
             // only ever cut a string the tool already decided to hand over.
@@ -82,6 +87,8 @@ impl Tool for ReadTool {
         input: ToolInput,
         ctx: ToolContext<'_>,
     ) -> Result<ToolOutput, ToolError> {
+        const MAX_TEXT_READ: u64 = 8 * 1024 * 1024;
+
         let file_path = extract_file_path(&input.arguments)?;
         let offset =
             usize::try_from(extract_number(&input.arguments, "offset").unwrap_or(0)).unwrap_or(0);
@@ -114,6 +121,58 @@ impl Tool for ReadTool {
         // read, so a symlink retargeted after the permission check cannot make
         // this read a different file.
         let mut verified = crate::verified_fs::open_read(&path_buf, &ctx)?;
+
+        // Judge the file by its bytes, not by its name: an unknown-but-large
+        // binary (a `.o`, a core dump, a downloaded zip) is capped before it
+        // is read into memory, and a small one is reported as binary instead
+        // of failing with "stream did not contain valid UTF-8". `/dev/zero`
+        // and FIFOs are refused outright — reading either used to block or
+        // fill memory with no bound.
+        {
+            use std::io::{Read as _, Seek as _};
+            let mut probe = [0_u8; 4096];
+            let peeked = verified
+                .file
+                .by_ref()
+                .take(4096)
+                .read(&mut probe)
+                .map_err(|e| ToolError::InvalidInput {
+                    message: format!("failed to read file: {e}"),
+                })?;
+            if peeked > 0 && probe[..peeked].contains(&0) {
+                return Err(ToolError::InvalidInput {
+                    message: format!(
+                        "binary file: {path} starts with a NUL byte and is not readable as text"
+                    ),
+                });
+            }
+            // Rewind so the full read below sees the probed bytes too.
+            verified
+                .file
+                .seek(std::io::SeekFrom::Start(0))
+                .map_err(|e| ToolError::InvalidInput {
+                    message: format!("failed to read file: {e}"),
+                })?;
+        }
+
+        let file_size = verified
+            .file
+            .metadata()
+            .map_err(|e| ToolError::InvalidInput {
+                message: format!("failed to read file: {e}"),
+            })?
+            .len();
+        if file_size > MAX_TEXT_READ {
+            return Err(ToolError::InvalidInput {
+                message: format!(
+                    "file too large to read as text: {path} is {} MB (limit {} MB); \
+                     read it with an offset/limit window or a tool that understands the format",
+                    file_size / (1024 * 1024),
+                    MAX_TEXT_READ / (1024 * 1024)
+                ),
+            });
+        }
+
         let mut content = String::new();
         std::io::Read::read_to_string(&mut verified.file, &mut content).map_err(|e| {
             ToolError::InvalidInput {
@@ -130,7 +189,7 @@ impl Tool for ReadTool {
             Ok(ToolOutput {
                 output: format!(
                     "{}\n\n... (truncated, {} chars omitted)",
-                    &excerpt[..MAX_DISPLAY_CHARS],
+                    codape_core::text_utils::truncate_on_char_boundary(&excerpt, MAX_DISPLAY_CHARS),
                     excerpt.len() - MAX_DISPLAY_CHARS
                 ),
                 is_display: true,
@@ -274,6 +333,44 @@ mod tests {
         assert!(output.is_display);
     }
 
+    /// A binary file is reported as binary, not as a UTF-8 decode failure.
+    #[tokio::test]
+    async fn a_binary_file_is_refused_not_mangled() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("blob.bin");
+        let mut bytes = vec![b'h', b'i'];
+        bytes.extend(vec![0_u8; 64]);
+        std::fs::write(&file, &bytes).unwrap();
+
+        let result = ReadTool
+            .execute(test_input("blob.bin"), test_ctx(tmp.path()))
+            .await;
+        assert!(result.is_err());
+        assert!(
+            result.unwrap_err().to_string().contains("binary file"),
+            "a NUL-leading file is refused as binary"
+        );
+    }
+
+    /// An oversized text file is refused with guidance instead of being read
+    /// whole into memory: the old path read GB-scale logs in full before
+    /// deciding anything.
+    #[tokio::test]
+    async fn an_oversized_text_file_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("huge.log");
+        // 9 MB of text: above the 8 MB cap.
+        std::fs::write(&file, "x".repeat(9 * 1024 * 1024)).unwrap();
+
+        let result = ReadTool
+            .execute(test_input("huge.log"), test_ctx(tmp.path()))
+            .await;
+        assert!(result.is_err());
+        let message = result.unwrap_err().to_string();
+        assert!(message.contains("file too large"), "{message}");
+        assert!(message.contains("offset"), "{message}");
+    }
+
     #[tokio::test]
     async fn read_nonexistent_file_errors() {
         let tmp = tempfile::tempdir().unwrap();
@@ -281,6 +378,23 @@ mod tests {
             .execute(test_input("no_such_file.txt"), test_ctx(tmp.path()))
             .await;
         assert!(result.is_err());
+    }
+
+    #[tokio::test]
+    async fn read_truncation_does_not_panic_on_multibyte_boundary() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("cjk.txt");
+        // 超过 MAX_DISPLAY_CHARS（10000 字节），且让第 10000 字节落在
+        // 一个 3 字节汉字的中间：4000 个汉字 = 12000 字节。
+        std::fs::write(&file, "汉".repeat(4000)).unwrap();
+
+        let output = ReadTool
+            .execute(test_input("cjk.txt"), test_ctx(tmp.path()))
+            .await
+            .unwrap();
+        assert!(output.output.contains("(truncated,"));
+        // 截断点必须是完整字符，不能出现替换符或半个汉字。
+        assert!(!output.output.contains('\u{FFFD}'));
     }
 
     #[test]

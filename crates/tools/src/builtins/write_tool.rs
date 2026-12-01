@@ -1,9 +1,8 @@
 //! Write tool — write file contents, creating parent directories.
 
 use crate::context::{ToolError, ToolOutput};
-use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
+use crate::tool::{Tool, ToolCapabilities, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
-use std::io::{Seek, SeekFrom, Write as _};
 
 /// Write file contents, creating parent directories if needed.
 #[derive(Debug)]
@@ -42,6 +41,17 @@ impl Tool for WriteTool {
             is_read_only: false,
             is_concurrency_safe: false,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
+        }
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: true,
+                read_only: false,
+                edits_paths: true,
+            }),
+            ..ToolCapabilities::default()
         }
     }
 
@@ -86,7 +96,7 @@ impl Tool for WriteTool {
         // Open first, then verify the handle's real path. Truncation happens
         // only after the path the OS resolved has passed the permission check,
         // so a retargeted symlink cannot redirect this write.
-        let mut verified = crate::verified_fs::open_write(&path_buf, &ctx)?;
+        let verified = crate::verified_fs::open_write(&path_buf, &ctx)?;
         let actual = verified.path.clone();
         if let Some(config) = ctx
             .extra
@@ -109,14 +119,7 @@ impl Tool for WriteTool {
             }
         }
 
-        verified
-            .file
-            .set_len(0)
-            .and_then(|()| verified.file.seek(SeekFrom::Start(0)).map(|_| ()))
-            .and_then(|()| verified.file.write_all(content.as_bytes()))
-            .map_err(|e| ToolError::InvalidInput {
-                message: format!("failed to write file: {e}"),
-            })?;
+        crate::verified_fs::atomic_replace(&verified, content.as_bytes())?;
 
         let bytes = content.len();
         // The content just came back in the request, so echoing it would spend
@@ -158,6 +161,7 @@ mod tests {
     use crate::context::ExecutionContext;
     use crate::tool::ToolContext;
     use std::path::Path;
+    use std::sync::Arc;
 
     fn test_ctx(cwd: &Path) -> ToolContext<'_> {
         ToolContext::new(ExecutionContext::Normal, cwd)
@@ -177,7 +181,7 @@ mod tests {
         let mut extra = std::collections::HashMap::new();
         extra.insert(
             crate::tool::CHECKPOINT_STORE_KEY.to_string(),
-            Box::new(std::sync::Arc::clone(&store)) as crate::tool::SharedState,
+            Arc::new(std::sync::Arc::clone(&store)) as crate::tool::SharedState,
         );
         let ctx = ToolContext::new(ExecutionContext::Normal, tmp.path()).with_extra(extra);
 

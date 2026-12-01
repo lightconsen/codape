@@ -3,7 +3,7 @@
 use codape_core::process_tree::ProcessTree;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 /// Current archive format version.
@@ -269,7 +269,18 @@ impl BridgeCleanupManager {
     }
 
     /// Clean up all resources for a session.
+    ///
+    /// The `session_id` comes from the control plane; it is joined onto both
+    /// base directories and the results are handed to `remove_dir_all`, so
+    /// the id is validated first and each resolved path is confirmed to sit
+    /// under its base before deletion.
     pub fn cleanup(&mut self, session_id: &str) -> Result<CleanupReport, String> {
+        if !codape_core::session_id::is_safe_path_segment(session_id) {
+            return Err(format!(
+                "refusing to clean up unsafe session_id {session_id:?}"
+            ));
+        }
+
         let mut report = CleanupReport {
             session_id: session_id.to_string(),
             worktree_removed: false,
@@ -285,6 +296,7 @@ impl BridgeCleanupManager {
         // Remove worktree
         let worktree_path = self.worktree_base.join(session_id);
         if worktree_path.exists() {
+            Self::assert_within_base(&self.worktree_base, &worktree_path)?;
             std::fs::remove_dir_all(&worktree_path)
                 .map_err(|e| format!("failed to remove worktree: {e}"))?;
             report.worktree_removed = true;
@@ -293,12 +305,33 @@ impl BridgeCleanupManager {
         // Remove session directory
         let session_path = self.session_base.join(session_id);
         if session_path.exists() {
+            Self::assert_within_base(&self.session_base, &session_path)?;
             std::fs::remove_dir_all(&session_path)
                 .map_err(|e| format!("failed to remove session dir: {e}"))?;
             report.session_dir_removed = true;
         }
 
         Ok(report)
+    }
+
+    /// Defense in depth before a recursive delete.
+    ///
+    /// The id's charset already prevents `..` and absolute forms, but the
+    /// bases are configuration: confirm the resolved path still lives under
+    /// its configured base rather than trusting the join.
+    fn assert_within_base(base: &Path, path: &Path) -> Result<(), String> {
+        let resolved = std::fs::canonicalize(path)
+            .map_err(|e| format!("failed to resolve {}: {e}", path.display()))?;
+        let base = std::fs::canonicalize(base).unwrap_or_else(|_| base.to_path_buf());
+        if resolved.starts_with(&base) {
+            Ok(())
+        } else {
+            Err(format!(
+                "refusing to remove {}: it resolved outside {}",
+                path.display(),
+                base.display()
+            ))
+        }
     }
 
     /// Terminate a tracked process.
@@ -350,6 +383,52 @@ pub struct CleanupReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn cleanup_manager(tmp: &tempfile::TempDir) -> BridgeCleanupManager {
+        BridgeCleanupManager::new(tmp.path().join("worktrees"), tmp.path().join("sessions"))
+    }
+
+    #[test]
+    fn cleanup_refuses_an_unsafe_session_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut manager = cleanup_manager(&tmp);
+        for session_id in ["/home/alice", "../../etc", "a/b", ""] {
+            let result = manager.cleanup(session_id);
+            assert!(result.is_err(), "session_id {session_id:?} must be refused");
+        }
+        // Nothing outside the sandbox-visible tree was touched.
+        assert!(!tmp.path().join("home").exists());
+    }
+
+    #[test]
+    fn cleanup_removes_only_directories_under_its_bases() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut manager = cleanup_manager(&tmp);
+        let worktree = tmp.path().join("worktrees").join("sess_ok");
+        let session_dir = tmp.path().join("sessions").join("sess_ok");
+        std::fs::create_dir_all(&worktree).unwrap();
+        std::fs::create_dir_all(&session_dir).unwrap();
+
+        let report = manager.cleanup("sess_ok").unwrap();
+        assert!(report.worktree_removed);
+        assert!(report.session_dir_removed);
+        assert!(!worktree.exists());
+        assert!(!session_dir.exists());
+    }
+
+    #[test]
+    fn the_containment_assertion_accepts_only_paths_under_the_base() {
+        let tmp = tempfile::tempdir().unwrap();
+        let base = tmp.path().join("worktrees");
+        let inside = base.join("sess_ok");
+        let outside = tmp.path().join("elsewhere");
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+
+        assert!(BridgeCleanupManager::assert_within_base(&base, &inside).is_ok());
+        let refused = BridgeCleanupManager::assert_within_base(&base, &outside);
+        assert!(refused.is_err(), "a path outside the base must be refused");
+    }
 
     fn sample_usage() -> UsageStats {
         UsageStats {

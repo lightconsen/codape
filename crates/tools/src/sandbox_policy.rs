@@ -138,10 +138,35 @@ pub fn is_path_allowed(path: &std::path::Path, allowed: &[std::path::PathBuf]) -
     if allowed.is_empty() {
         return true;
     }
-    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path));
     allowed
         .iter()
         .any(|allowed_path| canonical.starts_with(allowed_path))
+}
+
+/// Collapse `.` and `..` lexically for paths that do not exist yet.
+///
+/// `canonicalize` fails on a not-yet-created file, and the fallback used to
+/// be the path as written: `/proj/../etc/x` compared `starts_with("/proj")`
+/// as `true`, passed the write policy, and the write tool then created the
+/// directory and (after its post-check refused) left the new file behind.
+fn lexical_normalize(path: &std::path::Path) -> std::path::PathBuf {
+    let mut out = std::path::PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    // More `..` than real components: cannot resolve this
+                    // lexically — refuse by returning the original spelling,
+                    // whose `..` components no allow rule will match.
+                    return path.to_path_buf();
+                }
+            }
+            std::path::Component::CurDir => {}
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -175,6 +200,24 @@ mod tests {
     fn path_allowed_when_inside_boundary() {
         let allowed = vec![PathBuf::from("/tmp")];
         assert!(is_path_allowed(Path::new("/tmp/foo.txt"), &allowed));
+    }
+
+    /// The write-tool shape: the target does not exist yet, so
+    /// `canonicalize` fails and the old fallback compared the path *as
+    /// written* — `/proj/../etc/x` starts with `/proj` and passed.
+    #[test]
+    fn a_not_yet_existing_path_is_judged_after_lexical_normalization() {
+        let allowed = vec![std::path::PathBuf::from("/proj")];
+        let escaping = std::path::PathBuf::from("/proj/../etc/x");
+        assert!(
+            !is_path_allowed(&escaping, &allowed),
+            "a `..` outside the allowed root must not pass on its written spelling"
+        );
+        let inside = std::path::PathBuf::from("/proj/../proj/src/x");
+        assert!(
+            is_path_allowed(&inside, &allowed),
+            "a `..` that lands back inside is fine: {inside:?}"
+        );
     }
 
     #[test]

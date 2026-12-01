@@ -394,6 +394,11 @@ impl Tool for BashTool {
     /// with no slash in it, which the path-shaped fallback would not offer.
     fn capabilities(&self) -> crate::tool::ToolCapabilities {
         crate::tool::ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: true,
+                read_only: false,
+                edits_paths: false,
+            }),
             rule_content_field: Some(crate::tool::RuleContentField::Scalar("command")),
             // `run_in_background` is genuinely handled: the tool spawns the
             // child, returns a handle, and records the job before returning.
@@ -432,7 +437,11 @@ impl Tool for BashTool {
             requires_approval: false,
             is_enabled: true,
             is_read_only: false,
-            is_concurrency_safe: true,
+            // Two Bash calls in one batch share the session's shell cwd and
+            // the world the commands act on; the executor's per-name lock
+            // does not help, because both calls have the same name. The
+            // scheduler runs a non-safe call as a barrier instead.
+            is_concurrency_safe: false,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
         }
     }
@@ -651,6 +660,7 @@ mod tests {
     use crate::context::ExecutionContext;
     use crate::tool::ToolContext;
     use std::path::Path;
+    use std::sync::Arc;
 
     fn test_ctx(cwd: &Path) -> ToolContext<'_> {
         ToolContext::new(ExecutionContext::Normal, cwd)
@@ -801,7 +811,7 @@ mod tests {
         let mut extra = HashMap::new();
         extra.insert(
             "sandbox_config".to_string(),
-            Box::new(codape_core::sandbox::SandboxConfig {
+            Arc::new(codape_core::sandbox::SandboxConfig {
                 allowed_read_paths: vec![PathBuf::from("/tmp")],
                 allowed_write_paths: vec![PathBuf::from("/tmp")],
                 allow_network: false,
@@ -854,7 +864,7 @@ mod tests {
         let mut extra = HashMap::new();
         extra.insert(
             "sandbox_config".to_string(),
-            Box::new(codape_core::sandbox::SandboxConfig {
+            Arc::new(codape_core::sandbox::SandboxConfig {
                 allowed_read_paths: vec![dir_buf.clone()],
                 allowed_write_paths: vec![dir_buf.clone()],
                 additional_working_dirs: vec![dir_buf],
@@ -912,7 +922,7 @@ mod tests {
         let mut extra = HashMap::new();
         extra.insert(
             "sandbox_config".to_string(),
-            Box::new(codape_core::sandbox::SandboxConfig {
+            Arc::new(codape_core::sandbox::SandboxConfig {
                 allowed_read_paths: vec![dir_buf.clone()],
                 allowed_write_paths: vec![dir_buf.clone()],
                 additional_working_dirs: vec![dir_buf],
@@ -1084,7 +1094,7 @@ mod tests {
         let mut extra = std::collections::HashMap::<String, crate::tool::SharedState>::new();
         extra.insert(
             crate::tool::SESSION_CWD_KEY.to_string(),
-            Box::new(std::sync::Arc::clone(shared)),
+            Arc::new(std::sync::Arc::clone(shared)),
         );
         ToolContext::new(ExecutionContext::Normal, cwd).with_extra(extra)
     }
@@ -1101,7 +1111,7 @@ mod tests {
         let mut extra = std::collections::HashMap::<String, crate::tool::SharedState>::new();
         extra.insert(
             crate::tool::SETTLED_JOBS_KEY.to_string(),
-            Box::new(inbox.clone()),
+            Arc::new(inbox.clone()),
         );
         let ctx = ToolContext::new(ExecutionContext::Normal, dir.path()).with_extra(extra);
 
@@ -1138,7 +1148,7 @@ mod tests {
         let mut extra = std::collections::HashMap::<String, crate::tool::SharedState>::new();
         extra.insert(
             crate::tool::SETTLED_JOBS_KEY.to_string(),
-            Box::new(inbox.clone()),
+            Arc::new(inbox.clone()),
         );
         let ctx = ToolContext::new(ExecutionContext::Normal, dir.path()).with_extra(extra);
 

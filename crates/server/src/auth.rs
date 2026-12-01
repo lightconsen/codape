@@ -94,6 +94,35 @@ impl ServiceAuth {
         !self.tokens.is_empty()
     }
 
+    /// Check a raw token (no `Authorization` header framing).
+    ///
+    /// Same fold as [`Self::check_authorization`]: constant-time per
+    /// candidate, and a service with no configured token admits every token.
+    /// The websocket path hands this the token field of its auth message —
+    /// the one place a bearer header does not exist.
+    ///
+    /// # Errors
+    /// [`AuthError::Missing`] when the token is empty after trimming,
+    /// [`AuthError::Invalid`] when no configured token matches.
+    pub fn check_token(&self, token: &str) -> Result<(), AuthError> {
+        if !self.is_configured() {
+            return Ok(());
+        }
+        let value = token.trim();
+        if value.is_empty() {
+            return Err(AuthError::Missing);
+        }
+        let mut matched = false;
+        for candidate in &self.tokens {
+            matched |= constant_time_eq(candidate.as_bytes(), value.as_bytes());
+        }
+        if matched {
+            Ok(())
+        } else {
+            Err(AuthError::Invalid)
+        }
+    }
+
     /// Check a value read from the `Authorization` header.
     ///
     /// Accepts `Bearer <token>` case-insensitively on the scheme. Comparison is
@@ -310,6 +339,19 @@ mod tests {
             auth.check_authorization(Some("Bearer ")),
             Err(AuthError::Missing)
         );
+    }
+
+    #[test]
+    fn check_token_rejects_an_empty_token() {
+        // The websocket auth message sends `""` when the field is missing.
+        // A trailing comma in the key list used to leave `""` as a valid
+        // key, so that message authenticated anyone.
+        let auth = ServiceAuth::from_list("alpha,");
+        assert!(auth.is_configured());
+        assert_eq!(auth.check_token(""), Err(AuthError::Missing));
+        assert_eq!(auth.check_token("  "), Err(AuthError::Missing));
+        assert!(auth.check_token("alpha").is_ok());
+        assert_eq!(auth.check_token("alphab"), Err(AuthError::Invalid));
     }
 
     #[test]

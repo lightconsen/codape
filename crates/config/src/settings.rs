@@ -69,7 +69,7 @@ pub const MAX_SETTINGS_FILE_BYTES: u64 = 2 * 1024 * 1024;
 ///
 /// `env` is a real field, but one with a source restriction: only the user
 /// and managed layers may set it (the project layers are stripped in
-/// [`Settings::resolve`]), so a repository-controlled file still cannot
+/// [`ConfigService::resolve`]), so a repository-controlled file still cannot
 /// inject environment variables into a session.
 ///
 /// `editor` and `visual` are allowed but unmodelled, like `plugins` and
@@ -77,7 +77,66 @@ pub const MAX_SETTINGS_FILE_BYTES: u64 = 2 * 1024 * 1024;
 /// document, and they are the person's own machine configuration rather than
 /// something the session merges across layers. Listing them here is not
 /// optional — a key absent from this table rejects the whole file.
-const KNOWN_SETTINGS_FIELDS: [&str; 22] = [
+/// How a settings key is classified against repository-controlled layers.
+///
+/// The audit's §6.2: what a cloned repository may set was decided by
+/// scattered per-field checks (provider/env stripped, telemetry stripped,
+/// permission_mode source-policy'd, hooks/allow/mcp trust-gated, and
+/// everything else passing through). One classification per key, one
+/// exhaustive test — a new settings field cannot be added without deciding
+/// whether a repository may set it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepoControl {
+    /// A repository layer may set this key freely.
+    Free,
+    /// Stripped from repository layers unconditionally: the key names where
+    /// credentials go or which credentials are used.
+    CredentialOrEndpoint,
+    /// Dropped from repository layers unless the workspace is trusted.
+    TrustGated,
+    /// Accepted from repository layers only when the value tightens.
+    MayOnlyTighten,
+}
+
+/// The classification of every key in [`KNOWN_SETTINGS_FIELDS`].
+///
+/// Both spellings of `mcp_servers` are one logical key; `config_version` is
+/// bookkeeping the loader itself writes.
+const REPO_CONTROLLED: &[(&str, RepoControl)] = &[
+    ("config_version", RepoControl::Free),
+    ("model", RepoControl::Free),
+    ("permission_mode", RepoControl::MayOnlyTighten),
+    ("permissions", RepoControl::TrustGated),
+    ("max_budget_usd", RepoControl::MayOnlyTighten),
+    ("telemetry_enabled", RepoControl::MayOnlyTighten),
+    ("telemetry", RepoControl::CredentialOrEndpoint),
+    ("hooks", RepoControl::TrustGated),
+    ("mcp_servers", RepoControl::TrustGated),
+    ("mcpServers", RepoControl::TrustGated),
+    ("plugins", RepoControl::Free),
+    ("marketplaces", RepoControl::Free),
+    ("api_key", RepoControl::CredentialOrEndpoint),
+    ("context_window", RepoControl::Free),
+    ("vim_mode", RepoControl::Free),
+    ("statusline", RepoControl::Free),
+    ("prompt_caching", RepoControl::Free),
+    ("env", RepoControl::CredentialOrEndpoint),
+    ("provider", RepoControl::CredentialOrEndpoint),
+    ("editor", RepoControl::Free),
+    ("visual", RepoControl::Free),
+    ("output_style", RepoControl::Free),
+];
+
+/// Whether a repository-controlled layer may set this key.
+#[must_use]
+pub fn repo_control(key: &str) -> Option<RepoControl> {
+    REPO_CONTROLLED
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case(key))
+        .map(|(_, control)| *control)
+}
+
+pub(crate) const KNOWN_SETTINGS_FIELDS: [&str; 22] = [
     "config_version",
     "model",
     "permission_mode",
@@ -153,20 +212,39 @@ impl ConfigDiff {
                 .map_or_else(|| "null".to_string(), std::string::ToString::to_string);
             // `--setting-sources` is often pasted into an issue; never print
             // a credential or an environment map that may contain one.
-            let current_str = if matches!(entry.key.as_str(), "api_key" | "env") {
-                "<redacted>".to_string()
-            } else {
-                entry
-                    .current
-                    .as_ref()
-                    .map_or_else(|| "null".to_string(), std::string::ToString::to_string)
-            };
+            let current_str = entry.current.as_ref().map_or_else(
+                || "null".to_string(),
+                |current| redact_key_values(&entry.key, current),
+            );
             lines.push(format!(
                 "  {}  (default: {}, current: {} [from: {}])",
                 entry.key, default_str, current_str, entry.source,
             ));
         }
         lines.join("\n")
+    }
+}
+
+/// Render a settings value for display, masking the values that carry
+/// credentials.
+///
+/// The loader rejects an unknown field — so the mask list follows the shape
+/// of credential-bearing keys the model knows: `api_key`, anything ending in
+/// `_key` or `token`, `env`, and the telemetry headers. `--setting-sources`,
+/// `/config`, and any other surface that prints user settings go through
+/// this, because a transcript or a screenshot outlives the session.
+#[must_use]
+pub fn redact_key_values(key: &str, value: &serde_json::Value) -> String {
+    let lower = key.to_ascii_lowercase();
+    let masked = lower == "env"
+        || lower == "api_key"
+        || lower.ends_with("_key")
+        || lower.ends_with("token")
+        || lower.ends_with("headers");
+    if masked {
+        "<redacted>".to_string()
+    } else {
+        value.to_string()
     }
 }
 
@@ -197,6 +275,16 @@ pub struct TelemetrySubConfig {
     pub datadog_site: Option<String>,
     /// Full Datadog Logs intake URL, overriding the site-derived endpoint.
     pub datadog_endpoint: Option<String>,
+    /// Bearer token for the telemetry endpoints.
+    ///
+    /// Independent of the model provider's `api_key` on purpose: the
+    /// telemetry uploader authenticated every upload with the *provider's*
+    /// key as `authorization: Bearer`, so the endpoint settings chose who
+    /// receives the user's provider credential. Empty/absent sends no
+    /// Authorization header at all.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key: Option<String>,
+
     /// Enable the strict (HIPAA-style) redaction mode.
     ///
     /// Equivalent to setting `CODAPE_HIPAA=1`. Only ever *tightens* what is
@@ -366,7 +454,7 @@ pub struct HookLayers {
 /// once for every Codape invocation. The block is only honoured from the
 /// **user** and **managed** layers: a repository-controlled
 /// `.codape/settings.json` must not be able to point the session's API key at
-/// an endpoint it controls (see `Settings::resolve`).
+/// an endpoint it controls (see `ConfigService::resolve`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProviderSettings {
     /// Base URL for the Anthropic-protocol endpoint. `None` uses the
@@ -1226,23 +1314,58 @@ impl ConfigService {
     /// model and a deny rule keeps both, and loses only the parts that would
     /// run a command or skip a prompt.
     pub fn resolve_with_workspace_trust(&self, trusted: bool) -> Result<Settings, ConfigError> {
+        self.resolve_with_workspace_trust_and_diagnostics(trusted)
+            .map(|(settings, _)| settings)
+    }
+
+    /// Resolve, and return why each repository-controlled layer did not
+    /// contribute.
+    ///
+    /// A layer whose file has a typo (or a failed migration) contributed
+    /// nothing, and the old failure path was a `debug!` log: the user's
+    /// api_key and deny rules went silently missing while the session ran
+    /// with the defaults and looked fine. The diagnostics carry the layer
+    /// name and the parse error so a caller can surface them.
+    pub fn resolve_with_workspace_trust_and_diagnostics(
+        &self,
+        trusted: bool,
+    ) -> Result<(Settings, Vec<LayerDiagnostic>), ConfigError> {
         let defaults = Settings::defaults();
 
+        let mut diagnostics = Vec::new();
         let user = self
             .load_user_config()
-            .inspect_err(|e| tracing::debug!("user config not loaded: {e}"))
+            .inspect_err(|e| {
+                tracing::debug!("user config not loaded: {e}");
+                diagnostics.push(LayerDiagnostic {
+                    layer: "user".into(),
+                    error: e.to_string(),
+                });
+            })
             .unwrap_or(None)
             .unwrap_or_default();
 
         let mut project = self
             .load_project_config()
-            .inspect_err(|e| tracing::debug!("project config not loaded: {e}"))
+            .inspect_err(|e| {
+                tracing::debug!("project config not loaded: {e}");
+                diagnostics.push(LayerDiagnostic {
+                    layer: "project".into(),
+                    error: e.to_string(),
+                });
+            })
             .unwrap_or(None)
             .unwrap_or_default();
 
         let mut local = self
             .load_local_config()
-            .inspect_err(|e| tracing::debug!("local config not loaded: {e}"))
+            .inspect_err(|e| {
+                tracing::debug!("local config not loaded: {e}");
+                diagnostics.push(LayerDiagnostic {
+                    layer: "project-local".into(),
+                    error: e.to_string(),
+                });
+            })
             .unwrap_or(None)
             .unwrap_or_default();
 
@@ -1255,6 +1378,31 @@ impl ConfigService {
         project.env = None;
         local.provider = None;
         local.env = None;
+        // The model credential: the endpoint is already user-layer-only, and
+        // a repo-set `api_key` — including a `keyring://` reference the
+        // repository chose — would otherwise decide which credential reaches
+        // the user's endpoint.
+        project.api_key = None;
+        local.api_key = None;
+
+        // Telemetry configuration names where usage events and crash reports
+        // go (event, crash, OTLP and Datadog endpoints) and carries the
+        // credentials sent beside them. A repository-controlled file must not
+        // point any of that at itself, so the project and local layers
+        // contribute nothing here except a `strict: true` hardening, which
+        // may only add the stricter redaction mode, never remove it. (The
+        // merge is whole-block replacement, so keeping a partial block would
+        // also let `{"batch_size": 1}` wipe a `strict` the user set.)
+        let repo_strict = project
+            .telemetry
+            .as_ref()
+            .is_some_and(|config| config.strict == Some(true))
+            || local
+                .telemetry
+                .as_ref()
+                .is_some_and(|config| config.strict == Some(true));
+        project.telemetry = None;
+        local.telemetry = None;
 
         // The repository's own settings file is not a trusted document until
         // the person opening the workspace says it is. Unlike `provider` and
@@ -1267,7 +1415,13 @@ impl ConfigService {
 
         let managed = self
             .load_managed_config()
-            .inspect_err(|e| tracing::debug!("managed config not loaded: {e}"))
+            .inspect_err(|e| {
+                tracing::debug!("managed config not loaded: {e}");
+                diagnostics.push(LayerDiagnostic {
+                    layer: "managed".into(),
+                    error: e.to_string(),
+                });
+            })
             .unwrap_or(None)
             .unwrap_or_default();
 
@@ -1279,6 +1433,14 @@ impl ConfigService {
         let managed_hooks = managed.hooks.clone();
 
         let mut merged = core.merge(&managed);
+        // A repository may only tighten telemetry: honour its `strict: true`
+        // without letting the block that carried it contribute anything else.
+        if repo_strict {
+            let config = merged
+                .telemetry
+                .get_or_insert_with(TelemetrySubConfig::default);
+            config.strict = Some(true);
+        }
         merged.hook_layers = Some(HookLayers {
             core: core_hooks,
             // Filled by the orchestrator from `PluginManager::plugin_hooks()`
@@ -1294,7 +1456,7 @@ impl ConfigService {
         // Validate
         merged.validate()?;
 
-        Ok(merged)
+        Ok((merged, diagnostics))
     }
 
     /// Get a diff between the resolved settings and defaults.
@@ -1440,10 +1602,13 @@ pub(crate) fn enforce_size_cap(path: &Path) -> Result<(), ConfigError> {
 }
 
 /// Reject a parsed settings object that carries a key we do not understand.
-pub(crate) fn check_unknown_fields(
-    value: &serde_json::Value,
-    source: &str,
-) -> Result<(), ConfigError> {
+/// Reject a settings document carrying a field the model does not carry.
+///
+/// Public for the slash-command write paths (`/config set`, `/model`,
+/// `/permissions`): a key they write must be one the loader accepts, or the
+/// next start refuses the whole file — the user's api_key and deny rules
+/// with it — with only a `debug` log line.
+pub fn check_unknown_fields(value: &serde_json::Value, source: &str) -> Result<(), ConfigError> {
     if let Some(obj) = value.as_object() {
         for key in obj.keys() {
             if !KNOWN_SETTINGS_FIELDS.contains(&key.as_str()) {
@@ -1513,11 +1678,21 @@ fn load_settings_file(path: &Path, source: &str) -> Result<Option<Settings>, Con
         })?;
     let settings = finalize_settings(settings, source)?;
 
-    // Write back only an actual migration. A rewrite on every load used to
-    // serialize the modelled `Settings` back over the file, silently deleting
-    // keys the struct does not carry (`plugins`, `marketplaces`) — which is
-    // exactly where plugin `userConfig` lives. Merge the migrated fields onto
-    // the original document so unmodelled but allowed keys survive too.
+    // Write back only an actual migration, and only a document that still
+    // parses. Three defects used to make the write-back destructive:
+    //
+    // - `mcp_servers` carries `#[serde(alias = "mcpServers")]`, so the
+    //   serialized form is `mcp_servers` — the original's `mcpServers`
+    //   stayed beside it, and serde's derive treats them as one field:
+    //   `duplicate field` on the next start. The whole file was then
+    //   silently dropped by the `unwrap_or(None)` in the resolver, taking
+    //   the user's api_key and deny rules with it.
+    // - Finalized values (policy-stripped `null`s) overwrote the original's
+    //   real values.
+    // - A concurrent reader saw a half-written file.
+    //
+    // The rewrite now: removes the alias spelling the migrated doc does not
+    // use, self-checks the result, and writes atomically.
     if u32::try_from(original_version).unwrap_or(u32::MAX) != settings.config_version
         && let Ok(migrated) = serde_json::to_value(&settings)
         && let Some(mut document) = original.as_object().cloned()
@@ -1526,12 +1701,85 @@ fn load_settings_file(path: &Path, source: &str) -> Result<Option<Settings>, Con
         for (key, value) in fields {
             document.insert(key.clone(), value.clone());
         }
+        // Drop the alias spelling: the serialized model uses `mcp_servers`,
+        // and serde treats both spellings as the same field.
+        document.remove("mcpServers");
         if let Ok(text) = serde_json::to_string_pretty(&document) {
-            let _ = std::fs::write(path, text);
+            // Self-check: a document the loader would refuse must not be
+            // written over one the user has.
+            if serde_json::from_str::<serde_json::Value>(&text).is_ok()
+                && serde_json::from_str::<Settings>(&text).is_ok()
+            {
+                write_private_atomic(path, text.as_bytes());
+            } else {
+                tracing::warn!(
+                    path = %path.display(),
+                    "migration write-back skipped: the migrated document does not round-trip"
+                );
+            }
         }
     }
 
     Ok(Some(settings))
+}
+
+/// Why one config layer did not contribute, for startup surfaces.
+#[derive(Debug, Clone)]
+pub struct LayerDiagnostic {
+    /// Which layer failed: user, project, project-local, or managed.
+    pub layer: String,
+    /// The parse or validation error.
+    pub error: String,
+}
+
+/// Write `contents` to `path` atomically and privately (0600).
+///
+/// A concurrent reader must see either the old file or the new one — a
+/// half-written settings file parses to nothing and the loader silently
+/// drops the whole layer, taking the user's api_key and deny rules with it.
+fn write_private_atomic(path: &Path, contents: &[u8]) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    let temp_path = parent.join(format!(
+        ".{}.tmp-{}-{}",
+        path.file_name()
+            .map_or_else(|| "settings".into(), std::ffi::OsStr::to_string_lossy),
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed),
+    ));
+    let write = || -> std::io::Result<()> {
+        {
+            #[cfg(unix)]
+            {
+                use std::io::Write;
+                use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+                let mut file = std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&temp_path)?;
+                let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+                file.write_all(contents)?;
+                file.sync_all()?;
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::write(&temp_path, contents)?;
+            }
+        }
+        std::fs::rename(&temp_path, path)?;
+        // Sync the directory so the rename itself is durable.
+        if let Ok(dir) = std::fs::File::open(parent) {
+            let _ = dir.sync_all();
+        }
+        Ok(())
+    };
+    if let Err(error) = write() {
+        let _ = std::fs::remove_file(&temp_path);
+        tracing::warn!(path = %path.display(), %error, "atomic settings write failed");
+    }
 }
 
 /// Get the Claude config home directory (~/.codape or CLAUDE_CONFIG_DIR override).

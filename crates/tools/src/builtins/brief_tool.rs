@@ -95,7 +95,11 @@ fn generate_summary(session_id: &str, messages: &[codape_core::types::Message]) 
         .and_then(|m| match &m.content {
             MessageContent::Text(t) => {
                 let t = t.trim();
-                let preview = if t.len() > 80 { &t[..77] } else { t };
+                let preview = if t.len() > 80 {
+                    codape_core::text_utils::truncate_on_char_boundary(t, 77)
+                } else {
+                    t
+                };
                 Some(preview.to_string())
             }
             _ => None,
@@ -170,6 +174,42 @@ mod tests {
             .await
             .unwrap();
         assert!(output.output.contains("abc-123"));
+    }
+
+    #[tokio::test]
+    async fn brief_preview_does_not_panic_on_multibyte_user_message() {
+        let tmp = tempfile::tempdir().unwrap();
+        let transcript_dir = tmp.path().join(".codape/transcripts");
+        std::fs::create_dir_all(&transcript_dir).unwrap();
+
+        // 30 个汉字 = 90 字节 > 80，字节下标 77 落在多字节字符中间；
+        // 按字节切片会 panic（release 下 abort 整个进程）。
+        let long_cjk = "汉".repeat(30);
+        let store = codape_memory::transcript::TranscriptStore::new(transcript_dir);
+        store
+            .append("sess_cjk", &codape_core::types::Message::user(&long_cjk))
+            .unwrap();
+
+        let ctx = ToolContext {
+            elicit_tx: None,
+            path_verifier: None,
+            execution_context: ExecutionContext::Normal,
+            cwd: tmp.path(),
+            extra: Arc::new(HashMap::new()),
+        };
+
+        let output = BriefTool
+            .execute(
+                ToolInput {
+                    call_id: "1".into(),
+                    name: "Brief".into(),
+                    arguments: serde_json::json!({ "session_id": "sess_cjk" }),
+                },
+                ctx,
+            )
+            .await
+            .unwrap();
+        assert!(output.output.contains('汉'));
     }
 
     #[tokio::test]

@@ -250,13 +250,14 @@ pub fn finish_spawn(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
 
     fn ctx_with_policy(dir: &std::path::Path, config: Option<SandboxConfig>) -> ToolContext<'_> {
         let mut extra = std::collections::HashMap::new();
         if let Some(config) = config {
             extra.insert(
                 "sandbox_config".to_string(),
-                Box::new(config) as crate::tool::SharedState,
+                Arc::new(config) as crate::tool::SharedState,
             );
         }
         ToolContext::new(crate::context::ExecutionContext::Normal, dir).with_extra(extra)
