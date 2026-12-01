@@ -1160,7 +1160,7 @@ impl super::ReplLoop {
 
     /// Handle `/agents` — inspect sub-agents and their event logs.
     ///
-    /// Three subcommands, all backed by the real [`AgentManager`]:
+    /// Three subcommands, all backed by the real `AgentManager`:
     /// - `list` — the agents this session has spawned and their status.
     /// - `logs <id> [count]` — read the agent's NDJSON event log, the same
     ///   file the manager writes while the agent runs. Reading it is the
