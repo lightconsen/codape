@@ -16,7 +16,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::api_client::{
-    ApiClient, ApiError, ApiResponse, ReasoningEffort, RequestContext, StreamEvent,
+    ApiClient, ApiError, ApiResponse, MeteredClient, ReasoningEffort, RequestContext, StreamEvent,
 };
 use crate::budget::TokenBudget;
 mod turn_loop;
@@ -3250,11 +3250,13 @@ impl QueryEngine {
         let session_id = self.session.session_id.to_string();
         let current = backend.load_memory(&session_id).await.unwrap_or_default();
 
+        // Metered like the turn's main requests: this is an LLM call inside
+        // a sub-engine whose own tracker is thrown away (the audit's P2-4).
+        let metered = MeteredClient::new(self.api_client.clone_box(), self.cost_tracker.clone());
         let update = if current.trim().is_empty() {
-            crate::prompts::create_session_memory(self.api_client.as_ref(), &excerpt).await
+            crate::prompts::create_session_memory(&metered, &excerpt).await
         } else {
-            crate::prompts::update_session_memory(self.api_client.as_ref(), &current, &excerpt)
-                .await
+            crate::prompts::update_session_memory(&metered, &current, &excerpt).await
         };
 
         match update {
@@ -4784,8 +4786,11 @@ impl QueryEngine {
         conversation: &str,
         max_tokens: u32,
     ) -> Result<String, String> {
+        // The summary is a real LLM call the person pays for; meter it the
+        // way the turn's main requests are metered (the audit's P2-4).
+        let metered = MeteredClient::new(self.api_client.clone_box(), self.cost_tracker.clone());
         summarize_conversation(
-            self.api_client.as_ref(),
+            &metered,
             self.compaction_backend.as_ref(),
             conversation,
             max_tokens,
@@ -5921,7 +5926,13 @@ impl QueryEngine {
         let slot = Arc::clone(&self.pending_summary);
         let failure = Arc::clone(&self.summary_prefetch_failure);
         let in_flight = Arc::clone(&self.summary_prefetch_in_flight);
-        let client = self.api_client.clone_box();
+        // Metered the same way the turn's main requests are: the prefetch is
+        // a real LLM call, and a tracker dropped on the floor is a charge
+        // nobody sees (the audit's P2-4).
+        let client: Box<dyn ApiClient> = Box::new(MeteredClient::new(
+            self.api_client.clone_box(),
+            self.cost_tracker.clone(),
+        ));
         let backend = self.compaction_backend.clone();
         let max_output = self.compact_config.summary_output_max_tokens;
         let summarize_from = split.summarize_from;
@@ -7271,8 +7282,11 @@ impl QueryEngine {
         if !self.tool_use_summaries {
             return fallback;
         }
-        match crate::prompts::generate_tool_use_summary(self.api_client.as_ref(), name, input).await
-        {
+        // Metered like the turn's main requests: this summary is billed to
+        // the person even though it is not part of any turn (the audit's
+        // P2-4).
+        let metered = MeteredClient::new(self.api_client.clone_box(), self.cost_tracker.clone());
+        match crate::prompts::generate_tool_use_summary(&metered, name, input).await {
             Ok(summary) if !summary.is_empty() => summary,
             Ok(_) => fallback,
             Err(error) => {
