@@ -353,8 +353,6 @@ async fn authenticate_with(
             if !wait_for_callback_requested {
                 return Ok(pending_output(
                     &url,
-                    &fresh_verifier,
-                    &state,
                     &pending_note(
                         &pending_path,
                         &server_url,
@@ -379,8 +377,6 @@ async fn authenticate_with(
                     );
                     return Ok(pending_output(
                         &url,
-                        &fresh_verifier,
-                        &state,
                         &pending_note(
                             &pending_path,
                             &server_url,
@@ -417,7 +413,7 @@ async fn authenticate_with(
                 Ok(code) => (code, fresh_verifier),
                 Err(error) => {
                     let note = format!("{note} Waiting for the callback failed: {error}.");
-                    return Ok(pending_output(&url, &fresh_verifier, &state, &note));
+                    return Ok(pending_output(&url, &note));
                 }
             }
         } else {
@@ -425,8 +421,6 @@ async fn authenticate_with(
                 let note = format!("Could not open a browser: {error}.");
                 return Ok(pending_output(
                     &url,
-                    &fresh_verifier,
-                    &state,
                     &pending_note(
                         &pending_path,
                         &server_url,
@@ -445,8 +439,6 @@ async fn authenticate_with(
                     let note = format!("Waiting for the OAuth callback failed: {error}.");
                     return Ok(pending_output(
                         &url,
-                        &fresh_verifier,
-                        &state,
                         &pending_note(
                             &pending_path,
                             &server_url,
@@ -595,16 +587,19 @@ fn pending_note(
 /// `state` is included because a pasted redirect URL is checked against it;
 /// the verifier is included because the finishing call may be a different
 /// invocation from the one that started the flow.
-fn pending_output(auth_url: &str, code_verifier: &str, state: &str, note: &str) -> ToolOutput {
+fn pending_output(auth_url: &str, note: &str) -> ToolOutput {
+    // The PKCE verifier and state are NOT echoed to the model: they are the
+    // flow's secrets, and everything the model needs to say — the redirect
+    // URL, or a pasted `code` — is enough to resume, because the pending flow
+    // on disk holds the verifier. A model-controlled prompt could exfiltrate
+    // what it is shown.
     ToolOutput {
         output: serde_json::json!({
             "authenticated": false,
             "auth_url": auth_url,
-            "code_verifier": code_verifier,
-            "state": state,
             "note": format!(
                 "{note} Open auth_url in a browser, then call McpAuth again with the full \
-                 redirect_url, or with `code` and this `code_verifier`."
+                 redirect_url — the pending flow is resumed from disk."
             ),
         })
         .to_string(),
@@ -2340,6 +2335,25 @@ fn extract_string(args: &serde_json::Value, key: &str) -> Result<String, ToolErr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The pending flow on disk for `server_url` — the source of the state
+    /// and verifier a resumed call needs, since the output no longer echoes
+    /// them to the model.
+    fn pending_flow(path: &Path, server_url: &str) -> serde_json::Value {
+        let content = std::fs::read_to_string(path).expect("pending file exists");
+        let store: serde_json::Value = serde_json::from_str(&content).unwrap();
+        store["flows"]
+            .as_array()
+            .and_then(|flows| {
+                flows
+                    .iter()
+                    .find(|flow| flow["server_url"] == serde_json::json!(server_url))
+                    .cloned()
+            })
+            .expect("a pending flow for the server")
+    }
+
+    use super::*;
     use crate::context::ExecutionContext;
     use crate::tool::ToolContext;
     use std::collections::HashMap;
@@ -2517,19 +2531,30 @@ mod tests {
             "the authorize URL does not ask for PKCE: {}",
             parsed["auth_url"]
         );
+        // The secrets are NOT echoed to the model (a prompt could exfiltrate
+        // them); the pending file holds them and the resume path reads it.
         assert!(
-            parsed["code_verifier"]
+            parsed.get("code_verifier").is_none(),
+            "the output must not carry the verifier: {parsed}"
+        );
+        assert!(
+            parsed.get("state").is_none(),
+            "the output must not carry the state: {parsed}"
+        );
+        let pending_file = pending_path(&path);
+        let stored = pending_flow(&pending_file, "http://127.0.0.1:1");
+        assert!(
+            stored["code_verifier"]
                 .as_str()
                 .is_some_and(|v| v.len() >= 43),
-            "no verifier to finish the flow with: {parsed}"
+            "no verifier on disk to finish the flow with: {stored}"
         );
         assert!(
-            parsed["state"]
+            stored["state"]
                 .as_str()
                 .is_some_and(|v| v.starts_with("codape-")),
-            "no state to verify a pasted redirect with: {parsed}"
+            "no state on disk to verify a pasted redirect with: {stored}"
         );
-        assert!(parsed["note"].as_str().unwrap().contains("`code`"));
 
         // No browser means no callback: the call must not sit on the timeout.
         assert!(
@@ -2537,12 +2562,23 @@ mod tests {
             "the headless path blocked for {elapsed:?}"
         );
 
-        // The hand-off has to be readable by the next process.
-        let pending = pending_path(&path);
-        let stored: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&pending).unwrap()).unwrap();
-        assert_eq!(stored["flows"][0]["state"], parsed["state"]);
-        assert_eq!(stored["flows"][0]["code_verifier"], parsed["code_verifier"]);
+        // The hand-off has to be readable by the next process: the store
+        // keeps one flow with both secrets, which is what the resume path
+        // loads when the model comes back with the redirect URL.
+        let pending_file = pending_path(&path);
+        let store: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&pending_file).unwrap()).unwrap();
+        assert_eq!(
+            store["flows"].as_array().map(Vec::len),
+            Some(1),
+            "one pending flow: {store}"
+        );
+        assert!(
+            store["flows"][0]["state"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("codape-")),
+            "{store}"
+        );
     }
 
     /// A headless call with `wait_for_callback` binds the loopback port, saves
@@ -2756,9 +2792,10 @@ mod tests {
         )
         .await
         .unwrap();
-        let pending: serde_json::Value = serde_json::from_str(&pending_output.output).unwrap();
-        let state = pending["state"].as_str().unwrap();
-        let verifier = pending["code_verifier"].as_str().unwrap();
+        // The flow's secrets live on disk now, not in the echoed output.
+        let flow = pending_flow(&pending_path(&path), &endpoint);
+        let state = flow["state"].as_str().unwrap();
+        let verifier = flow["code_verifier"].as_str().unwrap();
 
         // Second call: paste what the browser landed on.
         let redirect_url = format!("http://localhost:8765/callback?code=the_code&state={state}");
@@ -2876,6 +2913,7 @@ mod tests {
             pending["auth_url"]
         );
 
+        let flow = pending_flow(&pending_path(&path), &issuer);
         let output = authenticate(
             ToolInput {
                 call_id: "2".into(),
@@ -2883,7 +2921,7 @@ mod tests {
                 arguments: serde_json::json!({
                     "server_url": issuer,
                     "code": "the_code",
-                    "code_verifier": pending["code_verifier"],
+                    "code_verifier": flow["code_verifier"],
                 }),
             },
             &path,
@@ -2988,6 +3026,7 @@ mod tests {
         );
 
         // Second call finishes the flow with a code.
+        let flow = pending_flow(&pending_path(&path), &base);
         let output = authenticate(
             ToolInput {
                 call_id: "2".into(),
@@ -2995,7 +3034,7 @@ mod tests {
                 arguments: serde_json::json!({
                     "server_url": base,
                     "code": "the_code",
-                    "code_verifier": pending["code_verifier"],
+                    "code_verifier": flow["code_verifier"],
                 }),
             },
             &path,
@@ -3112,7 +3151,10 @@ mod tests {
             Some(resource_url.as_str())
         );
 
-        let verifier = pending["code_verifier"].as_str().unwrap().to_string();
+        let verifier = pending_flow(&pending_path(&path), &resource_url)["code_verifier"]
+            .as_str()
+            .unwrap()
+            .to_string();
         authenticate(
             ToolInput {
                 call_id: "2".into(),
@@ -3239,7 +3281,10 @@ mod tests {
             "client_secret_basic"
         );
 
-        let verifier = pending["code_verifier"].as_str().unwrap().to_string();
+        let verifier = pending_flow(&pending_path(&path), &base)["code_verifier"]
+            .as_str()
+            .unwrap()
+            .to_string();
         authenticate(
             ToolInput {
                 call_id: "2".into(),
@@ -3346,7 +3391,10 @@ mod tests {
         .await
         .unwrap();
         let pending: serde_json::Value = serde_json::from_str(&pending.output).unwrap();
-        let verifier = pending["code_verifier"].as_str().unwrap().to_string();
+        let verifier = pending_flow(&pending_path(&path), &base)["code_verifier"]
+            .as_str()
+            .unwrap()
+            .to_string();
         authenticate(
             ToolInput {
                 call_id: "2".into(),
@@ -3493,7 +3541,10 @@ mod tests {
         .unwrap();
         let pending: serde_json::Value = serde_json::from_str(&pending.output).unwrap();
 
-        let verifier = pending["code_verifier"].as_str().unwrap().to_string();
+        let verifier = pending_flow(&pending_path(&path), &base)["code_verifier"]
+            .as_str()
+            .unwrap()
+            .to_string();
         authenticate(
             ToolInput {
                 call_id: "2".into(),

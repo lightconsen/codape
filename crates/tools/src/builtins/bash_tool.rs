@@ -109,8 +109,10 @@ impl BashTool {
     /// and that its first token is in the allowlist (if configured).
     fn validate_command(&self, command: &str) -> Result<(), ToolError> {
         if let Some(ref allowed) = self.allowed_commands {
-            // Reject common shell metacharacters that enable command injection
-            let forbidden = [';', '|', '&', '`', '$', '(', ')', '<', '>'];
+            // Reject shell metacharacters that enable command injection.
+            // A newline was missed: it is a command separator the same way
+            // `;` is, and `echo ok\nrm -rf ~` passed the filter.
+            let forbidden = [';', '|', '&', '`', '$', '(', ')', '<', '>', '\n', '\r'];
             if command.chars().any(|c| forbidden.contains(&c)) {
                 return Err(ToolError::InvalidInput {
                     message: "shell metacharacters are not permitted when an allowlist is active"

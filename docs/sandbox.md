@@ -444,9 +444,9 @@ sandbox keys are load errors. See `docs/hooks.md` for the settings shape.
 Enforcement matches the platform table above. On macOS the hook is wrapped in
 `sandbox-exec`; on Linux with `bwrap` it is wrapped in bubblewrap; on Linux
 without `bwrap` it is confined by Landlock when the kernel provides it. On
-Windows the hook engine creates its own child and has no AppContainer
-post-spawn attach step, so hooks are not confined there even though shell tools
-are. Where there is no hook filesystem isolation at all — Windows, or Linux
+Windows the hook engine attaches the AppContainer itself after spawn
+(`finish_windows_spawn`), so command hooks are confined there the same way
+shell tools are. Where there is no hook filesystem isolation at all — Linux
 with neither `bwrap` nor Landlock (or with `CODAPE_LANDLOCK=0`) — a gating hook
 (`PreToolUse`, `UserPromptSubmit`) fails closed with
 `HookError::SandboxUnavailable` rather than running unconfined, and a
@@ -582,12 +582,13 @@ does not go through the tool layer is not bound by them either.
 - Landlock hiding path existence. It denies access rights, not `stat`; a path
   outside the ruleset can still be observed to exist.
 - Path checks for processes that do not go through the tool layer.
-- Filesystem or network confinement for a `command` hook on Windows, or on
-  Linux with neither `bwrap` nor Landlock. On Windows the hook engine has no
-  AppContainer post-spawn attach step; the hook still gets the Job Object's
-  resource limits. There, a gating hook is denied rather than run unconfined; a
-  non-gating one runs with a warning. `CODAPE_HOOK_SANDBOX=0` and the per-hook
-  `sandbox.enabled: false` opt out deliberately.
+- Filesystem or network confinement for a `command` hook on Linux with
+  neither `bwrap` nor Landlock. There the hook still gets cgroup/`RLIMIT`
+  resource limits; a gating hook is denied rather than run unconfined, and a
+  non-gating one runs with a warning. `CODAPE_HOOK_SANDBOX=0` and the
+  per-hook `sandbox.enabled: false` opt out deliberately. On Windows the hook
+  engine attaches the AppContainer after its own spawn, so a `command` hook is
+  confined like a shell tool.
 
 ## Verifying the macOS guarantees
 
