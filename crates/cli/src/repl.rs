@@ -4003,13 +4003,7 @@ impl ReplLoop {
         // per call rather than being handed a table up front.
         let registry = Arc::new(registry);
         codape_tools::install_rule_exemptions(engine.permission_engine_mut(), &registry);
-        let checker = engine.permission_checker();
-        {
-            let mut checker = checker
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            checker.set_permission_classes(codape_tools::tool_permission_classes(&registry));
-        }
+        Self::install_permission_classes(engine.permission_checker(), &registry);
         let inner_executor = Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config()));
         let mut dispatcher = RegistryToolDispatcher::new(
             registry,
