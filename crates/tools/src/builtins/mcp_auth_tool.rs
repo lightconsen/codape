@@ -2353,7 +2353,6 @@ mod tests {
             .expect("a pending flow for the server")
     }
 
-    use super::*;
     use crate::context::ExecutionContext;
     use crate::tool::ToolContext;
     use std::collections::HashMap;
@@ -2782,7 +2781,7 @@ mod tests {
         let path = dir.path().join("mcp_tokens.json");
 
         // First call: no browser in tests, so this is the headless hand-off.
-        let pending_output = authenticate(
+        let _pending_output = authenticate(
             ToolInput {
                 call_id: "1".into(),
                 name: "McpAuth".into(),
@@ -3268,7 +3267,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let pending: serde_json::Value = serde_json::from_str(&pending.output).unwrap();
+        let _pending: serde_json::Value = serde_json::from_str(&pending.output).unwrap();
 
         // Registration happens before the hand-off is returned, because the
         // finishing call may run in another process.
@@ -3390,7 +3389,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let pending: serde_json::Value = serde_json::from_str(&pending.output).unwrap();
+        let _pending: serde_json::Value = serde_json::from_str(&pending.output).unwrap();
         let verifier = pending_flow(&pending_path(&path), &base)["code_verifier"]
             .as_str()
             .unwrap()
@@ -3539,7 +3538,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let pending: serde_json::Value = serde_json::from_str(&pending.output).unwrap();
+        let _pending: serde_json::Value = serde_json::from_str(&pending.output).unwrap();
 
         let verifier = pending_flow(&pending_path(&path), &base)["code_verifier"]
             .as_str()

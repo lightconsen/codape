@@ -451,7 +451,6 @@ mod tests {
         );
     }
 
-    #[test]
     /// A FIFO must be refused, not opened: `File::open` on a named pipe
     /// blocks until a writer appears, and a blocking worker stalled in
     /// `open` takes the executor with it. The stat happens first now, so
@@ -459,11 +458,11 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_fifo_is_refused_before_the_blocking_open() {
+        use std::os::unix::ffi::OsStrExt as _;
         use std::os::unix::fs::FileTypeExt;
 
         let dir = tempfile::tempdir().unwrap();
         let fifo = dir.path().join("pipe");
-        use std::os::unix::ffi::OsStrExt as _;
         // SAFETY: `mkfifo` on a fresh tempdir path, mode 0o600. It cannot
         // fail except by an environment error the unwrap reports.
         let path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
@@ -479,6 +478,7 @@ mod tests {
         }
     }
 
+    #[test]
     fn a_rejected_new_file_is_removed_through_the_parent_capability() {
         let root = tempfile::tempdir().unwrap();
         let target = root.path().join("new.txt");
