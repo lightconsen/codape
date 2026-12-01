@@ -44,7 +44,7 @@ keyring = { version = "4", optional = true }
 plist = "1.10"
 
 [target.'cfg(windows)'.dependencies]
-winreg = "0.55"
+winreg = "0.56"
 # Real DACL construction for the private token-file fallback. `std` has no ACL
 # API, and `icacls` is neither atomic nor locale-stable.
 windows-sys = { version = "0.59", features = [
