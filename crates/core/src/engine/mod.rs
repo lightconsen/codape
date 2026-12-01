@@ -2633,17 +2633,22 @@ impl QueryEngine {
         api_client: Box<dyn ApiClient>,
         model: ModelId,
         session: SessionState,
-        permission_engine: PermissionEngine,
+        mut permission_engine: PermissionEngine,
         event_tx: mpsc::UnboundedSender<EngineEvent>,
     ) -> Self {
         let config = CompactConfig::default();
+        let cost_tracker = SharedCostTracker::new(CostTracker::new());
+        // The LLM hooks fire inside this engine's permission flow; hand the
+        // run's tracker over so their calls are metered with everything else
+        // (the audit's P2-4). Hooks that call no model ignore it.
+        permission_engine.meter_llm_hooks(cost_tracker.clone());
         Self {
             api_client,
             model,
             fallback_model: None,
             reasoning_effort: None,
             session,
-            cost_tracker: SharedCostTracker::new(CostTracker::new()),
+            cost_tracker,
             interrupt: InterruptHandle::default(),
             permission_engine,
             event_tx,

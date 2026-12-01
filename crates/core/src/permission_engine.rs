@@ -80,6 +80,15 @@ pub trait PermissionHook: Send + Sync {
         request: &PermissionRequest,
         mode: crate::permissions::PermissionMode,
     ) -> Result<Option<PermissionResult>, PermissionRequestError>;
+
+    /// Hand the hook the owning engine's cost tracker, so the hook's own LLM
+    /// calls are metered into the run like every other request.
+    ///
+    /// The engine calls this once on every hook after construction. Only
+    /// hooks that call the model do anything with it; the default is a no-op.
+    fn meter_with(&self, cost: crate::cost::SharedCostTracker) {
+        let _ = cost;
+    }
 }
 
 /// Stores pending permission requests that await user response.
@@ -267,6 +276,16 @@ impl PermissionEngine {
     /// Register a permission hook.
     pub fn add_hook(&mut self, hook: Arc<dyn PermissionHook>) {
         self.hooks.push(hook);
+    }
+
+    /// Hand the run's cost tracker to every hook, so the hooks that call the
+    /// model meter their calls into the run (the audit's P2-4). The engine
+    /// calls this once after construction; hooks that call no model ignore
+    /// it.
+    pub fn meter_llm_hooks(&mut self, cost: crate::cost::SharedCostTracker) {
+        for hook in &self.hooks {
+            hook.meter_with(cost.clone());
+        }
     }
 
     /// Evaluate a permission request through the full pipeline.
@@ -564,7 +583,16 @@ pub struct NoOpPermissionHook;
 /// of the tool call and logs the explanation for downstream use.
 #[allow(missing_debug_implementations)]
 pub struct ExplainPermissionHook {
-    api_client: Box<dyn crate::api_client::ApiClient>,
+    /// The client, held behind a lock so `meter_with` can wrap it once: the
+    /// metering tracker arrives from the engine after construction, and the
+    /// wrap must not hold the lock across an await.
+    client: std::sync::Mutex<Option<Box<dyn crate::api_client::ApiClient>>>,
+    /// The owning engine's cost tracker, once handed over.
+    metering: std::sync::OnceLock<crate::cost::SharedCostTracker>,
+    /// Whether the client has been wrapped; reset-free, and only consumed
+    /// when a tracker is actually present, so a `meter_with` that lands after
+    /// an evaluate still takes effect on the next one.
+    metered: std::sync::atomic::AtomicBool,
     event_tx: Option<tokio::sync::mpsc::UnboundedSender<crate::types::EngineEvent>>,
 }
 
@@ -573,7 +601,9 @@ impl ExplainPermissionHook {
     #[must_use]
     pub fn new(api_client: Box<dyn crate::api_client::ApiClient>) -> Self {
         Self {
-            api_client,
+            client: std::sync::Mutex::new(Some(api_client)),
+            metering: std::sync::OnceLock::new(),
+            metered: std::sync::atomic::AtomicBool::new(false),
             event_tx: None,
         }
     }
@@ -585,14 +615,48 @@ impl ExplainPermissionHook {
         event_tx: tokio::sync::mpsc::UnboundedSender<crate::types::EngineEvent>,
     ) -> Self {
         Self {
-            api_client,
+            client: std::sync::Mutex::new(Some(api_client)),
+            metering: std::sync::OnceLock::new(),
+            metered: std::sync::atomic::AtomicBool::new(false),
             event_tx: Some(event_tx),
         }
+    }
+
+    /// The hook's client, metered if the engine handed a tracker over.
+    ///
+    /// The wrap happens here — synchronously, no lock held across an await —
+    /// by taking the inner client out, wrapping it, and putting it back. The
+    /// returned clone is what the call runs on.
+    fn metered_client(&self) -> Box<dyn crate::api_client::ApiClient> {
+        if let Some(cost) = self.metering.get()
+            && !self.metered.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let mut guard = self
+                .client
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(inner) = guard.take() {
+                *guard = Some(Box::new(crate::api_client::MeteredClient::new(
+                    inner,
+                    cost.clone(),
+                )));
+            }
+        }
+        self.client
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .expect("the client slot is always refilled")
+            .clone_box()
     }
 }
 
 #[async_trait]
 impl PermissionHook for ExplainPermissionHook {
+    fn meter_with(&self, cost: crate::cost::SharedCostTracker) {
+        let _ = self.metering.set(cost);
+    }
+
     async fn evaluate(
         &self,
         request: &PermissionRequest,
@@ -606,7 +670,7 @@ impl PermissionHook for ExplainPermissionHook {
             return Ok(None);
         }
         let explanation = crate::prompts::explain_permission(
-            self.api_client.as_ref(),
+            self.metered_client().as_ref(),
             &request.tool_name,
             &request.arguments,
         )
@@ -711,14 +775,47 @@ impl PermissionHook for BackgroundAgentDenyHook {
 /// - **caution** or **dangerous** → returns `None` (fall through to checker)
 #[allow(missing_debug_implementations)]
 pub struct AutoClassifierHook {
-    api_client: Box<dyn crate::api_client::ApiClient>,
+    /// The client, behind a lock so `meter_with` can wrap it once without
+    /// holding the lock across an await — same shape as
+    /// [`ExplainPermissionHook`].
+    client: std::sync::Mutex<Option<Box<dyn crate::api_client::ApiClient>>>,
+    metering: std::sync::OnceLock<crate::cost::SharedCostTracker>,
+    metered: std::sync::atomic::AtomicBool,
 }
 
 impl AutoClassifierHook {
     /// Create a new auto-classifier hook with the given API client.
     #[must_use]
     pub fn new(api_client: Box<dyn crate::api_client::ApiClient>) -> Self {
-        Self { api_client }
+        Self {
+            client: std::sync::Mutex::new(Some(api_client)),
+            metering: std::sync::OnceLock::new(),
+            metered: std::sync::atomic::AtomicBool::new(false),
+        }
+    }
+
+    /// The hook's client, metered if the engine handed a tracker over.
+    fn metered_client(&self) -> Box<dyn crate::api_client::ApiClient> {
+        if let Some(cost) = self.metering.get()
+            && !self.metered.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let mut guard = self
+                .client
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(inner) = guard.take() {
+                *guard = Some(Box::new(crate::api_client::MeteredClient::new(
+                    inner,
+                    cost.clone(),
+                )));
+            }
+        }
+        self.client
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .expect("the client slot is always refilled")
+            .clone_box()
     }
 }
 
@@ -732,6 +829,10 @@ const AUTO_CLASSIFIER_SYSTEM: &str = "You are a security classifier. Given a too
 
 #[async_trait]
 impl PermissionHook for AutoClassifierHook {
+    fn meter_with(&self, cost: crate::cost::SharedCostTracker) {
+        let _ = self.metering.set(cost);
+    }
+
     async fn evaluate(
         &self,
         request: &PermissionRequest,
@@ -747,7 +848,7 @@ impl PermissionHook for AutoClassifierHook {
         );
 
         let result = crate::orchestrator::run_lightweight_query(
-            self.api_client.as_ref(),
+            self.metered_client().as_ref(),
             AUTO_CLASSIFIER_SYSTEM,
             &user_prompt,
             32,
@@ -1303,6 +1404,87 @@ mod tests {
         assert!(result.is_none());
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         assert!(event_rx.try_recv().is_err());
+    }
+
+    /// The engine hands its cost tracker to the LLM hooks, so a hook's own
+    /// call is metered into the run like every other request — the audit's
+    /// P2-4. Unmetered, the hook's usage vanished: `/cost` and the
+    /// dollar-ceiling enforcement were short by whatever the hook spent.
+    #[tokio::test]
+    async fn the_explanation_hook_meters_its_call_into_the_run() {
+        use crate::api_client::{ApiClient, ApiResponse, StreamEvent};
+        use crate::cost::{CostTracker, SharedCostTracker};
+        use futures::Stream;
+        use std::pin::Pin;
+
+        #[derive(Clone)]
+        struct MockApiClient;
+
+        #[async_trait::async_trait]
+        impl ApiClient for MockApiClient {
+            fn clone_box(&self) -> Box<dyn ApiClient> {
+                Box::new(self.clone())
+            }
+
+            async fn create_message(
+                &self,
+                _system: &str,
+                _messages: &[serde_json::Value],
+                _model: &ModelId,
+                _max_tokens: u32,
+                _tools: &[ToolInfo],
+            ) -> Result<ApiResponse, crate::api_client::ApiError> {
+                Ok(ApiResponse {
+                    content: "could touch system files".into(),
+                    tool_calls: Vec::new(),
+                    usage: UsageSummary {
+                        input_tokens: 500,
+                        output_tokens: 50,
+                        cache_read_tokens: 0,
+                        cache_creation_tokens: 0,
+                    },
+                    stop_reason: "end_turn".into(),
+                    thinking: None,
+                    server_blocks: Vec::new(),
+                })
+            }
+
+            async fn create_message_streaming(
+                &self,
+                _system: &str,
+                _messages: &[serde_json::Value],
+                _model: &ModelId,
+                _max_tokens: u32,
+                _tools: &[ToolInfo],
+            ) -> Pin<Box<dyn Stream<Item = StreamEvent> + Send + 'static>> {
+                unreachable!("the explanation hook calls the blocking path")
+            }
+        }
+
+        let request = make_request("Bash");
+
+        // Unmetered: the hook runs but nothing lands in the tracker.
+        let unmetered = ExplainPermissionHook::new(Box::new(MockApiClient));
+        let _ = unmetered.evaluate(&request, PermissionMode::Default).await;
+        let tracker = SharedCostTracker::new(CostTracker::new());
+        assert_eq!(
+            tracker.session_usage().input_tokens,
+            0,
+            "without metering the hook's usage is invisible"
+        );
+
+        // Metered: the same hook, given the tracker, bills its call.
+        let hook = ExplainPermissionHook::new(Box::new(MockApiClient));
+        hook.meter_with(tracker.clone());
+        let _ = hook.evaluate(&request, PermissionMode::Default).await;
+        let usage = tracker.session_usage();
+        assert_eq!(usage.input_tokens, 500, "the hook's call is metered");
+        assert_eq!(usage.output_tokens, 50);
+
+        // A second evaluation bills again (the metered client persists).
+        let _ = hook.evaluate(&request, PermissionMode::Default).await;
+        let usage = tracker.session_usage();
+        assert_eq!(usage.input_tokens, 1000, "the second call is metered too");
     }
 
     #[tokio::test]
