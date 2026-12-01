@@ -1,7 +1,7 @@
 //! ToolSearch tool — search available tools by name/description.
 
 use crate::context::{ToolError, ToolOutput};
-use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
+use crate::tool::{Tool, ToolCapabilities, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
 
 /// Search for available tools by name or description.
@@ -33,6 +33,17 @@ impl Tool for ToolSearchTool {
             is_read_only: true,
             is_concurrency_safe: true,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
+        }
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: false,
+                read_only: true,
+                edits_paths: false,
+            }),
+            ..ToolCapabilities::default()
         }
     }
 

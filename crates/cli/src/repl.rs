@@ -4003,6 +4003,13 @@ impl ReplLoop {
         // per call rather than being handed a table up front.
         let registry = Arc::new(registry);
         codape_tools::install_rule_exemptions(engine.permission_engine_mut(), &registry);
+        let checker = engine.permission_checker();
+        {
+            let mut checker = checker
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            checker.set_permission_classes(codape_tools::tool_permission_classes(&registry));
+        }
         let inner_executor = Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config()));
         let mut dispatcher = RegistryToolDispatcher::new(
             registry,
@@ -11892,6 +11899,17 @@ impl ReplLoop {
     }
 
     /// Remove finished (cancelled or completed) background tasks from tracking.
+    /// Install the registry's declared permission classes into a checker.
+    fn install_permission_classes(
+        checker: std::sync::Arc<std::sync::Mutex<codape_core::permissions::PermissionChecker>>,
+        registry: &Arc<codape_tools::ToolRegistry>,
+    ) {
+        checker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_permission_classes(codape_tools::tool_permission_classes(registry));
+    }
+
     fn cleanup_finished_background_tasks(&mut self) {
         self.background
             .tasks

@@ -394,6 +394,11 @@ impl Tool for BashTool {
     /// with no slash in it, which the path-shaped fallback would not offer.
     fn capabilities(&self) -> crate::tool::ToolCapabilities {
         crate::tool::ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: true,
+                read_only: false,
+                edits_paths: false,
+            }),
             rule_content_field: Some(crate::tool::RuleContentField::Scalar("command")),
             // `run_in_background` is genuinely handled: the tool spawns the
             // child, returns a handle, and records the job before returning.

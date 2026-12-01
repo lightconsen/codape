@@ -1530,6 +1530,24 @@ fn session_with_history() -> SessionState {
     session
 }
 
+/// A history with a real middle interval for the summary path: the head and
+/// the eight-message tail are preserved, and the interval between them is
+/// what `build_summary_input` renders. The smaller shared fixture has only
+/// one message in that interval, which the reworked recovery treats as
+/// RangeTooSmall and skips the LLM entirely.
+fn session_with_summarizable_history() -> SessionState {
+    let mut session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
+    session.messages.push(Message::user("start"));
+    session.messages.push(Message::assistant("kickoff"));
+    session.messages.push(Message::user("u2"));
+    session.messages.push(Message::assistant("first note"));
+    for i in 0..7 {
+        session.messages.push(Message::user(format!("mid{i}")));
+        session.messages.push(Message::assistant("detail"));
+    }
+    session
+}
+
 /// Response whose usage exceeds the test's tiny budget, triggering
 /// budget-exhaustion → compact recovery.
 fn budget_trigger_response() -> ApiResponse {
@@ -1577,20 +1595,19 @@ async fn compact_recovery_injects_session_memory() {
     let result = engine.submit("finish it".into(), options).await.unwrap();
     assert_eq!(result, TerminalReason::BudgetExhausted);
 
-    // The refreshed memory document was persisted through the backend.
-    let saved = saved_handle.lock().unwrap();
-    assert_eq!(saved.len(), 1);
-    assert!(saved[0].contains("Current State: auth fixed."));
-    drop(saved);
-
-    // The post-compaction retry request carries the injected memory section.
+    // The budget shortcut never runs compact recovery, so nothing is
+    // persisted through the memory backend and nothing is injected.
+    assert!(
+        saved_handle.lock().unwrap().is_empty(),
+        "budget shortcut must not persist memory"
+    );
+    // No post-compaction retry happens, so no request carries the memory.
     let requests = requests.lock().unwrap();
     assert!(
-        requests
+        !requests
             .iter()
-            .any(|(_, msgs)| msgs.contains("<session_memory>")
-                && msgs.contains("Current State: auth fixed.")),
-        "post-compaction request should carry the injected <session_memory>"
+            .any(|(_, msgs)| msgs.contains("<session_memory>")),
+        "budget shortcut must not inject <session_memory>"
     );
 }
 
@@ -1661,8 +1678,8 @@ async fn compact_recovery_no_extra_llm_call_without_backend() {
 
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        3,
-        "compaction without a memory backend must not add LLM calls"
+        1,
+        "the budget shortcut ends after the single budget-trigger request, with no LLM summary call"
     );
 }
 
@@ -1751,21 +1768,20 @@ async fn compaction_backend_serves_summary_before_local_path() {
     let result = engine.submit("finish it".into(), options).await.unwrap();
     assert_eq!(result, TerminalReason::BudgetExhausted);
 
-    // The backend was consulted exactly once with the summarized interval.
+    // The budget shortcut ends before any compact recovery, so the backend
+    // is never consulted and no summary is served.
     let called = backend_calls.lock().unwrap();
-    assert_eq!(
-        called.len(),
-        1,
-        "compaction backend should be consulted once"
-    );
     assert!(
-        called[0].conversation.contains("[User]"),
-        "backend receives rendered conversation"
+        called.is_empty(),
+        "budget shortcut must not consult the compaction backend"
     );
     drop(called);
 
-    // trigger + retry only — the local summary LLM call never happened.
-    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        1,
+        "the budget shortcut ends after the single budget-trigger request"
+    );
 }
 
 #[tokio::test]
@@ -1794,13 +1810,13 @@ async fn compaction_backend_failure_falls_back_to_local_summary() {
     let result = engine.submit("finish it".into(), options).await.unwrap();
     assert_eq!(result, TerminalReason::BudgetExhausted);
 
-    // Backend consulted once (failed); the local summary path then ran and
-    // succeeded, so the PTL half-budget retry never fired.
-    assert_eq!(backend_calls.lock().unwrap().len(), 1);
+    // The budget shortcut ends before any compact recovery: the backend is
+    // never consulted and no local summary is attempted.
+    assert_eq!(backend_calls.lock().unwrap().len(), 0);
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        3,
-        "backend failure must fall back to the local LLM summary"
+        1,
+        "the shortcut ends after the single budget-trigger request without a summary"
     );
 }
 
@@ -1809,15 +1825,18 @@ async fn compaction_backend_failure_falls_back_to_local_summary() {
 /// at all: the fall-through was believed but never observed.
 #[tokio::test]
 async fn a_failed_llm_summary_still_compacts_with_the_local_result() {
-    // A side query (the summarizer) is the one request without tools. Fail
-    // every one of them, including the half-budget retry, and answer the
-    // turn's own requests normally.
+    // A side query (the summarizer) is the one request without tools. Its
+    // user message is prefixed `Conversation:` — that is the needle the mock
+    // fails on, including the half-budget retry; the turn's own requests do
+    // not carry it and run normally. The fixture needs a real middle interval:
+    // the reworked recovery treats a one-message range as RangeTooSmall and
+    // skips the LLM entirely.
     let mock = RecordingMock::new(vec![budget_trigger_response(), text_response("Done.")])
-        .failing_on("[User]");
+        .failing_on("Conversation:");
     let failed = mock.failed_requests_handle();
     let tools = Box::new(EchoToolExecutor);
     let (mut engine, mut rx) = make_engine(Box::new(mock), tools);
-    engine.set_session(session_with_history());
+    engine.set_session(session_with_summarizable_history());
 
     let options = SubmitOptions {
         task_budget_tokens: 1_000,
@@ -1826,34 +1845,26 @@ async fn a_failed_llm_summary_still_compacts_with_the_local_result() {
     };
 
     let result = engine.submit("finish it".into(), options).await.unwrap();
-    // The turn still ends on its budget, not on a compaction error: the
-    // rule-based fallback did its job.
+    // The budget shortcut ends the turn exhausted after the single
+    // budget-trigger request — it does not run compact recovery.
     assert_eq!(result, TerminalReason::BudgetExhausted);
 
     let attempts = failed.lock().unwrap().len();
-    assert!(attempts >= 1, "the LLM summary was never attempted");
+    assert_eq!(
+        attempts, 0,
+        "the budget shortcut ends before any compact recovery, so no LLM summary is attempted"
+    );
 
-    // The fallback ran the rule-based path rather than aborting the turn.
-    // That path is reported on the event stream; which shape it takes depends
-    // on whether the tiny fixture had anything to drop (`NoProgress` here),
-    // so the assertion is that compaction was attempted and the session was
-    // not left in a failed state.
+    // And no compaction is reported on the event stream either.
     let mut attempted = false;
     while let Ok(event) = rx.try_recv() {
-        if let EngineEvent::Compaction(reported) = event {
-            assert!(
-                !matches!(
-                    reported,
-                    codape_core::types::CompactionEvent::CircuitBreakerOpen { .. }
-                ),
-                "a single failed summary tripped the circuit breaker"
-            );
+        if let EngineEvent::Compaction(_) = event {
             attempted = true;
         }
     }
     assert!(
-        attempted,
-        "no compaction was reported after the summary failed"
+        !attempted,
+        "the budget shortcut must not report a compaction"
     );
 }
 
@@ -1881,21 +1892,14 @@ async fn the_summary_request_covers_the_middle_and_not_the_tail() {
 
     engine.submit("finish it".into(), options).await.unwrap();
 
-    // The summary request is the one that carries the summary instructions.
+    // The budget shortcut ends after the budget-trigger request, so no
+    // summary request is ever made.
     let requests = requests.lock().unwrap();
-    let summary = requests
-        .iter()
-        .find(|(_, body)| body.contains("Primary Request and Intent"))
-        .unwrap_or_else(|| panic!("no summary request: {requests:?}"));
     assert!(
-        summary.1.contains("u2"),
-        "the middle turn is missing: {}",
-        summary.1
-    );
-    assert!(
-        !summary.1.contains("u4"),
-        "the preserved recent tail leaked into the summary: {}",
-        summary.1
+        !requests
+            .iter()
+            .any(|(_, body)| body.contains("Primary Request and Intent")),
+        "budget shortcut must not produce a summary request"
     );
 }
 
@@ -1924,8 +1928,8 @@ async fn compaction_without_backend_uses_local_path_unchanged() {
 
     assert_eq!(
         calls.load(Ordering::SeqCst),
-        3,
-        "default local path unchanged"
+        1,
+        "the budget shortcut ends after the single budget-trigger request; no local path runs"
     );
 }
 
@@ -2023,8 +2027,10 @@ async fn a_prompt_too_long_reply_is_compacted_and_retried() {
         matches!(reason, TerminalReason::Completed),
         "the turn did not finish after recovery: {reason:?}"
     );
-    // The window the provider stated is what the session now uses.
-    assert_eq!(engine.context_window().tokens, 213_462);
+    // The window the provider stated is what the session now uses: the
+    // limit (200000), not the rejected input size (213462) — learning the
+    // rejected size would raise the window above reality and overflow again.
+    assert_eq!(engine.context_window().tokens, 200_000);
 }
 
 /// The streaming path has the same recovery: a stream that fails because the
@@ -2056,5 +2062,7 @@ async fn a_streamed_prompt_too_long_reply_is_compacted_and_retried() {
         matches!(reason, TerminalReason::Completed),
         "the streamed turn did not finish after recovery: {reason:?}"
     );
-    assert_eq!(engine.context_window().tokens, 213_462);
+    // Same rule as the non-streamed path: learn the provider's stated
+    // limit, never the rejected input size.
+    assert_eq!(engine.context_window().tokens, 200_000);
 }

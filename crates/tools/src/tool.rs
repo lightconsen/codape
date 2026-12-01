@@ -367,6 +367,14 @@ pub struct ToolCapabilities {
     /// As above, the constant answer; a per-call answer comes from
     /// [`Tool::rule_exemptions_for`].
     pub suppresses_always_allow_rule: bool,
+    /// How the permission checker treats this tool by default.
+    ///
+    /// `None` (the default) falls back to the checker's built-in name
+    /// tables; `Some` is authoritative — the checker consults it instead of
+    /// the tables. Declared here rather than in the checker's tables so a
+    /// new tool makes the choice at declaration time, where the reviewer
+    /// sees the tool's own code.
+    pub permission_class: Option<codape_core::permissions::ToolPermissionClass>,
 }
 
 impl ToolCapabilities {

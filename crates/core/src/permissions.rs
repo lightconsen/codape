@@ -117,7 +117,7 @@ pub type PlanModeSwitch = std::sync::Arc<dyn Fn(PlanModeRequest) -> PlanModeChan
 ///
 /// A session-wide approval is not a result of its own: once the user answers
 /// with `ConfirmationResponse::ApproveSession`, the checker records it with
-/// [`PermissionChecker::record_session_approval`] and later checks return
+/// [`PermissionChecker::record_session_rule`] and later checks return
 /// [`Self::Allow`]. In other words, the result always describes the current
 /// call and never caches a future decision.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -435,6 +435,28 @@ fn validate_path_glob(pattern: &str, raw: &str) -> Result<(), PermissionRulePars
 /// `rule_exemptions_for(input)` in `codape-tools`, and a session hands the
 /// engine a resolver that consults the registry (see
 /// [`PermissionEngine::set_rule_exemptions_resolver`](crate::permission_engine::PermissionEngine::set_rule_exemptions_resolver)).
+/// How a tool wants the permission checker to treat it by default.
+///
+/// Declared by the tool itself (the type lives here; the tools crate sets it
+/// on `ToolCapabilities`) and consulted by the checker *instead of* its
+/// hardcoded name tables. The audit's structural finding: three name tables
+/// (`dangerous_tools`, `is_tool_read_only`, `is_edit_tool`) decided whether
+/// a new tool was asked about, usable in plan mode, or auto-accepted by
+/// AcceptEdits — a tool that forgot to be listed was silently auto-allowed
+/// (LSP spawned arbitrary processes for months that way). A tool that
+/// declares nothing falls back to the tables for compatibility with hosts
+/// that never install declarations; every builtin tool declares.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct ToolPermissionClass {
+    /// The checker asks before this tool runs by default.
+    pub dangerous: bool,
+    /// The checker auto-allows this tool in plan mode.
+    pub read_only: bool,
+    /// AcceptEdits auto-accepts this tool.
+    pub edits_paths: bool,
+}
+
+/// Exemptions from whole-tool allow rules.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ToolRuleExemptions {
     /// A whole-tool allow rule does not approve this tool — the rule is not
@@ -750,6 +772,12 @@ pub struct PermissionChecker {
     /// checker has to introduce them; until then a tool's declared exemptions
     /// are inert.
     tool_exemptions: HashMap<String, ToolRuleExemptions>,
+    /// Per-tool capability classes, keyed by lowercased tool name.
+    ///
+    /// Installed by the host from the tool registry's descriptors; a tool
+    /// named here is judged by its declaration, one not named here falls
+    /// back to the built-in tables.
+    permission_classes: HashMap<String, ToolPermissionClass>,
     /// Roots reads stay inside: the working directory plus any `--add-dir`.
     ///
     /// The prompt-injection exfiltration chain starts with a read of a file
@@ -797,6 +825,7 @@ impl PermissionChecker {
                 "lsp".into(),
             ],
             tool_exemptions: HashMap::new(),
+            permission_classes: HashMap::new(),
             read_roots: Vec::new(),
             approved_read_dirs: HashSet::new(),
             approved_domains: HashSet::new(),
@@ -819,6 +848,20 @@ impl PermissionChecker {
             .into_iter()
             .map(|root| std::fs::canonicalize(&root).unwrap_or(root))
             .collect();
+    }
+
+    /// Install capability classes for the named tools (lowercase keys are
+    /// handled here — callers may pass the CamelCase names).
+    ///
+    /// A tool named here is judged by its declaration; tools absent from the
+    /// map fall back to the built-in tables.
+    pub fn set_permission_classes(
+        &mut self,
+        classes: impl IntoIterator<Item = (String, ToolPermissionClass)>,
+    ) {
+        for (name, class) in classes {
+            self.permission_classes.insert(name.to_lowercase(), class);
+        }
     }
 
     /// Declare a tool's exemptions from whole-tool allow rules.
@@ -1517,6 +1560,9 @@ impl PermissionChecker {
     #[must_use]
     pub fn is_dangerous_tool(&self, tool_name: &str) -> bool {
         let lower = tool_name.to_lowercase();
+        if let Some(class) = self.permission_classes.get(&lower) {
+            return class.dangerous;
+        }
         self.dangerous_tools
             .iter()
             .any(|t| t.eq_ignore_ascii_case(&lower))
@@ -1525,6 +1571,9 @@ impl PermissionChecker {
     /// Check if a tool edits local files.
     #[must_use]
     pub fn is_edit_tool(&self, tool_name: &str) -> bool {
+        if let Some(class) = self.permission_classes.get(&tool_name.to_lowercase()) {
+            return class.edits_paths;
+        }
         matches!(
             tool_name.to_lowercase().as_str(),
             "write" | "edit" | "multi_edit" | "notebook_edit" | "notebookedit"
@@ -1540,6 +1589,9 @@ impl PermissionChecker {
     /// this repository ships; they are kept for hosts that register one.
     #[must_use]
     pub fn is_tool_read_only(&self, tool_name: &str) -> bool {
+        if let Some(class) = self.permission_classes.get(&tool_name.to_lowercase()) {
+            return class.read_only;
+        }
         matches!(
             tool_name.to_lowercase().as_str(),
             "read"

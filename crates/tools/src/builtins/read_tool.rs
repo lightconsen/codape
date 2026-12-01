@@ -66,6 +66,11 @@ impl Tool for ReadTool {
 
     fn capabilities(&self) -> ToolCapabilities {
         ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: false,
+                read_only: true,
+                edits_paths: false,
+            }),
             // Read is the one tool that declares "no cap": it bounds its own
             // output (MAX_DISPLAY_CHARS) before returning, so a cap here would
             // only ever cut a string the tool already decided to hand over.

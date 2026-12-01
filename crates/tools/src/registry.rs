@@ -314,6 +314,20 @@ impl ToolRegistry {
     /// Sorting here rather than at each caller fixes every consumer at once:
     /// the model-facing listing, the `ToolSearch` results, and the cassette
     /// layer, which sorts by name for the same reason and so is unaffected.
+    /// Every registered tool, in registration order (baseline, gated,
+    /// internal, then dynamic MCP).
+    #[must_use]
+    pub(crate) fn all_tools(&self) -> Vec<BoxedTool> {
+        self.baseline
+            .values()
+            .cloned()
+            .chain(self.gated.values().cloned())
+            .chain(self.internal.values().cloned())
+            .chain(self.dynamic_mcp.read().values().cloned())
+            .collect()
+    }
+
+    /// Every tool's descriptor, sorted by name.
     #[must_use]
     pub fn all_descriptors(&self) -> Vec<ToolDescriptor> {
         let mcp = self.dynamic_mcp.read();
@@ -412,6 +426,27 @@ impl ToolRegistry {
 /// answer into a table is not enough: the engine has to be able to ask, per
 /// call, what this input makes of the tool. Without this call a tool's declared
 /// `ignores_whole_tool_allow_rule` / `suppresses_always_allow_rule` are inert.
+/// Install every registered tool's declared permission class into the
+/// checker.
+///
+/// The checker consumes declarations instead of its hardcoded name tables
+/// for the tools named here; tools absent from the registry fall back to the
+/// tables. Called beside [`install_rule_exemptions`] wherever the session
+/// wires a registry into a permission engine.
+pub fn tool_permission_classes(
+    registry: &Arc<ToolRegistry>,
+) -> std::collections::HashMap<String, codape_core::permissions::ToolPermissionClass> {
+    let mut classes = std::collections::HashMap::new();
+    for tool in registry.all_tools() {
+        let class = tool.capabilities().permission_class;
+        if let Some(class) = class {
+            classes.insert(tool.descriptor().name.to_lowercase(), class);
+        }
+    }
+    classes
+}
+
+/// Install the per-call rule exemptions resolver that reads the registry.
 pub fn install_rule_exemptions(
     engine: &mut codape_core::permission_engine::PermissionEngine,
     registry: &Arc<ToolRegistry>,

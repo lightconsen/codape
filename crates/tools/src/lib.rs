@@ -39,7 +39,9 @@ pub use dispatcher::{
 };
 pub use executor::{ExecutionConfig, ToolExecutor};
 pub use rate_limiter::{RATE_LIMITER_KEY, RateLimitConfig, RateLimiter};
-pub use registry::{ToolDenyRule, ToolNotFoundError, ToolRegistry, install_rule_exemptions};
+pub use registry::{
+    ToolDenyRule, ToolNotFoundError, ToolRegistry, install_rule_exemptions, tool_permission_classes,
+};
 pub use sandbox_policy::{default_sandbox_config, extend_with_roots, is_path_allowed};
 pub use task_store::{TASK_STORE_KEY, TaskRecord, TaskStatus, TaskStore};
 pub use todo_store::{TODO_STORE_KEY, TodoItem, TodoStatus, TodoStore};

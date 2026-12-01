@@ -54,6 +54,11 @@ impl Tool for PowerShellTool {
 
     fn capabilities(&self) -> crate::tool::ToolCapabilities {
         crate::tool::ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: true,
+                read_only: false,
+                edits_paths: false,
+            }),
             // Permission rules match the command, exactly as for Bash.
             rule_content_field: Some(crate::tool::RuleContentField::Scalar("command")),
             // As in Bash, the call's own `timeout` governs the call.

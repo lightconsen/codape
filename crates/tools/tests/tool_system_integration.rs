@@ -606,6 +606,78 @@ async fn read_only_tool_result_cached() {
     );
 }
 
+/// The capability declaration model: every builtin tool declares its
+/// permission class, and the checker consumes it. A class that disagrees
+/// with the checker's built-in tables would silently change behavior when
+/// the tables are removed — the two must agree while both exist.
+#[test]
+fn declared_permission_classes_match_the_checker_tables() {
+    use codape_core::permissions::{PermissionChecker, PermissionMode, ToolPermissionClass};
+
+    let registry = test_registry();
+    for name in [
+        codape_tools::platform_shell_tool(),
+        "Write",
+        "Edit",
+        "NotebookEdit",
+        "LSP",
+        "Read",
+        "Grep",
+        "Glob",
+        "ListDir",
+        "CurrentDir",
+        "ToolSearch",
+        "WebSearch",
+        "WebFetch",
+    ] {
+        let declared = registry
+            .get_tool(name)
+            .expect("registered")
+            .capabilities()
+            .permission_class;
+        let class = declared.unwrap_or_else(|| {
+            panic!("{name} must declare its permission class (the audit's \u{a7}6.1)")
+        });
+
+        // The checker's own verdict, from the tables.
+        let checker = PermissionChecker::new(PermissionMode::Default);
+        let table_dangerous = checker.is_dangerous_tool(name);
+        let table_read_only = checker.is_tool_read_only(name);
+        let table_edits = checker.is_edit_tool(name);
+
+        let expected = ToolPermissionClass {
+            dangerous: table_dangerous,
+            read_only: table_read_only,
+            edits_paths: table_edits,
+        };
+        assert_eq!(
+            class, expected,
+            "{name}: the declaration and the checker tables disagree"
+        );
+
+        // The checker consults the declaration: an empty-table checker with
+        // the class installed gives the same verdict as the table-carrying
+        // checker.
+        let mut bare = PermissionChecker::new(PermissionMode::Default);
+        bare.set_permission_classes([(name.to_lowercase(), class)]);
+        assert_eq!(
+            bare.is_dangerous_tool(name),
+            table_dangerous,
+            "{name}: declaration must drive the checker"
+        );
+        assert_eq!(
+            bare.is_tool_read_only(name),
+            table_read_only,
+            "{name}: declaration must drive the checker"
+        );
+        assert_eq!(
+            bare.is_edit_tool(name),
+            table_edits,
+            "{name}: declaration must drive the checker"
+        );
+    }
+}
+
 /// The cache is opt-in and the declaration matches the tool: fetching a URL
 /// is a function of its arguments, reading a file is not.
 #[test]

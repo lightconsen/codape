@@ -1,7 +1,7 @@
 //! NotebookEdit tool — edit cells in a Jupyter notebook.
 
 use crate::context::{ToolError, ToolOutput};
-use crate::tool::{Tool, ToolContext, ToolDescriptor, ToolInput, ToolTier};
+use crate::tool::{Tool, ToolCapabilities, ToolContext, ToolDescriptor, ToolInput, ToolTier};
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::io::{Read as _, Seek, SeekFrom};
@@ -64,6 +64,17 @@ impl Tool for NotebookEditTool {
             is_read_only: false,
             is_concurrency_safe: false,
             interrupt_behavior: crate::tool::InterruptBehavior::RunToCompletion,
+        }
+    }
+
+    fn capabilities(&self) -> ToolCapabilities {
+        ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: true,
+                read_only: false,
+                edits_paths: true,
+            }),
+            ..ToolCapabilities::default()
         }
     }
 

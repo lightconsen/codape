@@ -4004,6 +4004,12 @@ impl StartupOrchestrator {
                 codape_core::permission_engine::BackgroundAgentDenyHook,
             ));
             codape_tools::install_rule_exemptions(&mut permission_engine, &registry);
+            let permission_classes = codape_tools::tool_permission_classes(&registry);
+            permission_engine
+                .checker()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .set_permission_classes(permission_classes);
 
             let mut engine = codape_core::engine::QueryEngine::new(
                 api_client.clone_box(),

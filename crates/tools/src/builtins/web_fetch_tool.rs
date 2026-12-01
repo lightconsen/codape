@@ -145,6 +145,11 @@ impl Tool for WebFetchTool {
 
     fn capabilities(&self) -> ToolCapabilities {
         ToolCapabilities {
+            permission_class: Some(codape_core::permissions::ToolPermissionClass {
+                dangerous: false,
+                read_only: true,
+                edits_paths: false,
+            }),
             // The URL is the call's permission subject: a rule names the
             // host (`WebFetch(https://example.com/*)`), and the checker's
             // first-visit-per-domain gate reads it.
