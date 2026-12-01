@@ -89,6 +89,7 @@ pub struct NotificationSupport {
 /// handler take one borrow, and keeps the "is a permission dialog open?" pairs
 /// (`pending_confirmation` and the phase) in step: they are set and cleared
 /// together and a split between them is what a stuck dialog looks like.
+#[derive(Debug)]
 pub struct InteractiveLive {
     pub phase: InteractivePhase,
     /// A permission request that is on screen and still awaiting an answer.
