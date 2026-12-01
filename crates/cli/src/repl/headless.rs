@@ -1,0 +1,936 @@
+//! The headless run: `run_headless` and its supporting cast — the
+//! verification pass that re-reads a deliverable with fresh eyes, the
+//! working-tree diff it reviews, the event drain that turns engine events
+//! into output text, and the final-output shaping a caller prints.
+//! Split out of the REPL monolith (6.5).
+
+use anyhow::Result;
+use codape_core::types::EngineEvent;
+
+use crate::session_resume;
+
+use super::ReplLoop;
+use super::ui_actions::protocol_frame;
+impl super::ReplLoop {
+    pub async fn run_headless(&mut self, prompt: &str) -> Result<String> {
+        if let Some(error) = self.setup_error.as_deref() {
+            return Err(anyhow::anyhow!("{error}"));
+        }
+
+        self.start_artifact_serving().await;
+        // Headless starts used to leave a previous session's stale "running"
+        // records alone. Settle them and report on stderr: stdout carries the
+        // answer (or the protocol stream) and must not gain a banner.
+        for notification in self.background_job_notifications() {
+            tracing::info!("{notification}");
+            eprintln!("{notification}");
+        }
+        if let Some(monitors) = self.plugins.monitors.clone() {
+            match crate::plugin_monitors::PluginMonitorSupervisor::start(
+                &monitors,
+                std::path::Path::new(&self.cwd),
+            ) {
+                Ok(supervisor) => self.plugins.supervisor = Some(supervisor),
+                Err(error) => tracing::warn!(%error, "plugin monitors were not started"),
+            }
+        }
+        let mut result = self.run_headless_turn(prompt).await;
+        result = self.continue_until_artifacts(result, prompt).await;
+
+        // Mod submissions become ordinary turns after the person's turn. The
+        // same loop guard as the interactive path applies: submit what was
+        // queued, up to three consecutive auto-turns and eight messages, then
+        // stop. `plan_mod_drain` also reports a drop instead of draining a
+        // backlog forever.
+        if let Ok(first) = &result {
+            let mut output = first.clone();
+            let mut failure = None;
+            let mut pending: std::collections::VecDeque<String> =
+                self.mods.submit_queue.take().into();
+            let mut auto_turns = 0usize;
+            let mut submitted = 0usize;
+            loop {
+                pending.extend(self.mods.submit_queue.take());
+                let mut submissions = Vec::new();
+                for action in plan_mod_drain(&mut pending, auto_turns, submitted) {
+                    match action {
+                        ModDrainAction::Submit(text) => submissions.push(text),
+                        ModDrainAction::Notice(text) => {
+                            tracing::warn!("{text}");
+                            eprintln!("{text}");
+                        }
+                    }
+                }
+                let Some(next) = submissions.first().cloned() else {
+                    break;
+                };
+                for extra in submissions.into_iter().skip(1).rev() {
+                    pending.push_front(extra);
+                }
+                auto_turns += 1;
+                submitted += 1;
+                let marker = format!(
+                    "[mod] Auto-submitted turn {auto_turns}/{MAX_AUTO_MOD_TURNS} \
+                     from a queued message"
+                );
+                tracing::info!("{marker}");
+                eprintln!("{marker}");
+                match self.run_headless_turn(&next).await {
+                    Ok(more) => {
+                        if !more.is_empty() {
+                            if !output.is_empty() && !output.ends_with('\n') {
+                                output.push('\n');
+                            }
+                            output.push_str(&more);
+                        }
+                    }
+                    Err(error) => {
+                        failure = Some(error);
+                        break;
+                    }
+                }
+            }
+            result = failure.map_or(Ok(output), Err);
+        }
+
+        // `--verify-on-finish`: after the task's own turn, read the working
+        // tree back against the task and repair once if the review finds a
+        // problem. A run that already failed stays failed: there is nothing
+        // to review, and its error is the result.
+        if self.options.verify_on_finish && result.is_ok() {
+            let answer = result.unwrap_or_default();
+            match self.run_verification_pass(prompt).await {
+                Ok(report) => result = Ok(join_verification_report(&answer, &report)),
+                // The review is advisory. Losing the delivered answer because
+                // the review turn hit an API error would be worse than
+                // reporting the answer without a review.
+                Err(error) => {
+                    tracing::warn!(%error, "verification pass did not finish");
+                    eprintln!("verification pass did not finish: {error}");
+                    result = Ok(answer);
+                }
+            }
+        }
+
+        // The session is over: this is the only hook that runs after the last
+        // turn, so a session record is written here rather than from the
+        // command that happened to end it. The engine latches, so the
+        // interactive exit path and an interrupt cannot fire it a second time.
+        if let Some(engine) = self.session.engine.as_ref() {
+            let reason = if result.is_ok() { "completed" } else { "error" };
+            engine.fire_session_end_hook(reason).await;
+        }
+
+        // Headless runs used to leave no transcript behind, so `--print`
+        // sessions could not be resumed or found by `/resume`. Persist what
+        // the turn produced; slash-command-only runs are covered too.
+        self.persist_headless_session();
+        if let Some(mut supervisor) = self.plugins.supervisor.take() {
+            supervisor.stop().await;
+        }
+        self.stop_artifact_serving().await;
+        result
+    }
+
+    /// Run the `--verify-on-finish` review, repairing once if it fails.
+    ///
+    /// The review is an ordinary turn in the same session, so it has the
+    /// conversation and the tools: it can run the covering test instead of
+    /// reasoning about it. It asks the questions a run that changed a public
+    /// call convention and then rewrote the failing specs never asked: which
+    /// test covers the behavior, is it green, did the call convention change,
+    /// and were tests edited to agree with the code.
+    pub async fn run_verification_pass(&mut self, task: &str) -> Result<String> {
+        use std::fmt::Write as _;
+
+        const REPAIR_REPORT_LIMIT: usize = 8 * 1024;
+
+        let diff = self.working_tree_diff();
+        let prompt = verification_prompt(task, &diff);
+        let report = self.run_headless_turn(&prompt).await?;
+        if !verification_failed(&report, &diff) {
+            return Ok(report);
+        }
+        // One repair turn, then a second review. A run that needed the repair
+        // should not report the verdict it just fixed, and a run that ignored
+        // the report keeps the second verdict in its text.
+        let repair = format!(
+            "The verification pass found a problem with the working tree:\n\n{}\n\n\
+             Fix the cause in the code, not in the test: restore any test the diff changed \
+             to fit the code, keep the existing call convention unless every caller agrees \
+             on the new one, and restore any observable property the diff dropped unless the \
+             task explicitly asks for it to change. Run the covering test again. If the review \
+             reported `COVERAGE: NONE`, add the smallest test that pins the behavior the task \
+             asks for: derive its expected values from the task and from what the code did \
+             before the change, run it, and fix the code if it fails. State what you changed.",
+            truncate_on_char_boundary(report.trim(), REPAIR_REPORT_LIMIT),
+        );
+        let mut text = report;
+        match self.run_headless_turn(&repair).await {
+            Ok(note) => {
+                text.push_str("\n\nRepair turn:\n");
+                text.push_str(note.trim());
+            }
+            Err(error) => {
+                let _ = write!(text, "\n\n(repair turn did not finish: {error})");
+                return Ok(text);
+            }
+        }
+        let prompt = verification_prompt(task, &self.working_tree_diff());
+        match self.run_headless_turn(&prompt).await {
+            Ok(second) => {
+                text.push_str("\n\nSecond review:\n");
+                text.push_str(second.trim());
+            }
+            Err(error) => {
+                let _ = write!(text, "\n\n(second review did not finish: {error})");
+            }
+        }
+        Ok(text)
+    }
+
+    /// A bounded view of the working tree for the review.
+    ///
+    /// Untracked paths are listed rather than diffed, because `git diff` does
+    /// not show them and a new file is exactly the change a review must see.
+    pub fn working_tree_diff(&self) -> String {
+        const LIMIT: usize = 48 * 1024;
+        // The hardened command: the review runs `git` on a checkout the
+        // session may not have created, and the hardening table is what
+        // keeps a repo-set `core.fsmonitor` or `diff.external` from running
+        // a program of the checkout's choosing with the user's authority.
+        // `--no-ext-diff --no-textconv` stops the `.gitattributes` route
+        // (`diff.<driver>.textconv` can point anywhere); `-c
+        // safe.directory=<cwd>` keeps the container-checkout read working
+        // without the wildcard's blanket waiver.
+        let safe = format!("safe.directory={}", self.cwd);
+        let runs: [(&str, Vec<&str>); 3] = [
+            (
+                "git status --porcelain",
+                vec!["-c", &safe, "--no-optional-locks", "status", "--porcelain"],
+            ),
+            (
+                "git diff --stat",
+                vec![
+                    "-c",
+                    &safe,
+                    "diff",
+                    "--no-ext-diff",
+                    "--no-textconv",
+                    "--stat",
+                ],
+            ),
+            (
+                "git diff",
+                vec!["-c", &safe, "diff", "--no-ext-diff", "--no-textconv"],
+            ),
+        ];
+        let mut out = String::new();
+        for (label, args) in runs {
+            let output = match codape_core::git_hardening::git_command()
+                .args(&args)
+                .current_dir(&self.cwd)
+                .output()
+            {
+                Ok(output) => output,
+                Err(error) => return format!("(git could not be run: {error})"),
+            };
+            if !output.status.success() {
+                continue;
+            }
+            let text = String::from_utf8_lossy(&output.stdout);
+            let text = text.trim_end();
+            if text.is_empty() {
+                continue;
+            }
+            out.push_str("### ");
+            out.push_str(label);
+            out.push('\n');
+            out.push_str(text);
+            out.push_str("\n\n");
+        }
+        if out.is_empty() {
+            return "(no diff was available: the working tree has no changes, or this is \
+                    not a git repository)"
+                .to_string();
+        }
+        if out.len() > LIMIT {
+            let end = truncate_on_char_boundary(&out, LIMIT).len();
+            out.truncate(end);
+            out.push_str("\n(diff truncated)\n");
+        }
+        out
+    }
+
+    /// Write the transcript and index entry for a headless session.
+    pub fn persist_headless_session(&self) {
+        if self.options.no_persistence {
+            return;
+        }
+        let Some(engine) = self.session.engine.as_ref() else {
+            return;
+        };
+        let session = engine.session();
+        if session.messages.is_empty() {
+            return;
+        }
+        let session_id = session.session_id.to_string();
+        let store = codape_memory::transcript::TranscriptStore::new(
+            session_resume::transcript_dir(&self.cwd),
+        );
+        if let Err(error) = store.rewrite(&session_id, &session.messages) {
+            tracing::warn!(%error, "headless transcript was not written");
+            return;
+        }
+        session_resume::index_saved_session(
+            &self.cwd,
+            &session_id,
+            session.title.as_deref(),
+            &session.messages,
+        );
+        session_resume::index_session_usage(
+            &self.cwd,
+            &session_id,
+            session.cost_usd,
+            i64::try_from(
+                session.usage.input_tokens
+                    + session.usage.output_tokens
+                    + session.usage.cache_read_tokens
+                    + session.usage.cache_creation_tokens,
+            )
+            .unwrap_or(i64::MAX),
+        );
+    }
+
+    /// Send a finished headless run back to work when its deliverable is
+    /// missing.
+    ///
+    /// A headless run has nobody to look at the result. The model can spend
+    /// the whole budget building the right pipeline and stop one step short of
+    /// writing the file — a search that leaves only scratch files scores the
+    /// same as no work at all. The check is only as good as the paths it was
+    /// given (`--require-artifact`, or the paths the request names), and the
+    /// continuation is capped: a model that will not produce the artifact in
+    /// three tries will not produce it in ten.
+    pub async fn continue_until_artifacts(
+        &mut self,
+        mut result: Result<String>,
+        prompt: &str,
+    ) -> Result<String> {
+        /// How many times a finished run is sent back for a missing artifact.
+        const MAX_ARTIFACT_CONTINUATIONS: usize = 3;
+
+        if prompt.starts_with('/') {
+            return result;
+        }
+        let mut continuations = 0;
+        loop {
+            let Ok(_) = &result else {
+                return result;
+            };
+            let missing = self.missing_required_artifacts();
+            if missing.is_empty() || continuations >= MAX_ARTIFACT_CONTINUATIONS {
+                return result;
+            }
+            continuations += 1;
+            let reminder = format!(
+                "The turn ended, but the request's deliverable is still missing: {}. Produce it \
+                 now from what you already have: write the best version that meets the stated \
+                 format to that path, then confirm it exists and is not empty. Do not start a new \
+                 search or change approach.",
+                missing.join("; ")
+            );
+            tracing::info!(
+                missing = ?missing,
+                attempt = continuations,
+                "headless turn ended without the required artifact"
+            );
+            eprintln!("{reminder}");
+            result = self.run_headless_turn(&reminder).await;
+        }
+    }
+
+    pub async fn run_headless_turn(&mut self, prompt: &str) -> Result<String> {
+        if prompt.starts_with('/') {
+            // Slash commands go through the same dispatch the interactive
+            // non-TUI path uses. That dispatch owns the built-ins which change
+            // the session — `/clear` clears, `/compact` compacts, `/model`
+            // switches — and keeping a second, shorter copy of that list here
+            // is how headless came to report commands it never actually ran.
+            let mut buffer: Vec<u8> = Vec::new();
+            self.execute_command(prompt, &mut buffer).await?;
+            // A prompt command (a Markdown file in `.codape/commands/`) is a
+            // template for a turn. Running it and stopping would print the
+            // expansion and never ask the model, which is the one thing the
+            // file exists to do.
+            if let Some(expanded) = self.session.effects.pending_submit_prompt.take() {
+                if self.session.engine.is_none() {
+                    return Err(anyhow::anyhow!(
+                        "No QueryEngine configured. Set ANTHROPIC_API_KEY or run `codape --api-key <key>`"
+                    ));
+                }
+                let answer = self.submit_prompt(&expanded, true).await;
+                let head = String::from_utf8_lossy(&buffer);
+                return Ok(if head.trim().is_empty() {
+                    answer
+                } else {
+                    format!("{head}{answer}")
+                });
+            }
+            return Ok(String::from_utf8_lossy(&buffer).into_owned());
+        }
+
+        if self.session.engine.is_none() {
+            return Err(anyhow::anyhow!(
+                "No QueryEngine configured. Set ANTHROPIC_API_KEY or run `codape --api-key <key>`"
+            ));
+        }
+
+        // A headless run has no event loop to drain the shared watcher, so it
+        // starts one for exactly this turn and stops it before returning.
+        // `SessionStart` is fired first: its `watchPaths` have to be known
+        // before the watcher starts, and the turn's own lazy call then no-ops.
+        #[cfg(feature = "hot-reload")]
+        let watcher = self.spawn_headless_file_watcher().await;
+
+        // Route to the QueryEngine rather than a placeholder.
+        let output = self.submit_prompt(prompt, true).await;
+
+        #[cfg(feature = "hot-reload")]
+        if let Some(watcher) = watcher {
+            watcher.stop().await;
+        }
+
+        Ok(output)
+    }
+
+    /// Drain pending events from the event channel, appending text deltas to
+    /// the output.
+    /// Drain events that arrived before the turn, framing them for a host.
+    ///
+    /// A mod's `SessionStart` UI is emitted before `submit_prompt` reaches its
+    /// turn loop; draining it without the sink would silently drop the
+    /// `mod_ui` frame while still appending the rendered block to the answer.
+    pub fn drain_events_with_sink(
+        &mut self,
+        output: &mut String,
+        protocol: &mut Option<codape_events::MessageSink<Box<dyn std::io::Write + Send + Sync>>>,
+        session_id: &str,
+    ) {
+        self.drain_events_inner(output, protocol.as_mut(), session_id);
+    }
+
+    #[cfg(test)]
+    pub fn drain_events(&mut self, output: &mut String) {
+        self.drain_events_inner(output, None, "");
+    }
+
+    pub fn drain_events_inner(
+        &mut self,
+        output: &mut String,
+        mut protocol: Option<
+            &mut codape_events::MessageSink<Box<dyn std::io::Write + Send + Sync>>,
+        >,
+        session_id: &str,
+    ) {
+        // Collect first: recording needs `&mut self`, while the receiver
+        // borrows `self.session.event_rx`.
+        let events: Vec<EngineEvent> = self
+            .session
+            .event_rx
+            .as_mut()
+            .map(|rx| std::iter::from_fn(|| rx.try_recv().ok()).collect())
+            .unwrap_or_default();
+        for event in events {
+            self.record_engine_event_telemetry(&event);
+            if let Some(sink) = protocol.as_mut()
+                && let Some(frame) =
+                    protocol_frame(&event, session_id, self.options.verbose_tool_input)
+                && let Err(error) = sink.emit(&frame)
+            {
+                tracing::warn!("could not write a protocol frame: {error}");
+            }
+            match event {
+                EngineEvent::TextDelta(delta) => output.push_str(&delta),
+                EngineEvent::ModUi(elements) => append_mod_ui_block(output, &elements),
+                // Everything else, panels included, is a surface's business.
+                // A panel in particular is a slot the host keeps on screen;
+                // this run has no surface, so there is nothing to update.
+                // Saying so would put a frame of noise in the middle of the
+                // answer for a mod that works perfectly well in the TUI.
+                _ => {}
+            }
+        }
+        self.drain_agent_observable_events();
+    }
+}
+
+/// Attach a session's accumulated usage to a closing `result` frame.
+///
+/// The frame's shape is upstream of this crate ([`ResultFrame::data`] is
+/// flattened), so nothing needed to change to add it — which is why its
+/// absence went unnoticed for so long: hosts were reading a field that no
+/// producer wrote. `total_cost_usd` is omitted rather than guessed when a
+/// model has no known price; see [`CostTracker::known_total_cost`].
+///
+/// [`CostTracker::known_total_cost`]: codape_core::cost::CostTracker::known_total_cost
+pub fn attach_usage_to_frame(
+    frame: &mut codape_events::ResultFrame,
+    tracker: &codape_core::cost::SharedCostTracker,
+) {
+    frame
+        .data
+        .insert("usage".to_string(), usage_json(&tracker.session_usage()));
+    if let Some(cost) = tracker.known_total_cost() {
+        frame
+            .data
+            .insert("total_cost_usd".to_string(), serde_json::json!(cost));
+    }
+}
+
+/// Attach this submit's provider and tool time to a closing `result` frame.
+///
+/// `duration_ms` on the frame already says how long the submit took; it says
+/// nothing about where the time went. Two numbers that add up to no more than
+/// it do, and they are the difference between "the model is slow" and "the
+/// tools are slow" — the question a benchmark asks when one harness finishes a
+/// task in half the wall clock.
+///
+/// Only these two. `duration_ms` also covers context building, hooks,
+/// compaction and the gap between turns, so subtracting them leaves an
+/// "everything else" figure that is not an attributable cost.
+pub fn attach_timing_to_frame(
+    frame: &mut codape_events::ResultFrame,
+    tracker: &codape_core::cost::SharedCostTracker,
+    turns_before: u32,
+) {
+    // `timing` sums the completed turns' history *and* the turn in progress.
+    // The progress half matters here and nowhere else: this frame is written
+    // for a turn that never reached `end_turn`, so summing history alone
+    // reported `model_ms: 0` / `tool_ms: 0` for a run that had been going for
+    // half an hour.
+    let (model_ms, tool_ms) = tracker.timing(turns_before);
+    frame
+        .data
+        .insert("model_ms".to_string(), serde_json::json!(model_ms));
+    frame
+        .data
+        .insert("tool_ms".to_string(), serde_json::json!(tool_ms));
+}
+
+/// The `usage` object a `result` frame carries.
+///
+/// Field names follow the reference: `input_tokens` and `output_tokens` are
+/// what the provider billed, and the two cache fields mean what they mean
+/// there — Anthropic reports only the uncached portion as `input_tokens`, so
+/// the four together are the request. A consumer that wants one number wants
+/// [`UsageSummary::prompt_tokens`](codape_core::types::UsageSummary::prompt_tokens)
+/// plus the output count, which is what `format_summary` prints.
+///
+/// Both spellings of the cache keys go out. The reference uses the long form;
+/// this repository's own consumers (`bridge_launcher`, the SWE-bench runner)
+/// accept either, and a host written against one of them should not have to
+/// break because the other was chosen here.
+pub fn usage_json(usage: &codape_core::types::UsageSummary) -> serde_json::Value {
+    serde_json::json!({
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "cache_read_input_tokens": usage.cache_read_tokens,
+        "cache_creation_input_tokens": usage.cache_creation_tokens,
+        "cache_read_tokens": usage.cache_read_tokens,
+        "cache_creation_tokens": usage.cache_creation_tokens,
+    })
+}
+
+/// Build the one closing `result` for a turn that never reached its normal exit.
+///
+/// Two paths write such a frame: a signal that stops the turn mid-flight, and
+/// a turn task that ended without handing its engine back. Both are the one
+/// place the run's spend can still be reported, and both used to report none
+/// of it — along with a hardcoded `num_turns: 1`. Building the frame here
+/// keeps the two from drifting: the second path was fixed only because it
+/// differed from the first, and a third copy would differ again.
+///
+/// The turn count is passed as the counter and its starting value rather than
+/// as a finished number, so that no call site *can* supply a literal. The
+/// hardcoded `1` was not a slip at one site — it was a shape that invited one,
+/// and the same frame was written twice with the same wrong number.
+#[allow(clippy::too_many_arguments)]
+pub fn unfinished_result_frame(
+    session_id: &str,
+    subtype: &str,
+    elapsed: std::time::Duration,
+    turn_counter: &codape_core::engine::TurnCounter,
+    turns_before: u32,
+    cost_tracker: Option<&codape_core::cost::SharedCostTracker>,
+    message: &str,
+) -> codape_events::ResultFrame {
+    let mut frame = codape_events::ResultFrame::error(
+        session_id.to_string(),
+        subtype,
+        u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        turn_counter.consumed_since(turns_before),
+    );
+    frame.data.insert(
+        "error".to_string(),
+        serde_json::Value::String(message.to_string()),
+    );
+    // The turn in progress has no history entry, so `timing_since` alone
+    // reports zero for a run that had been going for half an hour.
+    if let Some(tracker) = cost_tracker {
+        attach_usage_to_frame(&mut frame, tracker);
+        attach_timing_to_frame(&mut frame, tracker, turns_before);
+    }
+    frame
+}
+
+/// Write the one closing `result` for a turn a signal cut short.
+///
+/// The turn never reaches its normal exit, so nothing else will write this
+/// frame; leaving it unwritten is what makes a timed-out run look like a crash
+/// to whoever reads the stream. `interrupted` is its own subtype rather than
+/// `error_during_execution` because nothing failed — the run was stopped from
+/// outside, and its container state is a partial answer.
+pub fn write_interrupted_result(
+    protocol: &mut Option<codape_events::MessageSink<Box<dyn std::io::Write + Send + Sync>>>,
+    session_id: &str,
+    elapsed: std::time::Duration,
+    turn_counter: &codape_core::engine::TurnCounter,
+    turns_before: u32,
+    cost_tracker: Option<&codape_core::cost::SharedCostTracker>,
+    message: &str,
+) {
+    let Some(sink) = protocol.as_mut() else {
+        return;
+    };
+    let turn = sink.begin_turn(session_id.to_string());
+    let frame = unfinished_result_frame(
+        session_id,
+        codape_events::protocol::result_subtype::INTERRUPTED,
+        elapsed,
+        turn_counter,
+        turns_before,
+        cost_tracker,
+        message,
+    );
+    if let Err(error) = turn.emit_turn_complete(frame) {
+        tracing::warn!("could not write the interrupted result: {error}");
+    }
+}
+
+/// Append a rendered mod UI block to a headless turn's output.
+///
+/// Headless runs have no transcript pane; the block joins the turn's output
+/// rather than being printed live from the event loop. A blank line separates
+/// it from model text when the preceding output did not end with one.
+pub fn append_mod_ui_block(output: &mut String, elements: &[codape_core::ui_protocol::UiElement]) {
+    let rendered = codape_ui::mod_elements::render_mod_ui_text(
+        elements,
+        codape_ui::mod_elements::MOD_UI_DEFAULT_WIDTH,
+    );
+    if rendered.is_empty() {
+        return;
+    }
+    if !output.is_empty() && !output.ends_with('\n') {
+        output.push('\n');
+    }
+    output.push_str(&rendered);
+    output.push('\n');
+}
+
+/// The review turn's instruction for `--verify-on-finish`.
+///
+/// The questions are the ones whose answers separated the two harnesses on
+/// the same failing tasks: a run that could name the covering test and see it
+/// green, and that would not change a call convention, reached the accepted
+/// fix; a run that omitted them rewrote the specs instead.
+pub fn verification_prompt(task: &str, diff: &str) -> String {
+    format!(
+        "Verification pass. The task below was just worked on in this session, and the \
+         working tree holds the result. Review it before it is reported. Use the tools: read \
+         the diff, locate the test that covers the changed behavior, and run it unfiltered.\n\n\
+         Answer each question on its own line, starting with its number:\n\
+         1. Which test file and test name cover the behavior the task asked to change? If none \
+         does, say so.\n\
+         2. Is that test green in the working tree, run the way the repository runs it? Quote \
+         the summary line.\n\
+         3. Did the change alter how an existing function or method is called — its arity, \
+         argument types, or what an argument means? If it did, do all callers and tests still \
+         use the original convention?\n\
+         4. Does the diff modify or delete a test to make it match the new code? If so, that \
+         is a failure: restore the test's own assertions.\n\
+         5. For the input in the task and the edge cases next to it, list the observable \
+         properties of the output before and after the change (base, sign and prefix, case, \
+         digit separators, width and padding, ordering). The task authorizes changing only the \
+         property it complains about; does the diff change or drop any other property? If the \
+         changed path is gated by a flag, locale, mode, encoding, or format spec, exercise at \
+         least one non-default value with the feature on: the default may be a no-op.\n\n\
+         Then give the test that covers the behavior on its own line, exactly one of:\n\
+         `COVERAGE: <test file>::<test name>` or `COVERAGE: NONE`.\n\
+         Write `COVERAGE: NONE (no test harness)` only when the repository has no test harness.\n\n\
+         If any answer shows a problem, fix the code now — not the test — and say what you \
+         changed. A passing verdict with `COVERAGE: NONE` is valid only when the diff changes no \
+         code. Do not add documentation or unrelated polish. End with exactly one line: \
+         `VERIFICATION: PASS` or `VERIFICATION: FAIL: <reason>`.\n\n\
+         Task:\n{task}\n\nWorking tree:\n{diff}"
+    )
+}
+
+/// Whether a review reported a problem or failed to establish coverage.
+///
+/// The review already knows when no test covers the changed behavior; before
+/// this gate it could say so and still end with `VERIFICATION: PASS`, because
+/// the verdict was the only thing read. A code diff with `COVERAGE: NONE` (or
+/// no coverage line at all) is not a verified fix, so it gets the same repair
+/// turn as an explicit failure. Test-only and documentation-only diffs are
+/// exempt: there is no code behavior for a test to cover.
+pub fn verification_failed(report: &str, diff: &str) -> bool {
+    report.contains("VERIFICATION: FAIL")
+        || (coverage_is_unproven(report) && diff_touches_code(diff))
+}
+
+/// Whether the report leaves the covering test unnamed or says there is none.
+///
+/// `COVERAGE: NONE (no test harness)` is the explicit exemption for
+/// repositories with no tests to run.
+pub fn coverage_is_unproven(report: &str) -> bool {
+    let line = report.lines().rev().find_map(|line| {
+        let line = line.trim().trim_matches('`').trim();
+        line.strip_prefix("COVERAGE:").map(str::trim)
+    });
+    match line {
+        Some(rest) => {
+            let rest = rest.to_ascii_uppercase();
+            rest.starts_with("NONE") && !rest.contains("NO TEST HARNESS")
+        }
+        None => true,
+    }
+}
+
+/// Whether the diff changes code that a test could cover.
+///
+/// Test files and documentation are skipped. `working_tree_diff` prefixes its
+/// sections, and untracked files only appear in `git status --porcelain`, so
+/// both the status lines and the unified-diff headers are read. `.codape/` is
+/// session metadata, not part of the change under review.
+pub fn diff_touches_code(diff: &str) -> bool {
+    let mut in_status = false;
+    for line in diff.lines() {
+        if let Some(section) = line.strip_prefix("### ") {
+            in_status = section.starts_with("git status");
+            continue;
+        }
+        let path = if in_status {
+            if line.len() <= 3 {
+                continue;
+            }
+            line[3..]
+                .trim()
+                .rsplit(" -> ")
+                .next()
+                .unwrap_or_default()
+                .trim()
+        } else if let Some(path) = line
+            .strip_prefix("+++ b/")
+            .or_else(|| line.strip_prefix("+++ "))
+        {
+            path.trim()
+        } else {
+            continue;
+        };
+        if path.is_empty() || path == "/dev/null" {
+            continue;
+        }
+        if !looks_like_test_path(path) && !looks_like_doc_path(path) {
+            return true;
+        }
+    }
+    false
+}
+
+pub fn looks_like_test_path(path: &str) -> bool {
+    let path = path.replace('\\', "/").to_lowercase();
+    path.starts_with("test/")
+        || path.starts_with("tests/")
+        || path.starts_with("spec/")
+        || path.starts_with("__tests__/")
+        || path.contains("/test/")
+        || path.contains("/tests/")
+        || path.contains("/spec/")
+        || path.contains("/__tests__/")
+        || path.ends_with("_test.rs")
+        || path.ends_with("_test.py")
+        || path.ends_with("_test.go")
+        || path.contains("_test.")
+        || path.contains("_spec.")
+        || path.contains(".test.")
+        || path.contains(".spec.")
+}
+
+// The path is lowercased on the line below, so the comparison is already
+// case-insensitive; the lint cannot see that.
+#[allow(clippy::case_sensitive_file_extension_comparisons)]
+pub fn looks_like_doc_path(path: &str) -> bool {
+    let path = path.replace('\\', "/").to_lowercase();
+    path.starts_with("docs/")
+        || path.ends_with(".md")
+        || path.starts_with("readme")
+        || path.starts_with("changelog")
+        || path.starts_with("license")
+        || path == ".codape/"
+        || path.starts_with(".codape/")
+}
+
+/// Attach the review to the answer the run reports.
+pub fn join_verification_report(answer: &str, report: &str) -> String {
+    let mut out = answer.trim_end().to_string();
+    if !out.is_empty() {
+        out.push_str("\n\n");
+    }
+    out.push_str("Verification:\n");
+    out.push_str(report.trim());
+    out
+}
+
+/// The longest prefix of `text` that fits in `limit` bytes without splitting
+/// a character.
+pub fn truncate_on_char_boundary(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut end = limit;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// One row's worth of a message: its first non-empty line, clipped to `limit`
+/// characters.
+///
+/// A list row is a single line, and a message is not. Taking the first line
+/// rather than the first `limit` characters keeps a code block from filling the
+/// row with its fence, and the ellipsis says the row is a summary rather than
+/// the message.
+pub fn truncate_for_row(text: &str, limit: usize) -> String {
+    let first = text
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or("");
+    if first.chars().count() <= limit {
+        return first.to_string();
+    }
+    let mut clipped: String = first.chars().take(limit).collect();
+    clipped.push('…');
+    clipped
+}
+
+/// Most consecutive auto-submitted turns one person-initiated turn may spawn.
+///
+/// A mod can queue a message with `$.session.submit(text)`; the turn loop
+/// submits it as a normal user turn once the current one is idle. That turn
+/// can itself fire hooks that queue more. This is the loop guard: a mod must
+/// not be able to keep the session running forever. The counter resets when a
+/// person submits a prompt.
+pub const MAX_AUTO_MOD_TURNS: usize = 3;
+
+/// Most queued mod messages drained in one person-initiated turn.
+pub const MAX_MOD_PROMPTS_PER_TURN: usize = 8;
+
+/// One thing the turn loop should do with mod submissions.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ModDrainAction {
+    /// Submit this text as a user turn.
+    Submit(String),
+    /// Tell the person (as a system message) why nothing further is submitted.
+    Notice(String),
+}
+
+/// Decide what to do with queued mod messages at an idle boundary.
+///
+/// Pure so the queue and the loop guard can be tested without a turn loop.
+/// `auto_turns` counts consecutive turns already auto-submitted since the last
+/// person-initiated prompt; `submitted_this_turn` counts messages already
+/// drained in that same window. At most `MAX_AUTO_MOD_TURNS` submissions are
+/// planned; a queue that cannot be drained is discarded with one notice, so a
+/// mod cannot leave an unbounded backlog that replays later.
+pub fn plan_mod_drain(
+    queue: &mut std::collections::VecDeque<String>,
+    auto_turns: usize,
+    submitted_this_turn: usize,
+) -> Vec<ModDrainAction> {
+    let mut actions = Vec::new();
+    if queue.is_empty() {
+        return actions;
+    }
+
+    let auto_remaining = MAX_AUTO_MOD_TURNS.saturating_sub(auto_turns);
+    let prompt_remaining = MAX_MOD_PROMPTS_PER_TURN.saturating_sub(submitted_this_turn);
+    if auto_remaining == 0 || prompt_remaining == 0 {
+        let dropped = queue.len();
+        queue.clear();
+        let reason = if auto_remaining == 0 {
+            format!(
+                "mod auto-turn limit reached ({MAX_AUTO_MOD_TURNS} consecutive \
+                 auto-submitted turns)"
+            )
+        } else {
+            format!("mod submission limit reached ({MAX_MOD_PROMPTS_PER_TURN} per turn)")
+        };
+        actions.push(ModDrainAction::Notice(format!(
+            "{reason}; {dropped} queued mod message(s) dropped."
+        )));
+        return actions;
+    }
+
+    let take = auto_remaining.min(prompt_remaining).min(queue.len());
+    for _ in 0..take {
+        if let Some(text) = queue.pop_front() {
+            actions.push(ModDrainAction::Submit(text));
+        }
+    }
+    actions
+}
+
+/// What the terminal does with a key while a mod UI button is focused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModUiKeyAction {
+    FocusNext,
+    FocusPrevious,
+    Activate,
+    ClearFocus,
+}
+
+/// Map a key to a mod UI action.
+///
+/// Ordinary typing returns `None`, so every character still reaches the input
+/// line. With buttons present, `Tab` starts focus on the first button; once a
+/// button is focused, `Tab`/`Shift+Tab` cycle, `Enter` activates and `Esc`
+/// clears. While nothing is focused, `Shift+Tab` is left to the permission-mode
+/// binding and `Enter` to the normal submit path.
+pub fn mod_ui_key_action(
+    code: crossterm::event::KeyCode,
+    modifiers: crossterm::event::KeyModifiers,
+    focused: Option<usize>,
+    button_count: usize,
+) -> Option<ModUiKeyAction> {
+    use crossterm::event::{KeyCode, KeyModifiers};
+
+    if button_count == 0 {
+        return None;
+    }
+    let shift_tab = matches!(code, KeyCode::BackTab)
+        || (matches!(code, KeyCode::Tab) && modifiers.contains(KeyModifiers::SHIFT));
+    match code {
+        KeyCode::BackTab | KeyCode::Tab if shift_tab => {
+            focused.is_some().then_some(ModUiKeyAction::FocusPrevious)
+        }
+        KeyCode::Tab => Some(ModUiKeyAction::FocusNext),
+        KeyCode::Enter => focused.is_some().then_some(ModUiKeyAction::Activate),
+        KeyCode::Esc => focused.is_some().then_some(ModUiKeyAction::ClearFocus),
+        _ => None,
+    }
+}
+
+impl ReplLoop {}

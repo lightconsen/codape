@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use codape_core::types::ModelId;
 
-use super::truncate_for_row;
+use super::headless::truncate_for_row;
 use super::ui_actions::{
     TuiKeyFlow, core_message_to_ui_message, decoded_size, show_detail_overlay,
 };
