@@ -69,7 +69,7 @@ pub const MAX_SETTINGS_FILE_BYTES: u64 = 2 * 1024 * 1024;
 ///
 /// `env` is a real field, but one with a source restriction: only the user
 /// and managed layers may set it (the project layers are stripped in
-/// [`Settings::resolve`]), so a repository-controlled file still cannot
+/// [`ConfigService::resolve`]), so a repository-controlled file still cannot
 /// inject environment variables into a session.
 ///
 /// `editor` and `visual` are allowed but unmodelled, like `plugins` and
@@ -454,7 +454,7 @@ pub struct HookLayers {
 /// once for every Codape invocation. The block is only honoured from the
 /// **user** and **managed** layers: a repository-controlled
 /// `.codape/settings.json` must not be able to point the session's API key at
-/// an endpoint it controls (see `Settings::resolve`).
+/// an endpoint it controls (see `ConfigService::resolve`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct ProviderSettings {
     /// Base URL for the Anthropic-protocol endpoint. `None` uses the
