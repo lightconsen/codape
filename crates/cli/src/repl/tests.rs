@@ -1,5 +1,6 @@
 //! The REPL's integration-style tests, split out of the monolith (6.5).
 
+use super::commands::{current_git_branch, display_cwd};
 use super::headless::{
     MAX_AUTO_MOD_TURNS, ModDrainAction, ModUiKeyAction, mod_ui_key_action, plan_mod_drain,
 };

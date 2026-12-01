@@ -415,6 +415,7 @@ pub fn strip_agent_hooks(value: &serde_json::Value) -> (serde_json::Value, usize
 }
 
 /// The result of `/macro`: either text to show, or commands to execute.
+#[derive(Debug)]
 pub enum MacroCommandOutcome {
     Message(String),
     Run(Vec<String>),
@@ -437,6 +438,7 @@ pub struct FileChangeBatch {
 /// The watcher keeps the kind of each change (`add`/`change`/`unlink`) so the
 /// hook input can name it, which a path-only notification cannot.
 #[cfg(feature = "hot-reload")]
+#[derive(Debug)]
 pub struct HookFileWatcher {
     pub watcher: notify::RecommendedWatcher,
     /// Paths already handed to `notify`, so a repeated sync is a no-op.
@@ -574,6 +576,7 @@ pub async fn fire_file_changed_batch(
 
 /// Keeps a headless run's watcher and firing task alive, then joins both.
 #[cfg(feature = "hot-reload")]
+#[derive(Debug)]
 pub struct HeadlessHookWatcher {
     /// Dropping the watcher closes the channel, which ends the task.
     pub watcher: Option<HookFileWatcher>,
