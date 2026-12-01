@@ -233,30 +233,37 @@ pub fn register(registry: &mut CommandRegistry) {
         Arc::new(|ctx: &CommandContext, args: &[String]| {
             if args.is_empty() {
                 CommandResult::success(format!(
-                    "Current permission mode: {:?}\nAvailable: default, acceptedits, bypasspermissions, dontask, plan, auto",
+                    "Current permission mode: {:?}\nAvailable: default, accept-edits, bypass-permissions, dont-ask, plan, auto",
                     ctx.permission_mode,
                 ))
             } else {
+                // The canonical spellings are the settings file's own
+                // (`accept-edits`, not `acceptedits`): a persisted value the
+                // settings loader rejects would fail the next load.
                 let mode = match args[0].to_lowercase().as_str() {
                     "default" => PermissionMode::Default,
-                    "acceptedits" | "accept_edits" => PermissionMode::AcceptEdits,
-                    "bypasspermissions" | "bypass" | "bypass_permissions" => PermissionMode::BypassPermissions,
-                    "dontask" | "dont_ask" => PermissionMode::DontAsk,
+                    "acceptedits" | "accept_edits" | "accept-edits" => PermissionMode::AcceptEdits,
+                    "bypasspermissions" | "bypass" | "bypass_permissions"
+                    | "bypass-permissions" => PermissionMode::BypassPermissions,
+                    "dontask" | "dont_ask" | "dont-ask" => PermissionMode::DontAsk,
                     "plan" | "planmode" | "plan_mode" => PermissionMode::Plan,
                     "auto" => PermissionMode::Auto,
                     _ => {
                         return CommandResult::error(
-                            "Unknown mode. Available: default, acceptedits, bypasspermissions, dontask, plan, auto"
+                            "Unknown mode. Available: default, accept-edits, bypass-permissions, dont-ask, plan, auto"
                         );
                     }
                 };
-                // Also persist to settings.json so the change survives restart
-                let mode_str = format!("{mode:?}").to_lowercase();
+                // Persist the canonical string so the change survives restart.
+                let mode_str = mode.to_string();
                 let mut settings = read_user_settings(&ctx.config_dir).unwrap_or_default();
-                settings.insert("permission_mode".to_string(), serde_json::Value::String(mode_str));
+                settings.insert(
+                    "permission_mode".to_string(),
+                    serde_json::Value::String(mode_str.clone()),
+                );
                 let _ = write_user_settings(&ctx.config_dir, &settings);
                 CommandResult::success(format!(
-                    "Permission mode set to: {mode:?}\nSaved to settings.json. Use in the REPL for immediate effect.",
+                    "Permission mode set to: {mode} (saved as \"{mode_str}\")\nUse in the REPL for immediate effect.",
                 )).with_state_change(true)
             }
         }),
@@ -563,11 +570,17 @@ mod tests {
             r
         };
         let result = reg.execute("permissions", &ctx_in(tmp.path()), &["bypass".into()]);
-        assert!(result.output.contains("BypassPermissions"));
+        assert!(
+            result.output.contains("bypass-permissions"),
+            "{}",
+            result.output
+        );
         assert!(result.state_changed);
-        // Verify settings.json was written
+        // Verify settings.json was written with the canonical spelling.
         let settings_path = tmp.path().join("settings.json");
         assert!(settings_path.exists());
+        let stored = std::fs::read_to_string(&settings_path).unwrap();
+        assert!(stored.contains("bypass-permissions"), "{stored}");
     }
 
     #[test]
@@ -579,7 +592,7 @@ mod tests {
             r
         };
         let result = reg.execute("permissions", &ctx_in(tmp.path()), &["plan".into()]);
-        assert!(result.output.contains("Plan"));
+        assert!(result.output.contains("plan"), "{}", result.output);
     }
 
     #[test]

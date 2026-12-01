@@ -1479,6 +1479,14 @@ impl DaemonServer {
                         }
                         Err(e) => {
                             warn!("accept error: {e}");
+                            // A listener whose descriptor table is exhausted
+                            // (or otherwise broken) fails accept() instantly;
+                            // a plain `continue` would spin at 100% CPU. Back
+                            // off the same way the transport retries do.
+                            tokio::time::sleep(std::time::Duration::from_millis(
+                                100,
+                            ))
+                            .await;
                         }
                     }
                 }
@@ -1512,6 +1520,9 @@ async fn run_health_server(port: u16, session_count: Arc<AtomicUsize>) {
 
     loop {
         let Ok((stream, _)) = listener.accept().await else {
+            // An accept error here is instant-repeat territory too; a
+            // short sleep keeps a broken listener from spinning.
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
             continue;
         };
         let counter = Arc::clone(&session_count);
