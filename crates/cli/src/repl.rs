@@ -74,7 +74,11 @@ use ui_actions::{
 // them into the registry; keep them reachable at the `repl` path.
 pub(crate) use runtime_tools::{McpManagerSlot, RuntimeToolHandles};
 // The tracing and orchestrator layers read these outside the REPL.
-pub(crate) use session_lifecycle::{HEADLESS_TURN_ACTIVE, TUI_ACTIVE};
+pub(crate) use session_lifecycle::TUI_ACTIVE;
+// Its only readers are the unix signal handler; Windows has no SIGTERM path
+// and would see the re-export as an unused import.
+#[cfg(unix)]
+pub(crate) use session_lifecycle::HEADLESS_TURN_ACTIVE;
 
 pub struct ReplLoop {
     /// Command registry.
