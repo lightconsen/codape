@@ -1,0 +1,4 @@
+# Direct `git` spawns allowed in production code (see check-git-spawns.py).
+# Currently empty: every production spawn goes through
+# codape_core::git_hardening::git_command(). Keep the header so the file
+# format stays discoverable.

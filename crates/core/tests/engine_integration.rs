@@ -330,6 +330,49 @@ impl ApiClient for StreamingMock {
 //  1.1 Single-turn Conversation
 // ═══════════════════════════════════════════════════════════════════════════
 
+/// Two consecutive turns must put byte-identical `system` strings on the
+/// wire.
+///
+/// The system text is the first prompt-cache breakpoint: a byte that moves
+/// invalidates the cached prefix for every message after it. Nothing in a
+/// plain turn (no mode commands, no denied tools, no team, no reminders due)
+/// has a reason to change it between requests, and a run where it drifted
+/// silently paid full price for every turn's input.
+#[tokio::test]
+async fn two_consecutive_requests_carry_byte_identical_system_strings() {
+    let responses = vec![text_response("First."), text_response("Second.")];
+    let mock = RecordingMock::new(responses);
+    let systems = mock.systems_handle();
+    let tools = Box::new(EchoToolExecutor);
+    let (mut engine, _rx) = make_engine(Box::new(mock), tools);
+    engine.set_session(session_with_history());
+
+    let options = SubmitOptions {
+        handle_elicitation: false,
+        ..Default::default()
+    };
+    engine
+        .submit("first prompt".into(), options.clone())
+        .await
+        .unwrap();
+    engine
+        .submit("second prompt".into(), options)
+        .await
+        .unwrap();
+
+    let systems = systems.lock().unwrap();
+    assert!(
+        systems.len() >= 2,
+        "two turns must have issued two requests, got {}",
+        systems.len()
+    );
+    let (first, second) = (&systems[0], &systems[systems.len() - 1]);
+    assert_eq!(
+        first, second,
+        "the system string moved between two plain requests"
+    );
+}
+
 #[tokio::test]
 async fn single_turn_text_response_completes() {
     let api = Box::new(TextMock::new("Hello, world!"));
@@ -1383,6 +1426,10 @@ struct RecordingMock {
     responses: Vec<ApiResponse>,
     call_count: std::sync::Arc<AtomicUsize>,
     requests: std::sync::Arc<std::sync::Mutex<Vec<(u32, String)>>>,
+    /// The `system` string of every request, in order, so a test can hold the
+    /// prompt-cache contract (the system prefix must not change between
+    /// requests that carry no reason to change it).
+    systems: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
     /// When set, `create_message` fails for any request whose serialized
     /// messages contain this substring.
     fail_on_substring: Option<String>,
@@ -1398,6 +1445,7 @@ impl RecordingMock {
             responses,
             call_count: std::sync::Arc::new(AtomicUsize::new(0)),
             requests: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            systems: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             fail_on_substring: None,
             failed_requests: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
         }
@@ -1412,6 +1460,10 @@ impl RecordingMock {
 
     fn calls_handle(&self) -> std::sync::Arc<AtomicUsize> {
         std::sync::Arc::clone(&self.call_count)
+    }
+
+    fn systems_handle(&self) -> std::sync::Arc<std::sync::Mutex<Vec<String>>> {
+        std::sync::Arc::clone(&self.systems)
     }
 
     fn requests_handle(&self) -> std::sync::Arc<std::sync::Mutex<Vec<(u32, String)>>> {
@@ -1430,6 +1482,7 @@ impl ApiClient for RecordingMock {
             responses: self.responses.clone(),
             call_count: std::sync::Arc::clone(&self.call_count),
             requests: std::sync::Arc::clone(&self.requests),
+            systems: std::sync::Arc::clone(&self.systems),
             fail_on_substring: self.fail_on_substring.clone(),
             failed_requests: std::sync::Arc::clone(&self.failed_requests),
         })
@@ -1437,12 +1490,13 @@ impl ApiClient for RecordingMock {
 
     async fn create_message(
         &self,
-        _system: &str,
+        system: &str,
         messages: &[serde_json::Value],
         _model: &ModelId,
         max_tokens: u32,
         _tools: &[ToolInfo],
     ) -> Result<ApiResponse, ApiError> {
+        self.systems.lock().unwrap().push(system.to_string());
         if let Some(needle) = &self.fail_on_substring {
             let serialized = serde_json::to_string(messages).unwrap_or_default();
             if serialized.contains(needle.as_str()) {
