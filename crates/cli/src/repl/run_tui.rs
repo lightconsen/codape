@@ -1073,6 +1073,12 @@ impl super::ReplLoop {
         }
         self.session.event_rx = event_rx;
         self.stop_artifact_serving().await;
+        // The dream watcher polls forever until told to stop; leaving it
+        // running after the REPL exits kept a tokio task (and its 30 s LLM
+        // loop) alive behind a dead session.
+        if let Some(shutdown) = self.memory.dream_shutdown.take() {
+            let _ = shutdown.send(());
+        }
 
         if let Some(code) = signal_exit {
             std::process::exit(code);
