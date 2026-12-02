@@ -56,7 +56,16 @@ pub fn grade(expect: &Expectations, run: &RunOutput) -> Verdict {
     }
 
     for (path, needle) in &expect.files_contain {
-        let target = run.cwd.join(path);
+        // The assertion path is resolved through the same guard the tests
+        // exercise: a case cannot climb out of its run directory (or point
+        // at an absolute path elsewhere) with its expectations.
+        let target = resolve_in_run(&run.cwd, path);
+        let Some(target) = target else {
+            failures.push(format!(
+                "{path} is not a safe path inside the run directory"
+            ));
+            continue;
+        };
         match std::fs::read_to_string(&target) {
             Ok(contents) => {
                 if !contents.contains(needle.as_str()) {
@@ -68,7 +77,7 @@ pub fn grade(expect: &Expectations, run: &RunOutput) -> Verdict {
     }
 
     for path in &expect.files_absent {
-        if run.cwd.join(path).exists() {
+        if resolve_in_run(&run.cwd, path).is_some_and(|target| target.exists()) {
             failures.push(format!("{path} should not exist"));
         }
     }

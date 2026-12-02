@@ -159,7 +159,13 @@ struct State {
 pub async fn run(options: &RunOptions) -> Result<RunOutcome, HarnessError> {
     let flow_dir = match &options.flow_dir {
         Some(dir) => dir.clone(),
-        None if !options.flow.trim().is_empty() => flow_dir(&options.repo, &options.flow),
+        None if !options.flow.trim().is_empty() => {
+            // The flow name is a path segment like any other id in this
+            // crate: `--flow ../..` would resolve the flow directory
+            // outside the repository.
+            crate::paths::path_safe_id(&options.flow)?;
+            flow_dir(&options.repo, &options.flow)
+        }
         None => {
             return Err(HarnessError::Invalid(
                 "a run needs --flow or --flow-dir".to_string(),
@@ -614,6 +620,21 @@ pub fn all_records(flow_dir: &Path) -> Result<Vec<Record>, HarnessError> {
         if !entry.path().is_dir() {
             continue;
         }
+        // A reference variant's id is `ref/<name>`, so its records live one
+        // level deeper than every other variant's: `<flow>/ref/<name>/…`.
+        // The single-level scan used to leave those records out of the
+        // aggregation.
+        if entry.file_name() == "ref" {
+            let sub_entries = std::fs::read_dir(entry.path())
+                .map_err(|error| HarnessError::Run(error.to_string()))?;
+            for sub in sub_entries {
+                let sub = sub.map_err(|error| HarnessError::Run(error.to_string()))?;
+                if sub.path().is_dir() {
+                    records.extend(read_records(&sub.path().join(RESULTS_FILE))?);
+                }
+            }
+            continue;
+        }
         records.extend(read_records(&entry.path().join(RESULTS_FILE))?);
     }
     Ok(records)
@@ -855,6 +876,60 @@ mod tests {
         let mut again = RunOptions::new(&repo, "smoke", Variant::Baseline);
         again.approve_harness = true;
         assert!(run(&again).await.is_ok());
+    }
+
+    /// A reference variant's records live two levels deep
+    /// (`<flow>/ref/<name>/results.jsonl`); the aggregation scan must
+    /// include them.
+    #[tokio::test]
+    async fn all_records_sees_reference_variants() {
+        let (repo, _dir) = repo();
+        run(&approved(RunOptions::new(
+            &repo,
+            "smoke",
+            Variant::Baseline,
+        )))
+        .await
+        .unwrap();
+
+        let reference = flow_dir(&repo, "smoke").join("ref").join("agent-a");
+        std::fs::create_dir_all(&reference).unwrap();
+        let record = Record {
+            case_id: "c1".into(),
+            variant: "ref/agent-a".into(),
+            rep: 0,
+            passed: true,
+            graded: false,
+            exit_code: Some(0),
+            duration_ms: 0,
+            failures: Vec::new(),
+            output_tail: String::new(),
+        };
+        let line = serde_json::to_string(&record).expect("a record serializes");
+        std::fs::write(reference.join(RESULTS_FILE), format!("{line}\n")).unwrap();
+        // Round-trip check so the test fails here, not in the scan.
+        let parsed: Record = serde_json::from_str(&line).expect("the record parses");
+        let _ = parsed;
+
+        let records = all_records(&flow_dir(&repo, "smoke")).unwrap();
+        assert_eq!(records.len(), 3, "baseline's two + the reference's one");
+        assert!(
+            records.iter().any(|record| record.variant == "ref/agent-a"),
+            "the reference variant's record is in the aggregation"
+        );
+    }
+
+    /// `--flow` is a path segment like any other id in this crate.
+    #[tokio::test]
+    async fn an_unsafe_flow_name_is_refused() {
+        let (repo, _dir) = repo();
+        let outcome = run(&approved(RunOptions::new(
+            &repo,
+            "../..",
+            Variant::Baseline,
+        )))
+        .await;
+        assert!(outcome.is_err(), "a climbing flow name must be refused");
     }
 
     #[tokio::test]
