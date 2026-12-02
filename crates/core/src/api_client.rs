@@ -2597,21 +2597,25 @@ fn usage_from_json(u: &serde_json::Value) -> UsageSummary {
 /// `message_delta` may carry both usage and stop reason; callers consume the
 /// returned events in order.
 fn parse_sse_message(message: &str, state: &mut SseParserState) -> Vec<StreamEvent> {
-    // Filter out SSE comment lines (starting with ':') and blank lines,
-    // then extract the first `data:` line.
-    let Some(data_line) = message
+    // SSE allows one event to carry several `data:` lines, joined with a
+    // newline into the event's payload. Taking only the first dropped every
+    // field of a payload a proxy had re-wrapped.
+    let mut data_lines: Vec<&str> = message
         .lines()
         .filter(|line| {
             let trimmed = line.trim();
-            !trimmed.is_empty() && !trimmed.starts_with(':')
+            !trimmed.is_empty() && !trimmed.starts_with(':') && trimmed.starts_with("data:")
         })
-        .find(|line| line.starts_with("data:"))
-    else {
+        .collect();
+    if data_lines.is_empty() {
         return Vec::new();
-    };
-    let Some(json_str) = data_line.strip_prefix("data:").map(str::trim_start) else {
-        return Vec::new();
-    };
+    }
+    let joined = data_lines
+        .iter_mut()
+        .map(|line| line.strip_prefix("data:").unwrap_or(*line).trim_start())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let json_str = joined.as_str();
     let Ok(value) = serde_json::from_str::<serde_json::Value>(json_str) else {
         return Vec::new();
     };

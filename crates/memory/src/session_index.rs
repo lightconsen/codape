@@ -222,9 +222,19 @@ impl SessionIndex {
     pub fn search(&self, query: &str, limit: usize) -> Result<Vec<SessionMeta>, SessionIndexError> {
         // Prefix-match every token, not just the last: FTS treats `a b*` as a
         // prefix query only for `b`, so a multi-word search was asymmetric.
+        //
+        // Each token is quoted: `main.rs`, `foo-bar`, `AND` and friends are
+        // FTS5 syntax otherwise — a bare token with a dot or hyphen was a
+        // syntax error, and a bare `AND` was an operator. A `"` inside the
+        // token is doubled, which is how FTS5 spells an embedded quote.
         let search_term = query
             .split_whitespace()
-            .map(|token| format!("{}*", token.trim_end_matches('*')))
+            .map(|token| {
+                let token = token.trim_end_matches('*');
+                // The star goes *outside* the quote: inside it is a literal
+                // character, and the whole point is a prefix match.
+                format!("\"{}\"*", token.replace('"', "\"\""))
+            })
             .collect::<Vec<_>>()
             .join(" ");
         let mut stmt = self.conn.prepare(
@@ -556,6 +566,25 @@ mod tests {
 
         let retrieved = index.get("replace_1").unwrap().unwrap();
         assert_eq!(retrieved.ai_title, Some("Second".into()));
+    }
+
+    /// Queries with FTS5 syntax characters must not error, and operators in
+    /// the query must be treated as text: `main.rs`, `foo-bar` and `AND`
+    /// were syntax errors / operator words when tokens went in bare.
+    #[test]
+    fn a_query_with_fts_syntax_characters_still_searches() {
+        let (index, _tmp) = temp_index();
+
+        let mut meta = test_meta("s1");
+        meta.ai_title = Some("fix main.rs and foo-bar".into());
+        index.create(&meta).unwrap();
+
+        for query in ["main.rs", "foo-bar", "AND", "not(", "\"quoted\"", "a:b"] {
+            let results = index.search(query, 10).expect("the query must parse");
+            let _ = results;
+        }
+        let results = index.search("main.rs", 10).unwrap();
+        assert_eq!(results.len(), 1, "prefix-matching survives quoting");
     }
 
     #[test]

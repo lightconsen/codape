@@ -81,16 +81,34 @@ impl Utf8ChunkDecoder {
 /// caller can `drain(..=pos)` past it.
 #[must_use]
 pub fn find_sse_message_boundary(buffer: &str) -> Option<usize> {
-    // Check for \r\n\r\n first (CRLF, used by some proxies/servers)
-    if let Some(pos) = buffer.find("\r\n\r\n") {
-        return Some(pos + 3); // include one CRLF
-    }
-    // Fall back to \n\n (LF, standard SSE)
-    buffer
+    // The EARLIEST boundary wins, not a preferred delimiter: a buffer whose
+    // front carries a `\n\n` boundary and whose tail carries a `\r\n\r\n`
+    // one is two events, and the old CRLF-first rule merged them, silently
+    // dropping the second event.
+    //
+    // The returned index is the delimiter's LAST byte, inclusive — the
+    // callers slice the message at `[..pos]` and then `drain(..=pos)`.
+    let crlf = buffer.find("\r\n\r\n").map(|pos| pos + 3); // +3: the last byte of the four-byte run
+    let lf = buffer
         .as_bytes()
         .windows(2)
         .position(|w| w == b"\n\n")
-        .map(|pos| pos + 1) // include one newline
+        .map(|pos| pos + 1); // the last byte of the two-byte run
+    let cr = buffer
+        .as_bytes()
+        .windows(2)
+        .position(|w| w == b"\r\r")
+        .map(|pos| pos + 1);
+    match (crlf, lf, cr) {
+        (Some(a), Some(b), Some(c)) => Some(a.min(b).min(c)),
+        (Some(a), Some(b), None) => Some(a.min(b)),
+        (Some(a), None, Some(c)) => Some(a.min(c)),
+        (None, Some(b), Some(c)) => Some(b.min(c)),
+        (Some(a), None, None) => Some(a),
+        (None, Some(b), None) => Some(b),
+        (None, None, Some(c)) => Some(c),
+        (None, None, None) => None,
+    }
 }
 
 #[cfg(test)]
@@ -137,10 +155,15 @@ mod tests {
 
     #[test]
     fn boundary_variants() {
-        // "data: x\n\n..." — LF boundary at index 7, include one newline → 8.
+        // "data: x\n\n..." — LF boundary bytes at 7,8; last byte 8.
         assert_eq!(find_sse_message_boundary("data: x\n\nevent: y"), Some(8));
-        // "data: x\r\n\r\n..." — CRLF boundary at index 7, include one CRLF → 10.
+        // "data: x\r\n\r\n..." — CRLF bytes at 7..10; last byte 10.
         assert_eq!(find_sse_message_boundary("data: x\r\n\r\n"), Some(10));
+        // The EARLIEST boundary wins: an earlier LF must not be swallowed by
+        // a later CRLF (the old CRLF-first rule merged two events here).
+        assert_eq!(find_sse_message_boundary("a\n\nb\r\n\r\nc"), Some(2));
+        // Pure-CR line endings are a valid SSE terminator too.
+        assert_eq!(find_sse_message_boundary("a\r\rb"), Some(2));
         assert_eq!(find_sse_message_boundary("no boundary"), None);
     }
 }

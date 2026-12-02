@@ -41,11 +41,9 @@ pub mod provider_config;
 pub mod provider_router;
 pub mod providers;
 pub mod query_profiles;
-pub mod runtime;
 pub mod runtime_snapshot;
 pub mod sandbox;
 pub mod sandbox_windows;
-pub mod scheduler;
 pub mod session_id;
 pub mod session_memory;
 pub mod shell_security;
@@ -85,7 +83,6 @@ pub use markdown::{
     strip_markdown,
 };
 pub use prompt::{AssembledContext, CompactConfig, PromptBlock, PromptCompiler, PromptContext};
-pub use scheduler::{CronError, CronJob, CronRunner, CronSchedule, next_cron_time, validate_cron};
 pub use session_memory::SessionMemoryBackend;
 pub use syntax::{SyntaxError, SyntaxHighlighter, Token};
 
@@ -94,7 +91,6 @@ pub use engine::{
     StructuredOutputValidator, SubmitOptions, TerminalReason, TurnCounter, TurnRuntime, TurnState,
     ValidationResult,
 };
-pub use runtime::{Runtime, RuntimeHandle, UiEvent};
 
 pub use elicitation::{
     ElicitationHandler, ElicitationOption, ElicitationQuestion, ElicitationResponse,
