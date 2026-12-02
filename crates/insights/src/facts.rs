@@ -81,13 +81,36 @@ impl SessionFacts {
             |stem| stem.to_string_lossy().to_string(),
         );
 
-        let text = std::fs::read_to_string(path)?;
-        Ok(Self::from_jsonl(&session_id, &text, last_active(path)))
+        // Streamed line by line: a transcript has no size ceiling, and the
+        // whole file used to be buffered before a single line was parsed —
+        // a multi-hundred-MB session took the same memory to analyze.
+        let file = std::fs::File::open(path)?;
+        let reader = std::io::BufReader::new(file);
+        let mut facts = Self {
+            session_id,
+            last_active: last_active(path),
+            messages: 0,
+            by_role: BTreeMap::new(),
+            first_prompt: String::new(),
+            tool_calls: BTreeMap::new(),
+            tool_errors: BTreeMap::new(),
+            compactions: 0,
+            unreadable_lines: 0,
+        };
+        let mut call_names: BTreeMap<String, String> = BTreeMap::new();
+        for line in std::io::BufRead::lines(reader) {
+            facts.absorb_line(&line.unwrap_or_default(), &mut call_names);
+        }
+        Ok(facts)
     }
 
     /// Read a transcript that is already in memory.
     #[must_use]
     pub fn from_jsonl(session_id: &str, text: &str, last_active: Option<String>) -> Self {
+        // A tool result names its call by id; the name lives on the call. This
+        // is how a failure gets attributed to the tool that failed.
+        let mut call_names: BTreeMap<String, String> = BTreeMap::new();
+
         let mut facts = Self {
             session_id: session_id.to_string(),
             last_active,
@@ -99,55 +122,57 @@ impl SessionFacts {
             compactions: 0,
             unreadable_lines: 0,
         };
-
-        // A tool result names its call by id; the name lives on the call. This
-        // is how a failure gets attributed to the tool that failed.
-        let mut call_names: BTreeMap<String, String> = BTreeMap::new();
-
         for line in text.lines() {
-            if line.trim().is_empty() {
-                continue;
-            }
-            let Ok(message) = serde_json::from_str::<Message>(line) else {
-                // A killed process leaves a half-line behind; the message it
-                // was going to be simply never happened.
-                facts.unreadable_lines += 1;
-                continue;
-            };
-
-            facts.messages += 1;
-            let role = role_name(&message);
-            *facts.by_role.entry(role.to_string()).or_insert(0) += 1;
-
-            match &message.content {
-                MessageContent::Text(text) => {
-                    if role == "user" && facts.first_prompt.is_empty() {
-                        facts.first_prompt = excerpt(text, PROMPT_EXCERPT_CHARS);
-                    }
-                    if text.contains("<codape_compact_boundary>") {
-                        facts.compactions += 1;
-                    }
-                }
-                MessageContent::ToolCall(call) => {
-                    *facts.tool_calls.entry(call.name.clone()).or_insert(0) += 1;
-                    call_names.insert(call.id.clone(), call.name.clone());
-                }
-                MessageContent::ToolResult(result) if result.is_error => {
-                    let name = call_names
-                        .get(&result.tool_call_id)
-                        .cloned()
-                        .unwrap_or_else(|| "unknown".to_string());
-                    *facts.tool_errors.entry(name).or_insert(0) += 1;
-                }
-                // Thinking is provider state, not visible assistant output.
-                // The content enum is open: a transcript written by a newer
-                // Codape may hold something this one does not know. It still
-                // counts as a message; it just has nothing to add.
-                _ => {}
-            }
+            facts.absorb_line(line, &mut call_names);
         }
-
         facts
+    }
+
+    /// Absorb one transcript line into the facts.
+    ///
+    /// `call_names` carries the tool-call id → name mapping across lines: a
+    /// tool result names its call by id, and the name lives on the call.
+    fn absorb_line(&mut self, line: &str, call_names: &mut BTreeMap<String, String>) {
+        if line.trim().is_empty() {
+            return;
+        }
+        let Ok(message) = serde_json::from_str::<Message>(line) else {
+            // A killed process leaves a half-line behind; the message it
+            // was going to be simply never happened.
+            self.unreadable_lines += 1;
+            return;
+        };
+
+        self.messages += 1;
+        let role = role_name(&message);
+        *self.by_role.entry(role.to_string()).or_insert(0) += 1;
+
+        match &message.content {
+            MessageContent::Text(text) => {
+                if role == "user" && self.first_prompt.is_empty() {
+                    self.first_prompt = excerpt(text, PROMPT_EXCERPT_CHARS);
+                }
+                if text.contains("<codape_compact_boundary>") {
+                    self.compactions += 1;
+                }
+            }
+            MessageContent::ToolCall(call) => {
+                *self.tool_calls.entry(call.name.clone()).or_insert(0) += 1;
+                call_names.insert(call.id.clone(), call.name.clone());
+            }
+            MessageContent::ToolResult(result) if result.is_error => {
+                let name = call_names
+                    .get(&result.tool_call_id)
+                    .cloned()
+                    .unwrap_or_else(|| "unknown".to_string());
+                *self.tool_errors.entry(name).or_insert(0) += 1;
+            }
+            // Thinking is provider state, not visible assistant output.
+            // The content enum is open: a transcript written by a newer
+            // Codape may hold something this one does not know. It still
+            // counts as a message; it just has nothing to add.
+            _ => {}
+        }
     }
 }
 

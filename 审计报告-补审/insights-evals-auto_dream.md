@@ -131,5 +131,5 @@ hill-climb 的工程质量本身不错：所有进入 report.html 的内容（ca
 | memory P3：long_term 读即回写 | ✅ 已修：读不再写盘（计数只进返回副本），回归测试钉住 |
 | memory P3：状态文件竞态 | ✅ 已修（PR #111）：临时文件 + rename 原子替换 + fsync + 0600 |
 | insights P3：报告 0644 + 永久累积 | ✅ 已修（PR #110）：0600 + 裁剪至最近 20 份 |
-| insights P3：整文件读入内存 | 未修（transcript 流式解析，小改动，留待顺手） |
-| evals P3 ×3（grade 未接 resolve_in_run、all_records 漏 ref/、--flow 未校验） | 未修（低危，作者控制面） |
+| insights P3：整文件读入内存 | ✅ 已修：BufReader 逐行流式解析（absorb_line 提取） |
+| evals P3 ×3 | ✅ 已修：grade 的文件断言走 resolve_in_run；all_records 扫描 ref/<name> 两层深度（回归测试）；--flow 名过 path_safe_id（回归测试） |
