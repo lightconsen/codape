@@ -645,7 +645,7 @@ impl super::ReplLoop {
 
         match args[0].as_str() {
             "enable" => {
-                let mut config = dream.config.clone();
+                let mut config = dream.config();
                 config.enabled = true;
                 if args.len() >= 2
                     && let Ok(n) = args[1].parse::<usize>()
@@ -657,11 +657,23 @@ impl super::ReplLoop {
                 {
                     config.time_threshold_hours = n;
                 }
+                // Write the parsed thresholds back: they used to land in a
+                // local variable and be echoed without effect — the watcher
+                // kept polling the defaults.
+                dream.set_config(config.clone());
                 // Record a session to trigger immediate check if threshold is 1
                 let _ = dream.record_session();
 
                 // Spawn the watcher if API client is available
                 if let Some(api) = &self.session.api_client {
+                    // A previous watcher, if any, is shut down first: the old
+                    // sender was simply dropped (no send), leaving the old
+                    // loop running — repeated /auto-dream enable stacked
+                    // watchers, each polling and each firing its own LLM
+                    // call.
+                    if let Some(previous) = self.memory.dream_shutdown.take() {
+                        let _ = previous.send(());
+                    }
                     let dream = dream.clone();
                     let api = api.clone_box();
                     let model = self.model.current.clone();
@@ -714,7 +726,7 @@ impl super::ReplLoop {
                 },
             ),
             "status" => {
-                let config = &dream.config;
+                let config = dream.config();
                 let running = self.memory.dream_shutdown.is_some();
                 let threshold = dream.check_threshold();
                 let threshold_msg = match threshold {
