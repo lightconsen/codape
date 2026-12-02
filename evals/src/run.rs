@@ -48,6 +48,11 @@ pub struct RunOptions {
     pub model: Option<String>,
     /// Record the current harness as approved before running.
     pub approve_harness: bool,
+    /// Hand the child process this session's credential variables
+    /// (`ANTHROPIC_API_KEY` and friends). Off by default: the flow content is
+    /// repo-writable, so keys reach a repo-controlled command only when the
+    /// operator says so.
+    pub keep_credentials: bool,
     /// Run cases that already have a record.
     pub force: bool,
     /// Only run this one case.
@@ -68,6 +73,7 @@ impl RunOptions {
             timeout_s: None,
             model: None,
             approve_harness: false,
+            keep_credentials: false,
             force: false,
             only_case: None,
         }
@@ -238,6 +244,7 @@ pub async fn run(options: &RunOptions) -> Result<RunOutcome, HarnessError> {
         flow_dir.clone(),
         options.repo.clone(),
         options.model.clone(),
+        options.keep_credentials,
     )
     .await?;
 
@@ -271,6 +278,7 @@ async fn execute(
     flow_dir: PathBuf,
     repo: PathBuf,
     model: Option<String>,
+    keep_credentials: bool,
 ) -> Result<Vec<Record>, HarnessError> {
     use tokio::sync::Semaphore;
 
@@ -303,6 +311,7 @@ async fn execute(
                 &run_dir,
                 timeout_s,
                 model.as_deref(),
+                keep_credentials,
             )
             .await
         }));
@@ -330,6 +339,7 @@ async fn run_case(
     run_dir: &Path,
     timeout_s: u64,
     model: Option<&str>,
+    keep_credentials: bool,
 ) -> Record {
     // A repetition starts from nothing: a case that reads what a previous run
     // left behind would measure the previous run.
@@ -354,7 +364,8 @@ async fn run_case(
     let command = command.replace("{model}", model.unwrap_or("default"));
 
     let started = Instant::now();
-    let (exit_code, output, timed_out) = spawn(&command, run_dir, repo, timeout_s).await;
+    let (exit_code, output, timed_out) =
+        spawn(&command, run_dir, repo, timeout_s, keep_credentials).await;
     // A case would have to run for ~584 million years to overflow this.
     #[allow(clippy::cast_possible_truncation)]
     let duration_ms = started.elapsed().as_millis() as u64;
@@ -386,6 +397,7 @@ async fn spawn(
     cwd: &Path,
     repo: &Path,
     timeout_s: u64,
+    keep_credentials: bool,
 ) -> (Option<i32>, String, bool) {
     let mut shell = if cfg!(windows) {
         let mut shell = tokio::process::Command::new("cmd");
@@ -397,6 +409,23 @@ async fn spawn(
         shell
     };
 
+    // The child inherits this process's environment MINUS the
+    // credential-class variables, unless the caller opted in: the flow
+    // content is repo-writable, so a repository-controlled command must not
+    // read the session's provider keys just because someone ran an eval. A
+    // flow that genuinely needs a key (the live flow) carries
+    // `--keep-credentials`, an explicit decision after its harness was
+    // approved.
+    {
+        let kept: Vec<(String, String)> = std::env::vars()
+            .filter(|(name, _)| keep_credentials || !codape_core::sandbox::is_credential_key(name))
+            .collect();
+        shell.env_clear();
+        for (name, value) in kept {
+            shell.env(name, value);
+        }
+    }
+
     shell
         .arg(command)
         .current_dir(cwd)
@@ -407,8 +436,6 @@ async fn spawn(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
 
-    // The child keeps this process's environment: a case that runs `codape`
-    // needs the same keys and paths a person would have.
     let child = match shell.spawn() {
         Ok(child) => child,
         Err(error) => return (None, format!("could not start the command: {error}"), false),
@@ -446,9 +473,37 @@ async fn spawn(
     }
 }
 
+/// The approval pin lives in the USER's own directory, keyed by the flow
+/// directory's path — never inside the flow directory itself.
+///
+/// The flow directory is repo-writable: a pin stored there is a promise the
+/// repository can rewrite, and a repository could even ship one pre-approved
+/// (the committed `evals/flows/live/_state.json` was exactly that). The pin
+/// file's name is the SHA-256 of the flow directory's path, so a cloned repo
+/// lands on a different pin than the original checkout.
+fn state_path_for(flow_dir: &Path) -> PathBuf {
+    let key = {
+        let canonical = flow_dir
+            .canonicalize()
+            .unwrap_or_else(|_| flow_dir.to_path_buf());
+        crate::harness::hex(canonical.as_os_str().as_encoded_bytes())
+    };
+    let mut dir = home::home_dir().unwrap_or_else(|| PathBuf::from("."));
+    dir.push(".codape");
+    dir.push("eval-harness");
+    dir.push(format!("{key}.json"));
+    dir
+}
+
 /// Check a run against the approved harness hash.
+///
+/// Refusing to run an unapproved harness is the point: the first run of a
+/// flow executes shell commands from its directory, so "no pin yet" is a
+/// question (`--approve-harness`), not a warning to run past. A stale pin
+/// file left inside the flow directory by an older version is ignored, and
+/// the runner says so.
 fn check_harness(flow_dir: &Path, hash: &str, approve: bool) -> Result<(), HarnessError> {
-    let state_path = flow_dir.join(STATE_FILE);
+    let state_path = state_path_for(flow_dir);
 
     if approve {
         let state = State {
@@ -456,10 +511,23 @@ fn check_harness(flow_dir: &Path, hash: &str, approve: bool) -> Result<(), Harne
             approved_at: chrono::Utc::now().to_rfc3339(),
             files: Harness::files(flow_dir)?,
         };
+        if let Some(parent) = state_path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| HarnessError::Run(error.to_string()))?;
+        }
         let bytes = serde_json::to_vec_pretty(&state)
             .map_err(|error| HarnessError::Run(error.to_string()))?;
         std::fs::write(&state_path, bytes).map_err(|error| HarnessError::Run(error.to_string()))?;
         return Ok(());
+    }
+
+    let legacy = flow_dir.join(STATE_FILE);
+    if legacy.exists() {
+        tracing::warn!(
+            file = %legacy.display(),
+            "a `_state.json` inside the flow directory is ignored; the approval pin \
+             lives in the user's own directory (run with --approve-harness to pin it)"
+        );
     }
 
     match std::fs::read(&state_path) {
@@ -473,13 +541,11 @@ fn check_harness(flow_dir: &Path, hash: &str, approve: bool) -> Result<(), Harne
             }
             Ok(())
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::warn!(
-                flow = %flow_dir.display(),
-                "this harness has not been approved; run with --approve-harness to pin it"
-            );
-            Ok(())
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(HarnessError::Run(
+            "this harness has not been approved; run with --approve-harness to pin it \
+                 (the pin is stored under your home directory, not in the flow directory)"
+                .into(),
+        )),
         Err(error) => Err(HarnessError::Run(error.to_string())),
     }
 }
@@ -558,6 +624,14 @@ pub const HARNESS: &str = HARNESS_FILE;
 
 #[cfg(test)]
 mod tests {
+
+    /// A run whose harness is already pinned: the tests exercise the run
+    /// loop, not the approval gate (that one has its own test).
+    fn approved(mut options: RunOptions) -> RunOptions {
+        options.approve_harness = true;
+        options
+    }
+
     use super::*;
 
     /// A flow whose command is plain shell, so the harness itself is testable
@@ -588,9 +662,13 @@ mod tests {
     #[tokio::test]
     async fn a_run_executes_every_case_and_records_it() {
         let (repo, _dir) = repo();
-        let outcome = run(&RunOptions::new(&repo, "smoke", Variant::Baseline))
-            .await
-            .unwrap();
+        let outcome = run(&approved(RunOptions::new(
+            &repo,
+            "smoke",
+            Variant::Baseline,
+        )))
+        .await
+        .unwrap();
 
         assert_eq!(outcome.records.len(), 2);
         assert_eq!(outcome.passed(), 2);
@@ -612,6 +690,8 @@ mod tests {
         );
 
         let mut options = RunOptions::new(dir.path(), "", Variant::Baseline);
+
+        options.approve_harness = true;
         options.flow_dir = Some(flow.clone());
         let outcome = run(&options).await.unwrap();
 
@@ -624,17 +704,27 @@ mod tests {
     #[tokio::test]
     async fn a_second_run_resumes_instead_of_repeating() {
         let (repo, _dir) = repo();
-        run(&RunOptions::new(&repo, "smoke", Variant::Baseline))
-            .await
-            .unwrap();
+        run(&approved(RunOptions::new(
+            &repo,
+            "smoke",
+            Variant::Baseline,
+        )))
+        .await
+        .unwrap();
 
-        let again = run(&RunOptions::new(&repo, "smoke", Variant::Baseline))
-            .await
-            .unwrap();
+        let again = run(&approved(RunOptions::new(
+            &repo,
+            "smoke",
+            Variant::Baseline,
+        )))
+        .await
+        .unwrap();
         assert_eq!(again.records.len(), 0);
         assert_eq!(again.resumed, 2);
 
         let mut options = RunOptions::new(&repo, "smoke", Variant::Baseline);
+
+        options.approve_harness = true;
         options.force = true;
         assert_eq!(run(&options).await.unwrap().records.len(), 2);
     }
@@ -643,6 +733,7 @@ mod tests {
     async fn repeating_a_case_records_one_result_per_repetition() {
         let (repo, _dir) = repo();
         let mut options = RunOptions::new(&repo, "smoke", Variant::Numbered(1));
+        options.approve_harness = true;
         options.reps = Some(3);
         let outcome = run(&options).await.unwrap();
 
@@ -665,9 +756,13 @@ mod tests {
             r#"{"id": "c1", "expect": {"output_contains": ["published"]}}"#,
         );
 
-        let outcome = run(&RunOptions::new(&repo, "failing", Variant::Baseline))
-            .await
-            .unwrap();
+        let outcome = run(&approved(RunOptions::new(
+            &repo,
+            "failing",
+            Variant::Baseline,
+        )))
+        .await
+        .unwrap();
         assert_eq!(outcome.passed(), 0);
         assert!(outcome.records[0].failures[0].contains("does not contain"));
         assert!(outcome.records[0].output_tail.contains("nothing useful"));
@@ -683,6 +778,8 @@ mod tests {
         );
 
         let mut options = RunOptions::new(&repo, "slow", Variant::Baseline);
+
+        options.approve_harness = true;
         options.timeout_s = Some(1);
         let outcome = run(&options).await.unwrap();
 
@@ -699,9 +796,13 @@ mod tests {
             r#"{"id": "c1", "expect": {"files_contain": {"out.txt": "hello"}, "files_absent": ["nope.txt"]}}"#,
         );
 
-        let outcome = run(&RunOptions::new(&repo, "files", Variant::Baseline))
-            .await
-            .unwrap();
+        let outcome = run(&approved(RunOptions::new(
+            &repo,
+            "files",
+            Variant::Baseline,
+        )))
+        .await
+        .unwrap();
         assert!(outcome.records[0].passed, "{:?}", outcome.records[0]);
     }
 
@@ -715,6 +816,8 @@ mod tests {
         );
 
         let mut options = RunOptions::new(&repo, "fresh", Variant::Baseline);
+
+        options.approve_harness = true;
         options.reps = Some(3);
         let outcome = run(&options).await.unwrap();
 
@@ -726,10 +829,12 @@ mod tests {
         let (repo, _dir) = repo();
         let flow = flow_dir(&repo, "smoke");
 
-        // Nothing approved yet, so the first run goes ahead.
-        run(&RunOptions::new(&repo, "smoke", Variant::Baseline))
-            .await
-            .unwrap();
+        // Nothing approved yet: the run is REFUSED — the old behavior ran it
+        // with a warning, which is exactly the hole the fix closes (a repo
+        // could ship a flow and get it executed with one flag).
+        let unapproved = RunOptions::new(&repo, "smoke", Variant::Baseline);
+        let error = run(&unapproved).await.unwrap_err();
+        assert!(error.to_string().contains("not been approved"), "{error}");
 
         let mut approve = RunOptions::new(&repo, "smoke", Variant::Baseline);
         approve.approve_harness = true;
@@ -756,6 +861,7 @@ mod tests {
     async fn one_case_can_be_run_on_its_own() {
         let (repo, _dir) = repo();
         let mut options = RunOptions::new(&repo, "smoke", Variant::Baseline);
+        options.approve_harness = true;
         options.only_case = Some("c2".into());
         let outcome = run(&options).await.unwrap();
 
@@ -767,6 +873,7 @@ mod tests {
     async fn a_case_that_does_not_exist_is_refused() {
         let (repo, _dir) = repo();
         let mut options = RunOptions::new(&repo, "smoke", Variant::Baseline);
+        options.approve_harness = true;
         options.only_case = Some("nope".into());
         assert!(run(&options).await.is_err());
     }
@@ -774,12 +881,20 @@ mod tests {
     #[tokio::test]
     async fn a_variant_keeps_its_own_records() {
         let (repo, _dir) = repo();
-        run(&RunOptions::new(&repo, "smoke", Variant::Baseline))
-            .await
-            .unwrap();
-        run(&RunOptions::new(&repo, "smoke", Variant::Numbered(1)))
-            .await
-            .unwrap();
+        run(&approved(RunOptions::new(
+            &repo,
+            "smoke",
+            Variant::Baseline,
+        )))
+        .await
+        .unwrap();
+        run(&approved(RunOptions::new(
+            &repo,
+            "smoke",
+            Variant::Numbered(1),
+        )))
+        .await
+        .unwrap();
 
         let flow = flow_dir(&repo, "smoke");
         assert!(flow.join("baseline").join(RESULTS_FILE).is_file());
@@ -787,9 +902,13 @@ mod tests {
         assert_eq!(all_records(&flow).unwrap().len(), 4);
 
         // Variants do not resume each other.
-        let again = run(&RunOptions::new(&repo, "smoke", Variant::Numbered(1)))
-            .await
-            .unwrap();
+        let again = run(&approved(RunOptions::new(
+            &repo,
+            "smoke",
+            Variant::Numbered(1),
+        )))
+        .await
+        .unwrap();
         assert_eq!(again.resumed, 2);
     }
 

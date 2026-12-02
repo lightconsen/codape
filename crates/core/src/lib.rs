@@ -19,6 +19,7 @@ pub mod coordinator;
 pub mod cost;
 pub mod elicitation;
 pub mod engine;
+pub mod eventstream;
 pub mod file_traversal;
 pub mod fuzzy_matcher;
 pub mod git_hardening;

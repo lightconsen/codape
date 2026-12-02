@@ -1959,33 +1959,90 @@ impl ApiClient for AnthropicApiClient {
                             "streaming provider response started"
                         );
 
-                        if Self::cloud_lacks_sse_streaming(
-                            temp_client
-                                .config
-                                .cloud
-                                .as_ref()
-                                .map_or(crate::providers::cloud::ProviderKind::FirstParty, |c| {
-                                    c.kind
-                                }),
-                        ) {
-                            // The non-streaming endpoint answered with the
-                            // complete JSON; convert it to the same events a
-                            // stream would have produced.
-                            let json: serde_json::Value = match resp.json().await {
-                                Ok(json) => json,
-                                Err(error) => {
-                                    return futures::stream::once(async move {
-                                        StreamEvent::Error(ApiError::from(error))
-                                    })
-                                    .chain(futures::stream::once(
-                                        async move { StreamEvent::StreamEnd },
-                                    ))
-                                    .boxed();
-                                }
-                            };
-                            let response = parse_anthropic_json(&json);
-                            let events = response_to_stream_events(response);
-                            return futures::stream::iter(events).boxed();
+                        let kind = temp_client
+                            .config
+                            .cloud
+                            .as_ref()
+                            .map_or(crate::providers::cloud::ProviderKind::FirstParty, |c| {
+                                c.kind
+                            });
+                        if Self::cloud_lacks_sse_streaming(kind) {
+                            // The event-stream framing carries the same
+                            // Anthropic event JSON the SSE stream does, one
+                            // object per binary frame; the same decoder that
+                            // turns SSE payloads into events decodes these.
+                            // The request body said `"stream": true`, so the
+                            // endpoint is the streaming one.
+                            let byte_stream = resp.bytes_stream();
+                            let decoder = crate::eventstream::AwsEventStreamDecoder::default();
+                            let state = SseParserState::default();
+                            return futures::stream::unfold(
+                                (byte_stream, decoder, state, std::collections::VecDeque::new(), false),
+                                |(byte_stream, decoder, state, mut pending, mut done)| async move {
+                                    let (mut byte_stream, mut decoder, mut state) =
+                                        (byte_stream, decoder, state);
+                                    loop {
+                                        if let Some(event) = pending.pop_front() {
+                                            return Some((event, (byte_stream, decoder, state, pending, done)));
+                                        }
+                                        if done {
+                                            return None;
+                                        }
+                                        match futures::StreamExt::next(&mut byte_stream).await {
+                                            Some(Ok(chunk)) => {
+                                                match decoder.feed(&chunk) {
+                                                    Ok(frames) => {
+                                                        for frame in frames {
+                                                            match frame.message_type.as_str() {
+                                                                "event" => {
+                                                                    if let Ok(value) = serde_json::from_slice::<serde_json::Value>(&frame.payload) {
+                                                                        pending.extend(parse_stream_event(&value, &mut state));
+                                                                    }
+                                                                }
+                                                                "exception" => {
+                                                                    let payload = String::from_utf8_lossy(&frame.payload);
+                                                                    pending.push_back(StreamEvent::Error(ApiError::Http(
+                                                                        format!("the provider reported an exception frame: {payload}"),
+                                                                    )));
+                                                                }
+                                                                _ => {}
+                                                            }
+                                                        }
+                                                    }
+                                                    Err(error) => {
+                                                        pending.push_back(StreamEvent::Error(ApiError::Http(
+                                                            error.to_string(),
+                                                        )));
+                                                        pending.push_back(StreamEvent::StreamEnd);
+                                                        done = true;
+                                                    }
+                                                }
+                                            }
+                                            Some(Err(error)) => {
+                                                pending.push_back(StreamEvent::Error(ApiError::from(error)));
+                                                pending.push_back(StreamEvent::StreamEnd);
+                                                done = true;
+                                            }
+                                            None => {
+                                                // The body ended. A message that
+                                                // never closed was cut off mid-answer
+                                                // — the same report the SSE path makes.
+                                                if state.message_opened && !state.message_closed {
+                                                    pending.push_back(StreamEvent::Error(
+                                                        ApiError::Http(
+                                                            "the event stream ended without message_stop"
+                                                                .into(),
+                                                        ),
+                                                    ));
+                                                }
+                                                pending.push_back(StreamEvent::StreamEnd);
+                                                done = true;
+                                            }
+                                        }
+                                    }
+                                },
+                            )
+                            .boxed();
                         }
 
                         parse_sse_stream(resp.bytes_stream()).boxed()
@@ -2615,10 +2672,18 @@ fn parse_sse_message(message: &str, state: &mut SseParserState) -> Vec<StreamEve
         .map(|line| line.strip_prefix("data:").unwrap_or(*line).trim_start())
         .collect::<Vec<_>>()
         .join("\n");
-    let json_str = joined.as_str();
-    let Ok(value) = serde_json::from_str::<serde_json::Value>(json_str) else {
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(&joined) else {
         return Vec::new();
     };
+    parse_stream_event(&value, state)
+}
+
+/// One Anthropic streaming event's JSON, decoded into `StreamEvent`s.
+///
+/// Shared by the SSE parser and the event-stream decoder: Bedrock carries
+/// the same event JSON, one object per binary frame, and both transports
+/// must decode it identically.
+fn parse_stream_event(value: &serde_json::Value, state: &mut SseParserState) -> Vec<StreamEvent> {
     let Some(event_type) = value.get("type").and_then(|v| v.as_str()) else {
         return Vec::new();
     };
