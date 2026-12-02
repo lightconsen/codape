@@ -21,7 +21,7 @@ const MAX_EXTRACTION_ENTRIES: usize = 20;
 /// Extract long-term memories from conversation and persist them.
 ///
 /// The write side is bounded like the memory tools: at most
-/// [`MAX_EXTRACTION_ENTRIES`] entries per call, each entry's content
+/// `MAX_EXTRACTION_ENTRIES` entries per call, each entry's content
 /// truncated to [`crate::tools::MAX_CONTENT_CHARS`].
 ///
 /// # Arguments
