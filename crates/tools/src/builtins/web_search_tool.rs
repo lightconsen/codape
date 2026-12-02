@@ -367,11 +367,14 @@ async fn search_with(
     allowed: &[String],
     blocked: &[String],
 ) -> Result<Vec<SearchResult>, String> {
+    // Same 1 MiB bound WebFetch reads under: `text()` buffers everything,
+    // and a hostile backend could name any size.
+    const MAX_BODY_BYTES: usize = 1024 * 1024;
     let base = spec.base_url().map_err(|e| e.to_string())?;
     let separator = if base.contains('?') { '&' } else { '?' };
     let url = format!("{base}{separator}q={}", url_encode(query));
 
-    let resp = client
+    let mut resp = client
         .get(&url)
         .send()
         .await
@@ -382,7 +385,15 @@ async fn search_with(
         return Err(format!("HTTP {status}"));
     }
 
-    let body = resp.text().await.map_err(|e| format!("read error: {e}"))?;
+    // Read at most `MAX_BODY_BYTES` from the wire, chunk by chunk.
+    let mut body_bytes = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("read error: {e}"))? {
+        if body_bytes.len() + chunk.len() > MAX_BODY_BYTES {
+            break;
+        }
+        body_bytes.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8_lossy(&body_bytes).into_owned();
 
     let parsed = match spec.kind {
         BackendKind::DuckDuckGo => parse_ddg_results(&body, allowed, blocked),

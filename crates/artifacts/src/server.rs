@@ -52,7 +52,13 @@ impl ArtifactServer {
                 tokio::select! {
                     _ = &mut shutdown_rx => break,
                     accepted = listener.accept() => {
-                        let Ok((stream, _peer)) = accepted else { continue };
+                        let Ok((stream, _peer)) = accepted else {
+                            // Same rule as the server crate: an accept that
+                            // fails instantly must not spin the loop hot.
+                            tokio::time::sleep(std::time::Duration::from_millis(100))
+                                .await;
+                            continue;
+                        };
                         let store = Arc::clone(&store);
                         tokio::spawn(async move {
                             if let Err(error) = serve_connection(stream, &store).await {

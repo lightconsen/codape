@@ -152,6 +152,18 @@ pub fn open_dir(path: &Path, ctx: &ToolContext<'_>) -> Result<VerifiedDir, ToolE
 
 /// Open an existing file for reading and verify its real path.
 pub fn open_read(path: &Path, ctx: &ToolContext<'_>) -> Result<VerifiedFile, ToolError> {
+    // Stat before opening: `File::open` on a FIFO blocks until a writer
+    // shows up, and a `spawn_blocking` worker stuck in `open` stalls the
+    // executor. Reading is for regular files; everything else is refused
+    // with the stat's word for what it is.
+    let target = std::fs::metadata(path).map_err(|error| ToolError::InvalidInput {
+        message: format!("failed to read file: {error}"),
+    })?;
+    if !target.is_file() {
+        return Err(ToolError::InvalidInput {
+            message: format!("not a regular file: {}", path.display()),
+        });
+    }
     let file = File::open(path).map_err(|error| ToolError::InvalidInput {
         message: format!("failed to read file: {error}"),
     })?;
@@ -437,6 +449,33 @@ mod tests {
             "the verbatim prefix leaked into {}",
             seen.display()
         );
+    }
+
+    /// A FIFO must be refused, not opened: `File::open` on a named pipe
+    /// blocks until a writer appears, and a blocking worker stalled in
+    /// `open` takes the executor with it. The stat happens first now, so
+    /// opening a FIFO returns immediately.
+    #[cfg(unix)]
+    #[test]
+    fn a_fifo_is_refused_before_the_blocking_open() {
+        use std::os::unix::ffi::OsStrExt as _;
+        use std::os::unix::fs::FileTypeExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let fifo = dir.path().join("pipe");
+        // SAFETY: `mkfifo` on a fresh tempdir path, mode 0o600. It cannot
+        // fail except by an environment error the unwrap reports.
+        let path = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+        assert!(std::fs::metadata(&fifo).unwrap().file_type().is_fifo());
+
+        let result = open_read(&fifo, &ctx(dir.path()));
+        match result {
+            Err(ToolError::InvalidInput { message }) => {
+                assert!(message.contains("not a regular file"), "{message}");
+            }
+            other => panic!("a FIFO must be refused before opening: {other:?}"),
+        }
     }
 
     #[test]

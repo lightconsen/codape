@@ -302,12 +302,37 @@ impl BridgeTokenStore {
     }
 
     /// Save tokens to a specific path.
+    ///
+    /// The file holds bearer tokens, so it is written owner-only; the plain
+    /// `write` here used the umask default (0644) and every other account on
+    /// a shared host could read them.
     pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write as _;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
         let content = serde_json::to_string_pretty(&self.tokens).map_err(std::io::Error::other)?;
-        std::fs::write(path, content)
+        let mut file = {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt as _;
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(path)
+            }
+            #[cfg(not(unix))]
+            {
+                std::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .open(path)
+            }
+        }?;
+        file.write_all(content.as_bytes())
     }
 
     /// Add or update a token.

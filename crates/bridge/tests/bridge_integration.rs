@@ -328,7 +328,10 @@ fn permission_router_prune_resolved() {
 
     router.prune_resolved();
     assert_eq!(router.pending_count(), 0);
-    assert!(router.get_response(&id).is_some()); // response kept for audit
+    // The response goes with the resolved request: nothing reads a pruned
+    // request's response, and keeping it leaked an entry per permission
+    // request.
+    assert!(router.get_response(&id).is_none());
 }
 
 // ═══════════════════════════════════════════════════════════════════════════

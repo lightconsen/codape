@@ -394,8 +394,13 @@ impl FeatureFlags {
 
     /// Apply per-project flag overrides on top of base flags.
     ///
-    /// Project-level flags take precedence over global flags for the current
-    /// project context (based on `.codape/flags.json` in the project root).
+    /// Dead API today: nothing in the workspace calls it, and the docs'
+    /// "project-level overrides" describe the same missing seam. Keep in
+    /// mind before wiring it up that a file a repository can write
+    /// (`.codape/flags.json`) is a repository-controlled surface — it must
+    /// go through the workspace-trust gate and the flag allowlist, or it
+    /// becomes the same hole the audit's repository-control section closed
+    /// for `settings.json`.
     #[must_use]
     pub fn with_project_overrides(&self, project_overrides: &HashMap<String, bool>) -> Self {
         let mut flags = self.clone();
@@ -406,6 +411,9 @@ impl FeatureFlags {
     }
 
     /// Load per-project feature flags from a JSON file at the given path.
+    ///
+    /// Dead API today: no caller. See [`Self::with_project_overrides`] for
+    /// the trust gate anything that wires this up must carry.
     ///
     /// Returns an empty map if the file doesn't exist or can't be parsed.
     /// The file format is `{"voice_mode": true, "workflow_scripts": false, ...}`.

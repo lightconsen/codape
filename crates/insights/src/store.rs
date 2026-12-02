@@ -42,6 +42,63 @@ pub struct InsightsStore {
     root: PathBuf,
 }
 
+/// The report carries each session's first-prompt excerpt — the person's own
+/// words, which may hold pasted secrets — so it is written owner-only. The
+/// timestamped copies are pruned to the newest [`REPORT_HISTORY`] so years
+/// of `/insights` runs do not accumulate forever.
+fn write_owner_only(path: &Path, html: &str) -> std::io::Result<()> {
+    use std::io::Write as _;
+    let mut file = {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(path)
+        }
+        #[cfg(not(unix))]
+        {
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(path)
+        }
+    }?;
+    file.write_all(html.as_bytes())
+}
+
+/// How many timestamped reports survive a prune.
+const REPORT_HISTORY: usize = 20;
+
+fn prune_old_reports(root: &Path) -> std::io::Result<()> {
+    let mut reports: Vec<PathBuf> = std::fs::read_dir(root)?
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| {
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("html"))
+                && path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .is_some_and(|stem| stem.starts_with("report-"))
+        })
+        .collect();
+    if reports.len() <= REPORT_HISTORY {
+        return Ok(());
+    }
+    reports.sort();
+    let excess = reports.len() - REPORT_HISTORY;
+    for old in &reports[..excess] {
+        if let Err(error) = std::fs::remove_file(old) {
+            tracing::warn!(file = %old.display(), %error, "could not prune an old report");
+        }
+    }
+    Ok(())
+}
+
 impl InsightsStore {
     /// Open the store at `root`.
     #[must_use]
@@ -62,15 +119,16 @@ impl InsightsStore {
     /// Fails if the directory or either file cannot be written.
     pub fn write_report(&self, html: &str) -> Result<StoredReport, InsightsError> {
         std::fs::create_dir_all(&self.root).map_err(|e| InsightsError::Io(e.to_string()))?;
+        prune_old_reports(&self.root).map_err(|e| InsightsError::Io(e.to_string()))?;
 
         let timestamped = self.root.join(format!(
             "report-{}.html",
             chrono::Utc::now().format("%Y%m%d%H%M%S")
         ));
-        std::fs::write(&timestamped, html).map_err(|e| InsightsError::Io(e.to_string()))?;
+        write_owner_only(&timestamped, html).map_err(|e| InsightsError::Io(e.to_string()))?;
 
         let stable = self.root.join(REPORT_FILE);
-        std::fs::write(&stable, html).map_err(|e| InsightsError::Io(e.to_string()))?;
+        write_owner_only(&stable, html).map_err(|e| InsightsError::Io(e.to_string()))?;
 
         Ok(StoredReport {
             stable,

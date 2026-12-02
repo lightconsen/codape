@@ -2798,6 +2798,25 @@ mod rule_spec_tests {
         RuleCompileContext { cwd, home }
     }
 
+    /// `src/**` matches `src/../x` on raw components: `..` is an ordinary
+    /// component to globset. That is why the deny/ask path matching is not
+    /// the boundary — the path gates canonicalize the candidate first (the
+    /// `lenient_starts_with` family), so `src/../.env` is judged on its
+    /// resolved location, not on the literal `..` the glob would wave
+    /// through. This test pins the raw glob semantics so a change to them
+    /// re-raises the question.
+    #[test]
+    fn a_double_star_glob_matches_through_dot_dot_components() {
+        let glob = globset::GlobBuilder::new("src/**")
+            .literal_separator(true)
+            .build()
+            .unwrap()
+            .compile_matcher();
+        assert!(glob.is_match("src/../x"), "raw `src/../x` matches `src/**`");
+        // A path outside the tree does not.
+        assert!(!glob.is_match("etc/passwd"));
+    }
+
     fn parsed(raw: &str, action: PermissionAction) -> PermissionRuleSpec {
         PermissionRuleSpec::parse(raw, action).unwrap_or_else(|error| panic!("{raw}: {error}"))
     }

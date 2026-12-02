@@ -473,6 +473,10 @@ impl TranscriptStore {
             hex::encode(nonce_bytes.as_slice()),
             hex::encode(&ciphertext)
         )?;
+        // The plaintext append syncs before returning; an encrypted one that
+        // does not leaves a crash-window where the line is in the page cache
+        // only, and a resume silently loses the tail of the session.
+        file.sync_all()?;
         Ok(())
     }
 
@@ -503,16 +507,21 @@ impl TranscriptStore {
                 tracing::warn!("skipping malformed encrypted line in {:?}", path);
                 continue;
             };
-            let nonce = hex::decode(nonce_hex)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-            let ct = hex::decode(ct_hex)
-                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-
-            let plaintext = cipher
-                .decrypt(nonce.as_slice().into(), ct.as_ref())
-                .map_err(|e| {
-                    std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{e}"))
-                })?;
+            // A torn line — a crash between `writeln!` and the bytes
+            // reaching the disk — must not make the whole session
+            // unreadable: warn and skip, exactly what the plaintext reader
+            // does with a bad line.
+            let (Ok(nonce), Ok(ct)) = (hex::decode(nonce_hex), hex::decode(ct_hex)) else {
+                tracing::warn!("skipping malformed encrypted line in {:?}", path);
+                continue;
+            };
+            let Ok(plaintext) = cipher.decrypt(nonce.as_slice().into(), ct.as_ref()) else {
+                tracing::warn!(
+                    "skipping undecryptable line in {:?} (wrong key or torn write)",
+                    path
+                );
+                continue;
+            };
 
             match serde_json::from_slice::<Message>(&plaintext) {
                 Ok(msg) => messages.push(msg),

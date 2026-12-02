@@ -126,10 +126,15 @@ impl BridgePermissionRouter {
         self.pending.values().filter(|p| !p.resolved).count()
     }
 
-    /// Clear all resolved requests.
+    /// Clear all resolved requests, and with them their responses.
+    ///
+    /// The responses used to be kept "for audit" with no reader and no
+    /// bound: a long-lived worker leaked one entry (arguments string
+    /// included) per permission request. Anything that needs a response
+    /// reads it before pruning — `orchestrator` does, on the same event.
     pub fn prune_resolved(&mut self) {
         self.pending.retain(|_, p| !p.resolved);
-        // Keep responses for audit
+        self.responses.retain(|id, _| self.pending.contains_key(id));
     }
 }
 
@@ -214,7 +219,8 @@ mod tests {
         assert_eq!(router.pending.len(), 1); // still in map but resolved
         router.prune_resolved();
         assert!(router.pending.is_empty());
-        // Response is kept
-        assert!(router.get_response(&id).is_some());
+        // The response goes with it: nothing reads a pruned request's
+        // response, and keeping it leaked an entry per permission request.
+        assert!(router.get_response(&id).is_none());
     }
 }

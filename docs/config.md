@@ -19,7 +19,7 @@ Configuration layers: defaults → user config (`~/.codape/settings.json`) → p
 - **`config_home()`** (`settings.rs`) — Returns `~/.codape`.
 - **`managed.rs`** — OS-level managed-settings carriers. `load_managed_plist` converts a macOS MDM property list (via the `plist` crate) to `Settings`; `load_managed_registry` reads `HKLM\SOFTWARE\Codape` (via `winreg`, Windows-only) and converts registry values to `Settings`. `default_managed_plist_path`, `DEFAULT_MACOS_MANAGED_PLIST_DOMAIN` and `WINDOWS_MANAGED_REGISTRY_KEY` expose the defaults.
 - **`TelemetrySubConfig`** (`settings.rs`) — Endpoint/batch/sampling settings plus optional export-channel settings: `otlp_endpoint`, `otlp_headers`, `datadog_api_key`, `datadog_site`, `datadog_endpoint` (see [`docs/telemetry.md`](telemetry.md#channels)). `strict: true` enables the strict/HIPAA redaction mode; it is OR-ed with `CODAPE_HIPAA` and can only add the stricter mode, never remove it.
-- **`FeatureFlags`** (`flags.rs`) — Toggleable features with project-level overrides, including context-window experiment values.
+- **`FeatureFlags`** (`flags.rs`) — Toggleable features, including context-window experiment values. (The project-level override API in `flags.rs` has no caller yet; if it is ever wired up it must pass through workspace trust, because `.codape/flags.json` is a file a repository can write.)
 - **`Experiments`** (`experiments.rs`) — A/B experiment configuration with disk caching.
 - **`resolve_api_key()`** (`settings.rs`) — Resolves `keyring://` URI references to OS keychain secrets.
 - **`migrate_settings()`** (`settings.rs`) — Schema migration chain (v0 → v1 → v2 → v3 → v4).

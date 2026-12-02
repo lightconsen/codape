@@ -63,6 +63,11 @@ fn main_result() -> Result<(), HarnessError> {
                 })?);
             }
             "--approve-harness" => options.approve_harness = true,
+            // Hand the child this session's provider credentials. The flow
+            // content is repo-writable, so keys reach a repo-controlled
+            // command only when the operator says so; the live flow needs
+            // them.
+            "--keep-credentials" => options.keep_credentials = true,
             "--force" => options.force = true,
             "--help" | "-h" => show_help = true,
             other => {

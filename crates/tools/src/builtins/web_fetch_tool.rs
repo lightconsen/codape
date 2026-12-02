@@ -105,9 +105,10 @@ impl WebFetchTool {
 impl Tool for WebFetchTool {
     fn description(&self) -> Option<&'static str> {
         Some(
-            "Fetches an absolute http or https URL and returns the page as markdown, optionally \
-             answering a prompt against it. Use it to read a document or a service's response; \
-             use Bash with curl when you need headers, status codes, or a non-GET request.",
+            "Fetches an absolute http or https URL and returns the page as markdown (HTML is \
+             converted; non-HTML text is returned as-is). Use it to read a document or a \
+             service's response; use Bash with curl when you need headers, status codes, or a \
+             non-GET request.",
         )
     }
 
@@ -168,6 +169,17 @@ impl Tool for WebFetchTool {
         _ctx: ToolContext<'_>,
     ) -> Result<ToolOutput, ToolError> {
         use std::fmt::Write as _;
+
+        // The limiter is documented as "for the web tools"; WebFetch never
+        // checked it, so a prompt-injected model could hammer any site
+        // through it.
+        if let Some(limiter) = crate::rate_limiter::get_rate_limiter(&_ctx)
+            && !limiter.check("WebFetch", 30)
+        {
+            return Err(ToolError::RateLimited {
+                name: "WebFetch".into(),
+            });
+        }
 
         let url = extract_string(&input.arguments, "url")?;
         let max_chars = extract_max_chars(&input.arguments)?;
@@ -252,7 +264,17 @@ impl Tool for WebFetchTool {
             body.extend_from_slice(&chunk);
         }
 
-        let body = String::from_utf8_lossy(&body);
+        let raw_body = String::from_utf8_lossy(&body);
+        // An HTML page is converted to markdown before the character cap is
+        // applied: the model reads text, not markup, and 50k characters of
+        // markdown covers far more page than 50k of tags. The cap applies to
+        // what the model actually sees.
+        let is_html = content_type.starts_with("text/html");
+        let body = if is_html {
+            html_to_markdown(&raw_body)
+        } else {
+            raw_body.into_owned()
+        };
         let char_count = body.chars().count();
         let truncated_by_chars = char_count > max_chars;
         let shown: String = body.chars().take(max_chars).collect();

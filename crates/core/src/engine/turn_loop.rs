@@ -124,6 +124,18 @@ pub fn next_loop_step_unlogged(
         };
     }
 
+    if matches!(reason, TerminalReason::StopHook) {
+        // A stop hook decided the conversation should end — that is the one
+        // decision the loop must not second-guess into continuing.
+        return LoopStep::Break(reason.clone());
+    }
+
+    if matches!(reason, TerminalReason::Completed) && last_message_is_tool_result {
+        // The older rule: a turn that ended on a tool result is not finished,
+        // the model has not seen the result yet.
+        return LoopStep::Continue;
+    }
+
     if matches!(
         reason,
         TerminalReason::Completed
@@ -133,14 +145,14 @@ pub fn next_loop_step_unlogged(
             | TerminalReason::ApiUnavailable { .. }
             | TerminalReason::IncompleteAnswer { .. }
     ) {
-        if matches!(reason, TerminalReason::Completed) && last_message_is_tool_result {
-            LoopStep::Continue
-        } else {
-            LoopStep::Break(reason.clone())
-        }
-    } else {
-        LoopStep::Continue
+        return LoopStep::Break(reason.clone());
     }
+
+    // Fail closed: a terminal reason this loop does not recognise ends the
+    // run. The old default for an unlisted reason was *continue*, which made
+    // any future variant a potential infinite loop — exactly how a never
+    // constructed `StopHook` looked today.
+    LoopStep::Break(reason.clone())
 }
 
 use super::{

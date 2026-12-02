@@ -327,7 +327,7 @@ pub fn flow_dir(repo: &Path, flow: &str) -> PathBuf {
     repo.join(HILLCLIMB_DIR).join(flow)
 }
 
-fn hex(bytes: &[u8]) -> String {
+pub(crate) fn hex(bytes: &[u8]) -> String {
     bytes.iter().fold(String::new(), |mut out, byte| {
         use std::fmt::Write as _;
         let _ = write!(out, "{byte:02x}");

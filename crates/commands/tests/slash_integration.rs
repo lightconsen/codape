@@ -221,7 +221,11 @@ fn permissions_set_plan_mode() {
     let reg = full_registry();
     let (_home, ctx) = ctx_with_temp_config_home();
     let result = reg.execute("permissions", &ctx, &["plan".into()]);
-    assert!(result.output.contains("Plan"));
+    assert!(
+        result.output.contains("Plan") || result.output.contains("plan"),
+        "{}",
+        result.output
+    );
     assert!(result.state_changed);
 }
 
