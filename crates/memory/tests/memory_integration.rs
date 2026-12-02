@@ -110,18 +110,22 @@ fn long_term_memory_survives_store_restart() {
     assert!(flat.is_some(), "flat-topic memory should survive restart");
     let flat = flat.unwrap();
     assert!(flat.content.contains("kebab-case"));
-    assert_eq!(flat.access_count, 1, "first read increments access count");
+    // Reads have no write side effect: the count is write-driven, and the
+    // memory was written once before the "restart".
+    assert_eq!(flat.access_count, 0);
 
     let keyed = restarted.read_by_key(&key).unwrap();
     assert!(keyed.is_some(), "keyed memory should survive restart");
     let keyed = keyed.unwrap();
     assert!(keyed.content.contains("PKCE"));
-    assert_eq!(keyed.access_count, 1);
+    assert_eq!(keyed.access_count, 0);
 
-    // Second read should increment access count again
-    let _ = restarted.read("project_conventions").unwrap();
+    // Refreshing the topic bumps the count persistently.
+    restarted
+        .write("project_conventions", "kebab-case everywhere (refreshed)")
+        .unwrap();
     let flat2 = restarted.read("project_conventions").unwrap().unwrap();
-    assert_eq!(flat2.access_count, 3);
+    assert_eq!(flat2.access_count, 1);
 }
 
 #[test]
