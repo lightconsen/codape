@@ -281,10 +281,13 @@ impl LongTermStore {
         let content = std::fs::read_to_string(path)?;
         let mut entry: MemoryEntry = serde_json::from_str(&content)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
+        // The access count is informational and lives only in the returned
+        // copy. Reading used to write the file back with a bumped count and
+        // a fresh `updated_at` on EVERY read: reads had a write side effect
+        // (concurrent readers overwrote each other), and the write carried
+        // no fsync. A write of the topic updates the count persistently;
+        // reads never touch the disk.
         entry.access_count += 1;
-        entry.updated_at = Utc::now();
-        let updated = serde_json::to_string(&entry).map_err(std::io::Error::other)?;
-        std::fs::write(path, updated)?;
         Ok(Some(entry))
     }
 
@@ -604,6 +607,26 @@ mod tests {
 
         store.delete_by_key(&key).unwrap();
         assert!(store.read_by_key(&key).unwrap().is_none());
+    }
+
+    /// Reading has no write side effect: the file on disk is untouched by a
+    /// read. (A read used to write back a bumped access count and a fresh
+    /// `updated_at` on every read — concurrent readers overwrote each
+    /// other, and the read write had no fsync.)
+    #[test]
+    fn a_read_does_not_touch_the_file() {
+        let (store, _tmp) = temp_store();
+        store.write("watched", "content").unwrap();
+        let path = store.entry_path("watched");
+
+        let before = std::fs::read(&path).unwrap();
+        for _ in 0..3 {
+            let _ = store.read("watched").unwrap();
+        }
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(before, after, "a read must not rewrite the entry");
+        // The in-memory copy still carries the informational bump.
+        assert_eq!(store.read("watched").unwrap().unwrap().access_count, 1);
     }
 
     #[test]

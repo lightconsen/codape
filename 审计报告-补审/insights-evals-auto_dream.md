@@ -113,3 +113,23 @@ hill-climb 的工程质量本身不错：所有进入 report.html 的内容（ca
 | P3 | memory | 状态文件竞态；无 fsync/0600；读即回写；dreams 目录无界；退出不关 watcher |
 
 修复优先级建议：先动 evals 的 P1（`_state.json` 出库 + 环境剥离），再做 auto_dream 的互斥/配置生效/输出消毒三件套，extract_memories 的死 Write 授予随策略统一一并处理。
+
+---
+
+## 5. 修复状态（2026-12-02 更新）
+
+| 项 | 状态 |
+|---|---|
+| evals P1（审批门自引用） | ✅ 已修（PR #110）：pin 移至用户目录、未审批拒绝运行、`--keep-credentials` 显式开关、预审批文件删除 |
+| memory P2：auto-dream 输出无消毒落盘 | ✅ 已修（PR #111）：16k 截断 + provenance 头 + 0600 + fsync |
+| memory P2：/auto-dream 阈值不生效 + watcher 泄漏 | ✅ 已修（PR #111）：set_config 写回、enable 先关旧 watcher、退出路径补发关闭 |
+| memory P2：in-progress 互斥虚构 | ✅ 已修（PR #111）：start_dream 持久化标记，超时视为死亡 |
+| memory P2：dream/提取提示词无定界无上限 | ✅ 已修（PR #111，dream 侧）：nonce fence + 4k/条 + 10 条上限 |
+| memory P2：子代理 Write 死授予 | ✅ 已修：去掉 Write 授予与 writable，提示词改为"输出即 JSON，调用方落盘"，system prompt 同步 + 注入防护语 |
+| memory P2：自动写路径绕过分类器/截断 | ✅ 已修：每次提取 ≤20 条、单条按 `MAX_CONTENT_CHARS` 截断（回归测试覆盖） |
+| memory P3：dreams 目录无上限累积 | ✅ 已修：prune 至最近 20 份 |
+| memory P3：long_term 读即回写 | ✅ 已修：读不再写盘（计数只进返回副本），回归测试钉住 |
+| memory P3：状态文件竞态 | ✅ 已修（PR #111）：临时文件 + rename 原子替换 + fsync + 0600 |
+| insights P3：报告 0644 + 永久累积 | ✅ 已修（PR #110）：0600 + 裁剪至最近 20 份 |
+| insights P3：整文件读入内存 | 未修（transcript 流式解析，小改动，留待顺手） |
+| evals P3 ×3（grade 未接 resolve_in_run、all_records 漏 ref/、--flow 未校验） | 未修（低危，作者控制面） |
