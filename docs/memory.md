@@ -68,12 +68,11 @@ The store roots are assembled in `crates/cli/src/repl.rs` (`memory_base` =
 `<cwd>/.codape/memory`, then `session/`, `long_term/`, `team/`); the transcript
 directory comes from `crates/cli/src/session_resume.rs::transcript_dir`.
 
-### The transcript path scheme, and why it is not Claude's
+### The transcript path scheme
 
-Claude Code writes `~/.claude/projects/<sanitized-cwd>/<sessionId>.jsonl`: every
-project's transcripts are collected in one global directory, one subdirectory per
-working directory. Codape writes `<cwd>/.codape/transcripts/<sessionId>.jsonl`
-instead, and that is deliberate rather than an oversight:
+Codape writes `<cwd>/.codape/transcripts/<sessionId>.jsonl` — a per-repository
+transcript directory inside the working tree — and that is deliberate rather than
+an oversight:
 
 - **The workspace is the unit.** A transcript records what happened in this
   repository. Keeping it inside the repository means `rm -rf` on a checkout takes its
@@ -145,11 +144,11 @@ right variant and `to_message` turns it back, so the two forms round-trip:
 `CompactBoundary`, `SessionMeta`. `is_visible` says whether a person replaying the
 session would see it (everything but the session header).
 
-**Deliberately left out.** Claude's transcript format has three much larger tables:
-nine visible message types, twenty-one system subtypes, and twenty-odd attachment
-types. Codape writes none of the system subtypes — there are no hook-result records,
-turn-duration records or API-error records in a transcript — and has no attachment
-concept at all: a file the model read arrives as the output of a `Read` tool call
+**Deliberately left out.** The format is deliberately smaller than the typical
+agent transcript: nine visible message types, no system subtypes (there are no
+hook-result records, turn-duration records or API-error records in a transcript)
+and no attachment concept at all — a file the model read arrives as the output of
+a `Read` tool call
 inside a `MessageContent::ToolResult`, not as a separate attachment entry. Modelling
 those would describe a format Codape does not write. They earn a variant when Codape
 grows the record that needs one.
@@ -259,9 +258,9 @@ Key methods: `upsert`, `read`, `delete` (local tombstone), `list`, `compute_sync
 
 ### The Model-Facing Memory Surface (`service.rs`, `tools.rs`)
 
-Claude exposes `memory_list` / `memory_read` / `memory_write` over several stores, with
-`if_version` optimistic concurrency, and requires a classifier to pass before a shared
-store is written. This is Codape's equivalent. It owns no storage of its own: it
+The model-facing surface is `memory_list` / `memory_read` / `memory_write` over several
+stores, with `if_version` optimistic concurrency, and it requires a classifier to pass
+before a shared store is written. It owns no storage of its own: it
 routes to the stores that already exist and adds the three things they lack — a store
 name a model can say, a version to pin, and a gate for writes that leave the machine.
 

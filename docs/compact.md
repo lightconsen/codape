@@ -143,9 +143,10 @@ the conversation.
 | `glm-4` | 128,000 |
 | `minimax-m2`, `minimax` | 204,800 |
 
-Anything else gets `UNKNOWN_CONTEXT_WINDOW` (32,000). Claude is intentionally
-kept at 200,000 as a conservative floor across the family; raise a specific
-model through one of the override sources if it has a larger window.
+Anything else gets `UNKNOWN_CONTEXT_WINDOW` (32,000). The `claude` family is
+intentionally kept at 200,000 as a conservative floor across the family; raise
+a specific model through one of the override sources if it has a larger
+window.
 
 ### Where the window came from
 

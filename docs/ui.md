@@ -120,7 +120,7 @@ events.
 
 ### Not handled
 
-- **VS Code GPU acceleration.** Claude Code disables VS Code's GPU acceleration; Codape does not. There is no way to do it from inside the process — `terminal.integrated.gpuAcceleration` is a VS Code setting that requires editing `settings.json` and reloading the window. Shipping a flag that only pretends to change it would be worse than not shipping one, so VS Code is detected and nothing further is claimed.
+- **VS Code GPU acceleration is left alone.** There is no way to change it from inside the process — `terminal.integrated.gpuAcceleration` is a VS Code setting that requires editing `settings.json` and reloading the window. Shipping a flag that only pretends to change it would be worse than not shipping one, so VS Code is detected and nothing further is claimed.
 - **`modifyOtherKeys`.** crossterm 0.28 does not decode xterm's `CSI 27 ; modifier ; code ~` form. We avoid the situation rather than mis-decode it: nothing here asks a terminal to enable modifyOtherKeys.
 - **Terminals not in the table above** are `Unknown` and get the legacy encoding.
 

@@ -10,8 +10,8 @@ Manages plugin lifecycle (discovery, loading, execution, unloading), marketplace
 
 - **`PluginState`** — Lifecycle enum: Discovered, Loading, Active, Error(String), Uninstalled, Installing.
 - **`PluginHandle`** — Runtime representation with name, version, state, path, commands, skills, retry_count, max_retries, **verified**.
-- **`PluginManifest`** — Deserialized from `plugin.json`. Identity/metadata (`name`, `displayName`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords`, `defaultEnabled`, `metadata`, `$schema`), Codape execution fields (`min_version`, `commands`, `skills`, `dependencies`, `signature`, `runtime`, `entrypoint`, `env`), `userConfig`, and the Claude component fields Codape acts on. See the field table below.
-- **`PluginAuthor`** — `{name, email?}`; parses from either an object (Claude's shape) or a bare string.
+- **`PluginManifest`** — Deserialized from `plugin.json`. Identity/metadata (`name`, `displayName`, `version`, `description`, `author`, `homepage`, `repository`, `license`, `keywords`, `defaultEnabled`, `metadata`, `$schema`), Codape execution fields (`min_version`, `commands`, `skills`, `dependencies`, `signature`, `runtime`, `entrypoint`, `env`), `userConfig`, and the component fields Codape acts on. See the field table below.
+- **`PluginAuthor`** — `{name, email?}`; parses from either an object or a bare string.
 - **`UserConfigField`** — One `userConfig` entry: `type`, `title`, `description`, `required`, `default`, `sensitive`, `multiple`, plus `options`/`min`/`max`, all enforced against a supplied value at resolution time.
 - **`PluginSource`** — Install source: `Marketplace { name }`, `LocalDir(path)`, `Git { url, rev }`, `Github { repo, rev, sha }`, `GitSubdir { url, path, rev, sha }`, `Archive { url, sha256 }`, and `Unsupported { kind }`; `PluginSource::detect()` classifies a CLI argument.
 - **`PluginPin` / `PluginPinStore`** — Trust-on-first-use record of what was installed (archive SHA-256, git commit), read from `.codape-pins.json` in the install directory.
@@ -380,7 +380,7 @@ A manifest declares options, and `spawn_plugin` turns them into the child's envi
 }
 ```
 
-- Each resolved option becomes `CODAPE_PLUGIN_OPTION_<KEY>` in the plugin process (Claude's `CLAUDE_PLUGIN_OPTION_<KEY>`).
+- Each resolved option becomes `CODAPE_PLUGIN_OPTION_<KEY>` in the plugin process.
 - `${user_config.KEY}` is substituted in the manifest's `env` values and in the `entrypoint`. An unresolved placeholder is left as written and logged, so an author can see what did not resolve.
 - Values are resolved in order: what the host supplied via `PluginManager::set_plugin_option`, then Codape's own `CODAPE_PLUGIN_OPTION_<KEY>`, then the manifest's `default`.
 - A supplied value is checked against the declared schema before it is injected (`resolve_options` → `validate_option_value`):
@@ -397,9 +397,9 @@ A manifest declares options, and `spawn_plugin` turns them into the child's envi
 - A sensitive value that is still an unresolved `keyring://item` reference is refused: injecting the literal reference would hand the plugin a string that is not the secret, and resolving it needs the keychain. The host is expected to resolve it first (`codape_config::resolve_api_key` is the existing convention).
 - A `required` option with no value stops the spawn with an error naming the variable to set. A plugin that silently runs without the secret it asked for is worse than one that does not run.
 - An optional option with no value is simply not injected (debug log).
-- Sensitive values travel by environment variable (process plugins) or through the resolved options object (WASM plugins). Either way they are visible to the plugin that asked for them; for process plugins they are also visible in the process table of the same user, which is Claude's design too.
+- Sensitive values travel by environment variable (process plugins) or through the resolved options object (WASM plugins). Either way they are visible to the plugin that asked for them; for process plugins they are also visible in the process table of the same user — inherent to environment-variable delivery.
 
-**Honest gap:** there is no interactive prompt and no plugin settings store, so options come from the host or from the environment — nothing writes a user's answers back to `settings.json` the way Claude does. Values are validated against the declared schema (above), but there is still no prompt to *collect* a missing one. For WASM plugins, options require an explicit import in the module; they are not delivered retroactively to existing plugins.
+**Honest gap:** there is no interactive prompt and no plugin settings store, so options come from the host or from the environment — nothing writes a user's answers back to `settings.json`. Values are validated against the declared schema (above), but there is still no prompt to *collect* a missing one. For WASM plugins, options require an explicit import in the module; they are not delivered retroactively to existing plugins.
 
 ## `settings`
 
@@ -659,11 +659,11 @@ The reference's source union is structured JSON, but Codape's CLI takes one stri
 
 For `git-subdir` the split is on the *first* `#` and then the *last* `@` after it, so a scp-like clone URL (`git@github.com:acme/mono.git#plugins/foo`) keeps its own `@` as part of the owner. A path containing `@` is not expressible; use the structured variant.
 
-### Which of Claude's source kinds do not apply
+### Marketplace source kinds that do not apply
 
-Claude's marketplace entry union has eight-ish kinds. Codape implements five of the shapes and deliberately not the rest:
+The marketplace entry union carries eight-ish kinds. Codape implements five of the shapes and deliberately not the rest:
 
-| Claude kind | Codape | Why |
+| Source kind | Codape | Why |
 |---|---|---|
 | local path | ✅ `LocalDir` | Local-first tool; this is the primary source. |
 | `github` | ✅ `Github` | `owner/repo` shorthand plus an optional ref; resolved to a clone URL and handed to the git path. |
@@ -672,12 +672,12 @@ Claude's marketplace entry union has eight-ish kinds. Codape implements five of 
 | `archive` | ✅ `Archive` | Straightforward and gives the SHA-256 pin a home. |
 | `npm` | ⚪ not implemented | Needs a Node toolchain and registry resolution; Codape plugins are not npm packages, and there is no npm registry client anywhere in the workspace. The reference is in the same state — its own source throws `Error("NPM marketplace sources not yet implemented")` (`plugin.md:200`) — so this is recorded as a gap, not built. The spec string `npm:` is still recognised and refused with that same message, so it is never mistaken for a plugin by that name. |
 | `command` | ⚪ not implemented | **Decided against on purpose.** See below. |
-| `settings` | ⚪ not implemented | The reference's `settings` is a *marketplace* that lives inside settings. Codape registers marketplaces through `add_marketplace` (a base URL plus endpoint paths); its settings file has no plugin or marketplace table, so there is nothing to read and no local shape for the kind to take. Claude-internal, and local-first Codape has no equivalent container. |
-| `unsupported` | ⚪ | Claude's placeholder variant; nothing to implement. |
+| `settings` | ⚪ not implemented | This kind is a *marketplace* that lives inside settings. Codape registers marketplaces through `add_marketplace` (a base URL plus endpoint paths); its settings file has no plugin or marketplace table, so there is nothing to read and no local shape for the kind to take. |
+| `unsupported` | ⚪ | Placeholder variant; nothing to implement. |
 
 ### Why `command` is not implemented
 
-The reference's `command` source runs a command and reads the absolute plugin directory path it prints. The command comes from a marketplace entry — that is, its text is chosen by a third party — and installing a plugin is not a consent step for arbitrary execution.
+The `command` source runs a command and reads the absolute plugin directory path it prints. The command comes from a marketplace entry — that is, its text is chosen by a third party — and installing a plugin is not a consent step for arbitrary execution.
 
 None of the guards this crate already has apply here:
 
@@ -709,11 +709,9 @@ When a signing key **is** configured, an unverifiable source (directory/git/git-
 
 ## Plugin Registration Contract — ⚪ Product-Form Difference
 
-Claude's runtime mods export `register(on, options)` with `($, e, next)` hook callbacks — a JavaScript module loaded into the host's own runtime, sharing its event bus.
+Codape plugins are a JSON-RPC 2.0 protocol over stdio (`codape/initialize`, `codape/commands/list|execute`, `codape/skills/list|execute`, `codape/ping`, `codape/shutdown`), spawned as separate processes. That is a deliberate, language-agnostic design: a plugin can be written in any language that can speak JSON on stdin/stdout, and it runs in its own process rather than in the host's. (Runtime mod systems elsewhere export `register(on, options)` hook callbacks from a JavaScript module loaded into the host's own runtime.)
 
-Codape plugins are a JSON-RPC 2.0 protocol over stdio (`codape/initialize`, `codape/commands/list|execute`, `codape/skills/list|execute`, `codape/ping`, `codape/shutdown`), spawned as separate processes. That is a deliberate, language-agnostic design: a plugin can be written in any language that can speak JSON on stdin/stdout, and it runs in its own process rather than in the host's.
-
-Adopting the JS callback shape would mean either embedding a JS runtime (a large dependency, and a whole engine's worth of sandbox surface) or inventing a lookalike API that is not actually Claude's. Neither buys a plugin author anything the JSON-RPC contract does not already give them. Recorded here as a legitimate difference, not a gap: the capability (a plugin that reacts to events and registers commands/skills) exists, in this protocol's form.
+Adopting that callback shape would mean either embedding a JS runtime (a large dependency, and a whole engine's worth of sandbox surface) or inventing a lookalike API. Neither buys a plugin author anything the JSON-RPC contract does not already give them. Recorded here as a legitimate difference, not a gap: the capability (a plugin that reacts to events and registers commands/skills) exists, in this protocol's form.
 
 ## Skill Execution Model
 

@@ -1,18 +1,18 @@
 Codape 功能对等设计方案
 
-目标不是只复刻一个”会调工具的 REPL”，而是尽量对齐 codape 的完整能力面：核心对话引擎、工具系统、上下文压缩、Hook、子代理、任务与团队、Bridge 远程控制、Server/SDK、MCP、插件与 marketplace、企业托管配置、团队记忆同步、自动记忆整理、语音/Vim/UI 产品能力，以及 feature flag 驱动的可选子系统。
+目标不是只做一个”会调工具的 REPL”，而是覆盖 codape 的完整能力面：核心对话引擎、工具系统、上下文压缩、Hook、子代理、任务与团队、Bridge 远程控制、Server/SDK、MCP、插件与 marketplace、企业托管配置、团队记忆同步、自动记忆整理、语音/Vim/UI 产品能力，以及 feature flag 驱动的可选子系统。
 
 一、设计目标
 
-1. 功能对等优先：对齐 codape 的主干能力和重要产品能力，而不是只做最小可用代理。
+1. 功能面优先：覆盖 codape 的主干能力和重要产品能力，而不是只做最小可用代理。
 2. 核心与边缘分层：把“必须兼容”的内核能力和“feature gate/产品化”的扩展能力分别建模。
 3. 强安全边界：工具执行、权限、远程控制、MCP、插件都必须有独立的安全模型。
 4. Rust 原生实现：单一二进制、稳定并发、长期运行、跨平台、一致的状态模型。
-5. 可裁剪发布：支持 core、full、enterprise 三个发行层级，避免把所有 Anthropic 内部特性硬编码成单版本耦合物。
+5. 可裁剪发布：支持 core、full、enterprise 三个发行层级，避免把所有产品化特性硬编码成单版本耦合物。
 
-二、与原版对齐的能力范围
+二、能力范围
 
-本 spec 以功能面而不是文件数对齐，覆盖以下几类系统：
+本 spec 以功能面而不是文件数定义覆盖范围，覆盖以下几类系统：
 
 - 核心引擎：QueryEngine、消息组装、流式响应、工具编排、structured output、budget/cost、compact、stop hooks。
 - 工具系统：公开基线工具 + feature-gated/internal 工具 + MCP 动态工具。
@@ -381,7 +381,7 @@ MCP：
 
 43. REPL 内部兼容工具位或 SyntheticOutput 等价层
 
-注：这里保留“43 个公开基线工具”的概念，以对齐 codape 的系统提示与用户感知；但实现层必须允许 feature-gated/internal 工具在运行时扩展，不把 43 这个数字当作硬上限。
+注：这里保留“43 个公开基线工具”的概念，与 codape 的系统提示和用户感知一致；但实现层必须允许 feature-gated/internal 工具在运行时扩展，不把 43 这个数字当作硬上限。
 
 5.5 feature-gated / internal 工具
 
@@ -537,7 +537,7 @@ Hook 返回能力：
 
 5.10 Slash Commands
 
-Codape命令系统除了命令本身，还要对齐两个实际运行特征：
+Codape命令系统除了命令本身，还要覆盖两个实际运行特征：
 
 1. 命令类型：Local、LocalUi、Prompt、Standalone。
 2. 命令可用性矩阵：非交互可用、remote-safe、bridge-safe、feature-gated。
@@ -651,7 +651,7 @@ impl PromptCompiler {
 
 5.12.1 数据持久化与存储 Schema (Data Storage)
 
-codape 完全依赖文件系统和特定组织架构来进行状态管理。为了保证与 codape 生态的兼容性（包括允许未来两个版本共享配置或离线存储），Codape本的本地数据目录必须严格对齐 `getClaudeConfigHomeDir()`（默认 `~/.codape`）的路径范式：
+codape 完全依赖文件系统和特定组织架构来进行状态管理。为了保证 codape 生态的兼容性（包括允许未来两个版本共享配置或离线存储），Codape 的本地数据目录是 `~/.codape`（可用 `CLAUDE_CONFIG_DIR` 环境变量覆盖）的固定路径范式：
 
 目录拓扑规范：
 ```text
@@ -1159,7 +1159,7 @@ pub enum StartupPhase {
 
 八、发行层级建议
 
-为避免一开始把 Anthropic 内部/产品化特性和核心代理耦死，建议拆三层发行：
+为避免一开始把产品化特性和核心代理耦死，建议拆三层发行：
 
 Core：
 
@@ -1278,4 +1278,4 @@ feature flags 太多导致代码分叉 | 使用 CapabilitySet 统一收束运行
 
 它保留了原方案中正确的主干：QueryEngine、工具系统、Task/Agent、MCP、Bridge、Server、Cron、Hook、Compact、权限、记忆、UI；同时补齐了之前缺失或过度简化的真实子系统：feature-gated/internal tools、expanded hook event surface、remote-safe/bridge-safe command availability、plugin marketplace、team memory sync、remote managed settings、auto dream、buddy/statusline 等产品能力。
 
-如果按这份 spec 落地，Codape不只是”像原版”，而是能够在架构上承接 codape 的完整能力面，并允许按发行层级裁剪。
+如果按这份 spec 落地，Codape能够在架构上承接 codape 的完整能力面，并允许按发行层级裁剪。

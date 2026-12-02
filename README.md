@@ -4,10 +4,12 @@
 
 # Codape
 
-**Codape is a coding agent for your terminal.** It runs a model against your
-repository, decides what to do next, and executes it: reading and editing
-files, running shell commands, searching code, driving sub-agents, and
-carrying the work forward across turns without you re-explaining the task.
+**Codape is a Rust-native coding agent for your terminal — an agentic loop with
+real sandboxing, audited end to end, running on the models you have.** It runs
+a model against your repository, decides what to do next, and executes it:
+reading and editing files, running shell commands, searching code, driving
+sub-agents, and carrying the work forward across turns without you
+re-explaining the task.
 
 It ships as a single native binary, with nothing hosted behind the repository.
 Linux (gnu and musl), macOS (Intel and Apple silicon), Windows. Apache-2.0.
@@ -89,3 +91,7 @@ the checks in [docs/verification.md](docs/verification.md) pass. Read
 
 Apache License 2.0 — see [LICENSE](LICENSE). Third-party notices in
 [NOTICE](NOTICE).
+
+Codape is an independent project, not affiliated with or endorsed by
+Anthropic. Claude Code is a product of Anthropic PBC; other products named
+here belong to their respective owners.

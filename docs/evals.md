@@ -173,7 +173,7 @@ Inputs (environment):
 | `ANTHROPIC_MODEL` | no | Passed to the CLI as `--model`. If unset, the CLI's configured default is used. |
 | `CODAPE_BIN` | no | An already-built binary; otherwise the script builds `codape` in debug mode. |
 | `CODAPE_LIVE_EVAL_FROM_SETTINGS` | no | `1` takes base URL, key and model from the settings file and ignores an inherited `ANTHROPIC_*` environment. Use it when the shell already exports another harness's provider: a base URL and a key from different providers cannot be mixed, and the failure looks like the provider's 400, not like a misconfiguration. |
-| `CODAPE_SETTINGS` | no | Settings file to read in that mode. Defaults to `~/.codape/settings.json`, then `~/.claude/settings.ds.json`. |
+| `CODAPE_SETTINGS` | no | Settings file to read in that mode. Defaults to `~/.codape/settings.json`, then the `.ds` settings file of the Claude config home. |
 
 Without `CODAPE_LIVE_EVAL_FROM_SETTINGS`, a missing `ANTHROPIC_API_KEY` is
 filled from the same settings files (key from `api_key` /
