@@ -700,7 +700,7 @@ and keeps the budget the effort level asks for.
 #### The compaction reserve follows the model
 
 The compaction line is `window − reserve − trigger_buffer`, where the reserve is
-`min(maxOutputTokens, 20 000)` on Claude. `CompactThresholds::resolve` sizes it
+`min(maxOutputTokens, 20 000)` on Anthropic models. `CompactThresholds::resolve` sizes it
 from `MODEL_MAX_OUTPUT_TOKENS` per model rather than using the flat 20 000: a
 model that can only emit 8 192 tokens should not hold 20 000 back, which would
 compact the conversation thousands of tokens earlier than necessary. An unknown

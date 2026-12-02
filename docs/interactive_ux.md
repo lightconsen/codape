@@ -1,8 +1,8 @@
-# Claude-Code-Style Interactive UX and Testing
+# Codape Interactive UX and Testing
 
 ## Goal
 
-Define a Claude Code-like interactive experience for `codape` TUI mode and
+Define the interactive experience for `codape` TUI mode and
 the engineering work needed to implement it safely and test it reliably.
 
 This document covers:
@@ -359,7 +359,7 @@ Overlays can support:
 
 ## Cancel / Interrupt / Resume
 
-A Claude Code-like UX must be interruptible.
+The interactive UX must be interruptible.
 
 Add support for:
 
@@ -381,7 +381,7 @@ This is not required for v1, but it materially improves product feel.
 
 ## Implementation Plan
 
-### Phase 1: Minimal visible Claude-Code-like UX
+### Phase 1: Minimal visible UX
 
 Deliver the smallest version that already feels much better:
 
@@ -684,4 +684,4 @@ The most efficient first implementation is:
 - live elapsed timer
 - 12 priority interactive tests
 
-That is the smallest version that will already feel much closer to Claude Code.
+That is the smallest version that is already a usable interactive agent.

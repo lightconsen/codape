@@ -109,7 +109,7 @@ it either.
 ### Environment Variables
 
 Provider variables are read from both prefixes. The `CODAPE_*` spelling wins,
-so a session can override a globally exported Claude configuration:
+so a session can override a globally exported environment configuration:
 
 | Setting | Codape | Claude-compatible |
 |---|---|---|
@@ -291,7 +291,7 @@ Supported syntax:
 | `Bash(glob)` | a glob over the whole command (`Bash(*)`, `Bash(ls *.rs)`). |
 | `PowerShell(...)` | the same forms with PowerShell command semantics (segments split on `;`, `|`, `&&`; `:*` prefix matching). |
 
-Path patterns follow Claude's spellings: `./x` and bare `src/**` are relative to
+Path patterns accept two spellings: `./x` and bare `src/**` are relative to
 the session cwd, `~/x` to the home directory, `//tmp/x` and `/etc/**` are
 absolute. `*` does not cross `/`; `**` does. Matching happens against the
 argument as written and a canonical form that the OS will actually open:
@@ -368,11 +368,11 @@ own working directory).
 
 Malformed rules reject the **whole settings file** (the next layer wins), like
 any other invalid value. Unknown subkeys such as `defaultMode` or
-`additionalDirectories` are ignored for Claude-file compatibility; those two
+`additionalDirectories` are ignored for settings-file compatibility; those two
 features are not implemented.
 
 > **Security note:** project and local settings may grant `allow` rules, for
-> full Claude compatibility. Cloning a repository therefore can pre-approve
+> settings-file compatibility. Cloning a repository therefore can pre-approve
 > tools. Managed `deny`/`ask` rules still win, but review repository permission
 > blocks like any other executable configuration. Plugins may never set
 > `permissions`.
@@ -472,12 +472,12 @@ treated as absent.
 enforcement layer with no runtime consumer wired yet — it is not a settings
 carrier.
 
-**Not copied from Claude:** `preserveOnWrite` for managed-only keys. In Claude,
-managed keys can live in the same `settings.json` the CLI rewrites, so a
-non-managed write could delete an admin key. In Codape, managed settings are a
-separate source (file/remote) applied *after* user/project settings, so a
-rewrite of a user or project file can never delete a managed value. The
-mechanism has no trigger here, so adding it would be dead code.
+**No `preserveOnWrite` needed:** in layouts where managed keys can live in the
+same `settings.json` the CLI rewrites, a non-managed write could delete an
+admin key, so those systems need a preservation flag. In Codape, managed
+settings are a separate source (file/remote) applied *after* user/project
+settings, so a rewrite of a user or project file can never delete a managed
+value. The mechanism has no trigger here, so adding it would be dead code.
 
 ## Current Status
 
