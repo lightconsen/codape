@@ -279,12 +279,8 @@ impl LongTermStore {
             return Ok(None);
         }
         let content = std::fs::read_to_string(path)?;
-        let mut entry: MemoryEntry = serde_json::from_str(&content)
+        let entry: MemoryEntry = serde_json::from_str(&content)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))?;
-        entry.access_count += 1;
-        entry.updated_at = Utc::now();
-        let updated = serde_json::to_string(&entry).map_err(std::io::Error::other)?;
-        std::fs::write(path, updated)?;
         Ok(Some(entry))
     }
 
@@ -305,7 +301,12 @@ impl LongTermStore {
                     content: content.into(),
                     key: key.or(existing.key),
                     updated_at: now,
-                    access_count: existing.access_count,
+                    // The count is "how many times this memory was
+                    // written/refreshed" — the only mutation path, so the
+                    // number means something without reads having a write
+                    // side effect (the old read-time bump never persisted
+                    // anywhere it could accumulate).
+                    access_count: existing.access_count + 1,
                     version: existing.version + 1,
                     ..existing
                 }
@@ -408,7 +409,7 @@ mod tests {
         let entry = store.read("project-structure").unwrap().unwrap();
         assert_eq!(entry.topic, "project-structure");
         assert_eq!(entry.content, "The project uses Cargo workspace");
-        assert_eq!(entry.access_count, 1);
+        assert_eq!(entry.access_count, 0, "a fresh write has count zero");
     }
 
     #[test]
@@ -445,13 +446,12 @@ mod tests {
     fn search_results_sorted_by_access_count() {
         let (store, _tmp) = temp_store();
         store.write("topic-x", "content x").unwrap();
+        // topic-y is refreshed three times: the count is write-driven now
+        // (reads have no write side effect), so the ranking is built by
+        // re-writing the entry.
         store.write("topic-y", "content y").unwrap();
-
-        // Access topic-y more times
-        for _ in 0..5 {
-            store.read("topic-y").unwrap();
-        }
-        store.read("topic-x").unwrap();
+        store.write("topic-y", "content y v2").unwrap();
+        store.write("topic-y", "content y v3").unwrap();
 
         let results = store.search("content").unwrap();
         assert_eq!(results.len(), 2);
@@ -604,6 +604,26 @@ mod tests {
 
         store.delete_by_key(&key).unwrap();
         assert!(store.read_by_key(&key).unwrap().is_none());
+    }
+
+    /// Reading has no write side effect: the file on disk is untouched by a
+    /// read. (A read used to write back a bumped access count and a fresh
+    /// `updated_at` on every read — concurrent readers overwrote each
+    /// other, and the read write had no fsync.)
+    #[test]
+    fn a_read_does_not_touch_the_file() {
+        let (store, _tmp) = temp_store();
+        store.write("watched", "content").unwrap();
+        let path = store.entry_path("watched");
+
+        let before = std::fs::read(&path).unwrap();
+        for _ in 0..3 {
+            let _ = store.read("watched").unwrap();
+        }
+        let after = std::fs::read(&path).unwrap();
+        assert_eq!(before, after, "a read must not rewrite the entry");
+        // The copy is the stored entry: the count is write-driven.
+        assert_eq!(store.read("watched").unwrap().unwrap().access_count, 0);
     }
 
     #[test]

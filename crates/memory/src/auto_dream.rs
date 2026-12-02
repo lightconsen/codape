@@ -7,7 +7,7 @@
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use std::fmt::Write as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 /// Configuration for auto dream triggering.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,6 +98,33 @@ struct DreamState {
 /// How long an in-progress marker is honoured before it reads as a dream
 /// that died without completing.
 const IN_PROGRESS_STALE: chrono::Duration = chrono::Duration::hours(1);
+
+/// Keep only the newest [`DREAM_HISTORY`] dream artifacts: one file per
+/// dream accumulated forever, and the history inside the state file keeps
+/// only ten — the directory should agree.
+fn prune_old_dreams(dreams_dir: &Path) {
+    let mut dreams: Vec<PathBuf> = std::fs::read_dir(dreams_dir)
+        .map(|entries| {
+            entries
+                .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+                .filter(|path| path.extension().is_some_and(|ext| ext == "md"))
+                .collect()
+        })
+        .unwrap_or_default();
+    if dreams.len() <= DREAM_HISTORY {
+        return;
+    }
+    dreams.sort();
+    let excess = dreams.len() - DREAM_HISTORY;
+    for old in &dreams[..excess] {
+        if let Err(error) = std::fs::remove_file(old) {
+            tracing::warn!(file = %old.display(), %error, "could not prune an old dream");
+        }
+    }
+}
+
+/// How many dream artifacts survive a prune (the state history keeps 10).
+const DREAM_HISTORY: usize = 20;
 
 impl AutoDream {
     /// Create a new auto dream manager.
@@ -307,6 +334,7 @@ impl AutoDream {
             file.write_all(dream.summary.as_bytes())?;
             file.sync_all()?;
         }
+        prune_old_dreams(&dreams_dir);
 
         // Update state; the in-progress marker goes with it.
         let mut state = self.load_state();

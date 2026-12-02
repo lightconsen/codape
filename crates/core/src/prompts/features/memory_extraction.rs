@@ -22,17 +22,25 @@ use crate::query_profiles::ModelProfile;
 pub async fn extract_memories(
     api_client: &dyn ApiClient,
     conversation: &str,
+    // Kept in the signature for compatibility; the sub-agent no longer
+    // writes anything itself, so the directory is not used here.
     memory_directory: &str,
 ) -> Result<Vec<(String, String)>, OrchestratorError> {
+    let _ = memory_directory;
     let system = crate::prompts::EXTRACT_MEMORIES_SYSTEM;
     let user = format!(
         "Analyze the following conversation and extract information worth preserving:\n\n\
          {conversation}\n\n\
-         Write memory files to: {memory_directory}\n\n\
          Return a JSON array of objects with 'file' and 'content' fields:\n\
          [{{\"file\": \"user_preferences.md\", \"content\": \"...\"}}]"
     );
 
+    // No tool grants: the `Write` grant this used to carry was dead on every
+    // production path — the forked agent's engine has no confirmation bus,
+    // so the `Write` request was always answered `Ask` with nobody to answer
+    // it, i.e. denied — while the prompt still urged the sub-agent to write,
+    // burning the token budget on calls that could never succeed. The
+    // caller persists the returned JSON.
     let result = run_background_feature(
         api_client,
         BackgroundFeatureRequest {
@@ -40,9 +48,9 @@ pub async fn extract_memories(
             system_prompt: system.to_string(),
             user_prompt: user,
             parent_context: Some(conversation.to_string()),
-            allowed_tools: Some(vec!["Write".into()]),
+            allowed_tools: None,
             max_tokens: 1024,
-            writable: true,
+            writable: false,
         },
     )
     .await?;
