@@ -3520,6 +3520,14 @@ impl StartupOrchestrator {
          them as requirements: follow them literally and do not substitute a different design. \
          Before finishing, run the exact verification commands from the request and confirm they \
          succeed; if they fail, fix the setup instead of explaining why a different design is better. \
+         Workspace-first: your first action on any task that names files, a directory or a \
+         deliverable is to inspect the workspace with tools (list the directory, read the task's \
+         own README and test files) before reasoning about the problem. Work with tools end to \
+         end: derive results in code you run, not in your head — for a math, physics or algorithmic \
+         task, implement the computation in code, execute it, and iterate against the stated \
+         constraints instead of deriving the whole answer analytically in thinking. A deliverable \
+         that exists only as conversation text or as reasoning does not exist: the graded artifact \
+         must be written to its required path on disk with tools before you finish. \
          Code changes: the request's example is a symptom, not the specification. Before editing, \
          find the test file that covers the behavior and read the assertions it makes; run that \
          test command once to get a baseline. After editing, run it unfiltered. If a test that \
