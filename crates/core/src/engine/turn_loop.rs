@@ -38,6 +38,28 @@ pub enum StopDisposition {
     Stop,
 }
 
+/// Whether the provider cut the response off at the output ceiling.
+///
+/// Anthropic spells it `max_tokens`, OpenAI-compatible providers `length`.
+/// Either way the model did not choose to stop — its answer (or its
+/// thinking, which produces no tool call) simply ran out of room.
+#[must_use]
+pub fn is_output_truncation(stop_reason: &str) -> bool {
+    matches!(stop_reason, "max_tokens" | "length")
+}
+
+/// How many truncation continuations one turn may ask for.
+///
+/// A model that fills the output ceiling three times without acting is not
+/// recovering; past this the turn ends as it did before the continuation
+/// existed.
+pub const MAX_TRUNCATION_CONTINUATIONS: usize = 3;
+
+/// What the engine says when it asks the model to continue a cut-off turn.
+pub const TRUNCATION_CONTINUATION_PROMPT: &str = "Your previous response was cut off by the \
+output limit before you called any tool. Continue from where you left off: act with tools now \
+instead of reasoning further.";
+
 /// Read a provider's stop reason for what it asks the loop to do.
 ///
 /// Anthropic spells the paused cases `pause_turn` and `compaction`; OpenAI
@@ -395,6 +417,55 @@ impl QueryEngine {
             .chain(answer.tool_calls.iter())
             .map(PendingToolCall::from)
             .collect();
+
+        // A response the provider cut off (`max_tokens`/`length`, or an
+        // output count that filled the ceiling whatever the reason claims)
+        // that carried no tool call is not a finished turn when it produced
+        // text: the ceiling hit while the model was still writing, so it
+        // never chose to stop and never acted. Ask it to continue, bounded.
+        //
+        // The empty case is the request layer's: an answer with no text at
+        // all was already re-asked there at a larger ceiling, and when no
+        // room is left the turn is reported as the no-op it is. Continuing
+        // an empty answer here would only re-spend a ceiling that could not
+        // grow.
+        let ceiling_filled = answer.usage.output_tokens >= self.max_tokens as usize;
+        let mut continuations = 0;
+        while answer.tool_calls.is_empty()
+            && !content.trim().is_empty()
+            && (is_output_truncation(&answer.stop_reason) || ceiling_filled)
+            && continuations < MAX_TRUNCATION_CONTINUATIONS
+        {
+            continuations += 1;
+            tracing::info!(
+                turn = turn_number,
+                continuation = continuations,
+                "output ceiling hit with no tool call; resuming the turn"
+            );
+            self.push_history_message(
+                turn,
+                Message::user(TRUNCATION_CONTINUATION_PROMPT.to_string()),
+            );
+            answer = self
+                .request_turn_answer(streaming, turn, options, turn_number)
+                .await?;
+            turn.last_stop_reason = Some(answer.stop_reason.clone());
+            turn.budget.record_tokens(&answer.usage);
+            self.cost_tracker.record_usage(&answer.usage, &self.model);
+            self.last_usage = Some(answer.usage);
+            self.push_thinking_message(turn, answer.thinking.clone());
+            content = self.validate_structured_output(std::mem::take(&mut answer.content));
+            self.push_assistant_content_with_server_blocks(
+                &mut *turn,
+                content.clone(),
+                &answer.server_blocks,
+            );
+            self.persist_assistant_tool_calls(turn, &answer.early_calls);
+            for result in &answer.early_results {
+                let msg = Message::tool(result.clone());
+                self.push_history_message(turn, msg);
+            }
+        }
 
         if answer.tool_calls.is_empty() {
             // No tool calls — turn complete

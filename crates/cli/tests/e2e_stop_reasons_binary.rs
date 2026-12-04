@@ -178,8 +178,12 @@ fn a_paused_turn_is_re_sent_and_the_resumed_answer_is_reported() {
     );
 }
 
+/// An answer cut off at the output ceiling with text but no tool call is not
+/// the end of a turn: the engine asks the model to continue, and the
+/// continued answer finishes the task. The truncated text still reaches the
+/// host — it was produced — but the run is no longer reported as truncated.
 #[test]
-fn an_answer_cut_off_by_the_output_limit_says_so() {
+fn an_answer_cut_off_by_the_output_limit_is_continued_to_a_finished_task() {
     let dir = tempfile::tempdir().expect("workspace");
     let (mut provider, base_url) = start_static_provider();
 
@@ -189,23 +193,28 @@ fn an_answer_cut_off_by_the_output_limit_says_so() {
     let _ = provider.wait();
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "{stdout}");
+    // The truncated first answer is on the record, then the continuation.
     assert!(stdout.contains("The answer was cut off"), "{stdout}");
     assert!(
-        stdout.contains("TokenLimitStop"),
-        "a truncated answer was reported as a finished one:\n{stdout}"
+        stdout.contains("Continued after the cut-off"),
+        "the cut-off answer was not continued:\n{stdout}"
+    );
+    assert!(
+        !stdout.contains("TokenLimitStop"),
+        "a continued run was still reported as truncated:\n{stdout}"
     );
 }
 
-/// A truncated run is not a successful one, and the stream-json host has to
-/// be able to tell. `result` used to report every `Ok` reason as `subtype:
-/// success, is_error: false`, so a run cut off at the output ceiling — or
-/// ended by the loop detector — looked exactly like a finished task.
+/// A run whose every answer truncates — the model never escapes the ceiling
+/// — ends as the failure it is, with the produced text on the frame. The
+/// continuation is bounded; a host still has to be able to tell a truncated
+/// run from a finished one.
 #[test]
-fn a_truncated_run_reports_a_failed_result_frame() {
+fn a_run_that_never_escapes_the_output_limit_reports_a_failed_result_frame() {
     let dir = tempfile::tempdir().expect("workspace");
     let (mut provider, base_url) = start_static_provider();
 
-    let output = run_headless_stream(dir.path(), &base_url, "run out of output room");
+    let output = run_headless_stream(dir.path(), &base_url, "never enough output room");
 
     let _ = provider.kill();
     let _ = provider.wait();
@@ -230,7 +239,7 @@ fn a_truncated_run_reports_a_failed_result_frame() {
     assert!(
         result["result"]
             .as_str()
-            .is_some_and(|text| text.contains("The answer was cut off")),
+            .is_some_and(|text| text.contains("cut off")),
         "the truncated run dropped the text it produced: {result}"
     );
 }

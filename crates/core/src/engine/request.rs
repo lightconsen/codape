@@ -574,7 +574,13 @@ impl QueryEngine {
                 && early_calls.is_empty()
                 && early_results.is_empty();
             if empty_answer {
-                let truncated = matches!(stop_reason.as_deref(), Some("max_tokens" | "length"));
+                // The reason string is the provider's word; a gateway can
+                // normalize a cut-off to `stop` and leave the ceiling as the
+                // only witness. An output count at or above the ceiling is a
+                // truncation whatever the reason claims.
+                let ceiling_filled = usage.output_tokens >= self.max_tokens as usize;
+                let truncated = ceiling_filled
+                    || matches!(stop_reason.as_deref(), Some("max_tokens" | "length"));
                 // Only a truncated turn has something to gain from a larger
                 // ceiling; an `end_turn` that produced nothing is the
                 // provider's answer, not a limit.
