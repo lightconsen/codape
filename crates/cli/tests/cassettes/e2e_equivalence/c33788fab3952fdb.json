@@ -1588,6 +1588,6 @@
     "recorded_at": "2026-10-26T00:00:00Z",
     "suite": "e2e_equivalence",
     "backfilled": true,
-    "system_sha256": "81cdbf60393ebae46508be3e20426954bf0f677130f4544ed62100352c50b70c"
+    "system_sha256": "5531a0412c8595b3df9d357f3275978b25675acdfd0a46c46c193751c2908b19"
   }
 }
