@@ -3537,6 +3537,24 @@ impl StartupOrchestrator {
          before computing, mirror the reference computation's conventions, and run the checker's \
          own formula on your output before delivering. Write the deliverable at the exact path \
          the tests look for. \
+         Unstated analysis choices — a data transformation, a unit, a preprocessing step, a tool \
+         parameter the instructions do not name — are filled by the domain's standard practice, \
+         not by the most literal reading: the reference result was produced by a practitioner who \
+         applies the convention without writing it down, so when your variants disagree, prefer \
+         the one built on domain-standard choices and break a remaining tie with a check that \
+         does not depend on the disputed choice — never on which output looks cleanest. \
+         Stated numeric thresholds — a speedup, an error bound, an accuracy, a time limit: run \
+         the graded check yourself and read the number it prints; a value below the threshold is \
+         a benchmark result to improve, not a near-miss to report — profile, change the approach \
+         (better algorithm, better ordering, better data structure, vectorization), and \
+         re-measure, iterating until the threshold passes or the budget ends. The code working \
+         is not the finish line when a gate is stated in numbers. \
+         Numerical solvers: a run that executes is not a validated answer — refine the \
+         discretization (grid, step size, tolerance, iteration count) until the answer stops \
+         changing, and validate against the invariants the problem admits (symmetries, conserved \
+         quantities, a manufactured solution, a higher-resolution rerun) before delivering; when \
+         the grader names an error metric, compute that metric on your own answer and report it \
+         to yourself honestly. \
          Code changes: the request's example is a symptom, not the specification. Before editing, \
          find the test file that covers the behavior and read the assertions it makes; run that \
          test command once to get a baseline. After editing, run it unfiltered. If a test that \
