@@ -4828,9 +4828,7 @@ mod tests {
                 .lock()
                 .expect("the scripted responses lock is not poisoned");
             let Some(response) = (!responses.is_empty()).then(|| responses.remove(0)) else {
-                return Err(crate::api_client::ApiError::Http(
-                    "script exhausted".into(),
-                ));
+                return Err(crate::api_client::ApiError::Http("script exhausted".into()));
             };
             Ok(response)
         }
@@ -4911,11 +4909,8 @@ mod tests {
         let rounds = super::turn_loop::MAX_TRUNCATION_CONTINUATIONS;
         let api = ScriptedApiClient {
             responses: std::sync::Arc::new(std::sync::Mutex::new(
-                std::iter::repeat_n(
-                    ScriptedApiClient::truncated("still reasoning"),
-                    rounds + 1,
-                )
-                .collect(),
+                std::iter::repeat_n(ScriptedApiClient::truncated("still reasoning"), rounds + 1)
+                    .collect(),
             )),
         };
         let mut engine = QueryEngine::new(
@@ -4940,11 +4935,7 @@ mod tests {
         // Each round records a thinking block and a text message from the
         // truncated answer plus the nudge; the turn closes on one more
         // truncated answer with no nudge after it.
-        assert_eq!(
-            history.len(),
-            1 + 3 * rounds + 2,
-            "history: {history:?}"
-        );
+        assert_eq!(history.len(), 1 + 3 * rounds + 2, "history: {history:?}");
     }
 
     /// A mod's UI is forwarded as an engine event, but only when the hook
