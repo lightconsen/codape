@@ -213,6 +213,23 @@ fn handle_connection(mut stream: TcpStream, responses: &std::sync::Arc<StaticRes
             }
         } else if p_lower.contains("run out of output room") {
             sse_text_block_with_stop("The answer was cut off by the output limit.", "max_tokens")
+        } else if p_lower.contains("cut off by the output limit")
+            && body_str.contains("never enough output room")
+        {
+            // The continuation nudge for the task that never fits: every
+            // answer truncates, so the bound has to end the turn as the
+            // failure it is.
+            sse_text_block_with_stop("Still cut off by the output limit.", "max_tokens")
+        } else if p_lower.contains("never enough output room") {
+            // The first request of the never-fits task.
+            sse_text_block_with_stop("The answer was cut off by the output limit.", "max_tokens")
+        } else if p_lower.contains("cut off by the output limit") {
+            // The continuation nudge: the model takes the hint and finishes
+            // with a real stop reason instead of the ceiling.
+            sse_text_block_with_stop(
+                "Continued after the cut-off: the deliverable is written.",
+                "end_turn",
+            )
         } else if p_lower.contains("think-only-no-output") {
             // A reasoning model that spent the whole ceiling thinking: a
             // thinking block, no text, no tool call, `max_tokens`. This is

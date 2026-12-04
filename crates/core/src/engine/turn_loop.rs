@@ -418,16 +418,22 @@ impl QueryEngine {
             .map(PendingToolCall::from)
             .collect();
 
-        // A response the provider cut off (`max_tokens`/`length`) that carried
-        // no tool call is not a finished turn: the ceiling hit while the model
-        // was still writing, so it never chose to stop and never acted. The
-        // thinking-only shape is how a graded run dies with an empty
-        // deliverable — the whole output budget spent reasoning, then the turn
-        // recorded as complete. Ask it to continue, bounded; a model that
-        // fills the ceiling again and again ends the turn as before.
+        // A response the provider cut off (`max_tokens`/`length`, or an
+        // output count that filled the ceiling whatever the reason claims)
+        // that carried no tool call is not a finished turn when it produced
+        // text: the ceiling hit while the model was still writing, so it
+        // never chose to stop and never acted. Ask it to continue, bounded.
+        //
+        // The empty case is the request layer's: an answer with no text at
+        // all was already re-asked there at a larger ceiling, and when no
+        // room is left the turn is reported as the no-op it is. Continuing
+        // an empty answer here would only re-spend a ceiling that could not
+        // grow.
+        let ceiling_filled = answer.usage.output_tokens >= self.max_tokens as usize;
         let mut continuations = 0;
         while answer.tool_calls.is_empty()
-            && is_output_truncation(&answer.stop_reason)
+            && !content.trim().is_empty()
+            && (is_output_truncation(&answer.stop_reason) || ceiling_filled)
             && continuations < MAX_TRUNCATION_CONTINUATIONS
         {
             continuations += 1;
