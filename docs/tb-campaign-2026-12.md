@@ -102,6 +102,22 @@ cassettes were re-keyed and pruned in the same PR.
    Codape won outright; keep whatever the prompt currently says about
    streaming SSR from regressing.
 
+## Verification runs (2026-12-04): the second hardening, re-measured
+
+The two worst partial pairs were re-run with both new note rules active
+(self-verify + tolerance calibration, binary built at `37be130c`):
+
+| Task | Baseline (2026-12-03) | Re-run (2026-12-04) | Claude Code | Verdict |
+|---|---|---|---|---|
+| `vf2-speedup-networkx` | 58/60 — `remove_node` bug shipped | **59/60** — the logic bug is gone; only the 5000× speed gate remains | 59/60 (2192×) | **matched Claude**; the speed threshold itself was not reached by either arm |
+| `foodstuff-beta-activity` | 6/13 — format tests all failed | **10/13** — the format tests pass; the three remaining failures are tolerance values (gravimetric factor, detection limit, activity concentration) — the exact set Claude also fails | 10/13 | **matched Claude** |
+
+The hardened note moved both tasks to parity with Claude Code on the same
+model. One honest note: the `vf2` rerun still made zero test-like calls —
+the quality improvement came from the note's framing rather than from literal
+self-testing, so the "run the grader's tests" habit remains unrealized on
+this model.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
