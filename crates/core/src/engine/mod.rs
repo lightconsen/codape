@@ -4761,6 +4761,192 @@ mod tests {
         (engine, rx, session)
     }
 
+    /// An API client scripted per call: the nth `create_message` returns the
+    /// nth response. The truncation-continuation tests drive two- and
+    /// four-call conversations through it.
+    struct ScriptedApiClient {
+        responses: std::sync::Arc<std::sync::Mutex<Vec<ApiResponse>>>,
+    }
+
+    impl ScriptedApiClient {
+        /// A response that looks cut off: thinking spent the whole ceiling
+        /// and no tool call followed.
+        fn truncated(content: &str) -> ApiResponse {
+            ApiResponse {
+                content: content.into(),
+                tool_calls: Vec::new(),
+                usage: UsageSummary {
+                    input_tokens: 100,
+                    output_tokens: 32_000,
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
+                },
+                stop_reason: "max_tokens".into(),
+                thinking: Some(crate::types::ThinkingBlock {
+                    thinking: "long reasoning".into(),
+                    signature: "sig".into(),
+                }),
+                server_blocks: Vec::new(),
+            }
+        }
+
+        fn finished(content: &str) -> ApiResponse {
+            ApiResponse {
+                content: content.into(),
+                tool_calls: Vec::new(),
+                usage: UsageSummary {
+                    input_tokens: 100,
+                    output_tokens: 50,
+                    cache_read_tokens: 0,
+                    cache_creation_tokens: 0,
+                },
+                stop_reason: "end_turn".into(),
+                thinking: None,
+                server_blocks: Vec::new(),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl ApiClient for ScriptedApiClient {
+        fn clone_box(&self) -> Box<dyn ApiClient> {
+            Box::new(Self {
+                responses: std::sync::Arc::clone(&self.responses),
+            })
+        }
+
+        async fn create_message(
+            &self,
+            _system: &str,
+            _messages: &[serde_json::Value],
+            _model: &ModelId,
+            _max_tokens: u32,
+            _tools: &[crate::tool_executor::ToolInfo],
+        ) -> Result<ApiResponse, crate::api_client::ApiError> {
+            let mut responses = self
+                .responses
+                .lock()
+                .expect("the scripted responses lock is not poisoned");
+            let Some(response) = (!responses.is_empty()).then(|| responses.remove(0)) else {
+                return Err(crate::api_client::ApiError::Http(
+                    "script exhausted".into(),
+                ));
+            };
+            Ok(response)
+        }
+
+        async fn create_message_streaming(
+            &self,
+            system: &str,
+            messages: &[serde_json::Value],
+            model: &ModelId,
+            max_tokens: u32,
+            tools: &[crate::tool_executor::ToolInfo],
+        ) -> std::pin::Pin<Box<dyn futures::Stream<Item = StreamEvent> + Send + 'static>> {
+            let _ = self
+                .create_message(system, messages, model, max_tokens, tools)
+                .await;
+            Box::pin(futures::stream::iter(vec![StreamEvent::StreamEnd]))
+        }
+    }
+
+    /// A turn whose first response was cut off at the output ceiling without
+    /// a tool call is not over: the engine asks the model to continue and the
+    /// turn completes on the continued answer. This is the shape that killed
+    /// a graded vf2 run at step two — the whole ceiling spent thinking, no
+    /// tool call, and the turn recorded as delivered.
+    #[tokio::test]
+    async fn a_truncated_no_tool_call_response_is_continued_not_final() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let checker = PermissionChecker::new(PermissionMode::BypassPermissions);
+        let perm_engine = PermissionEngine::new(checker);
+        let session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
+        let api = ScriptedApiClient {
+            responses: std::sync::Arc::new(std::sync::Mutex::new(vec![
+                ScriptedApiClient::truncated("I should probably look at"),
+                ScriptedApiClient::finished("Done: the deliverable is written."),
+            ])),
+        };
+        let mut engine = QueryEngine::new(
+            Box::new(api),
+            ModelId::sonnet(),
+            session.clone(),
+            perm_engine,
+            tx,
+        );
+        engine.set_tool_executor(Box::new(StubOkToolExecutor));
+
+        let reason = engine
+            .submit("do the task".into(), SubmitOptions::default())
+            .await
+            .expect("the continued turn completes");
+        assert!(matches!(reason, TerminalReason::Completed), "{reason:?}");
+
+        let history = &engine.session().messages;
+        let text_at = |i: usize| match &history[i].content {
+            crate::types::MessageContent::Text(text) => text.clone(),
+            other => panic!("message {i} is not text: {other:?}"),
+        };
+        // user task, truncated assistant (thinking + text), continuation
+        // nudge, final assistant.
+        assert_eq!(history.len(), 5, "history: {history:?}");
+        assert!(
+            text_at(3).contains("cut off by the output limit"),
+            "the continuation prompt is on the history: {history:?}"
+        );
+        assert!(
+            text_at(4).contains("the deliverable is written"),
+            "the final answer replaces the truncated one: {history:?}"
+        );
+    }
+
+    /// The continuation is bounded: a model that fills the ceiling again and
+    /// again ends the turn after the cap instead of spinning.
+    #[tokio::test]
+    async fn truncation_continuations_are_bounded() {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let checker = PermissionChecker::new(PermissionMode::BypassPermissions);
+        let perm_engine = PermissionEngine::new(checker);
+        let session = SessionState::new(std::path::PathBuf::from("/tmp/test"));
+        let rounds = super::turn_loop::MAX_TRUNCATION_CONTINUATIONS;
+        let api = ScriptedApiClient {
+            responses: std::sync::Arc::new(std::sync::Mutex::new(
+                std::iter::repeat_n(
+                    ScriptedApiClient::truncated("still reasoning"),
+                    rounds + 1,
+                )
+                .collect(),
+            )),
+        };
+        let mut engine = QueryEngine::new(
+            Box::new(api),
+            ModelId::sonnet(),
+            session.clone(),
+            perm_engine,
+            tx,
+        );
+        engine.set_tool_executor(Box::new(StubOkToolExecutor));
+
+        let reason = engine
+            .submit("do the task".into(), SubmitOptions::default())
+            .await
+            .expect("the bounded turn still finishes");
+        // The turn ends without claiming completion: the model never acted.
+        assert!(
+            !matches!(reason, TerminalReason::Completed),
+            "a never-acted turn must not report Completed: {reason:?}"
+        );
+        let history = &engine.session().messages;
+        // Each round records a thinking block and a text message from the
+        // truncated answer plus the nudge; the turn closes on one more
+        // truncated answer with no nudge after it.
+        assert_eq!(
+            history.len(),
+            1 + 3 * rounds + 2,
+            "history: {history:?}"
+        );
+    }
+
     /// A mod's UI is forwarded as an engine event, but only when the hook
     /// actually contributed something. An empty tree would make every
     /// ordinary hook look like it wanted to draw.
