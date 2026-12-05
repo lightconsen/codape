@@ -5,6 +5,7 @@
 //! Split out of the REPL monolith (6.5).
 
 use anyhow::Result;
+use codape_core::engine::TerminalReason;
 use codape_core::types::EngineEvent;
 
 use crate::session_resume;
@@ -43,6 +44,7 @@ impl super::ReplLoop {
         }
         let mut result = self.run_headless_turn(prompt).await;
         result = self.continue_until_artifacts(result, prompt).await;
+        result = self.continue_after_stall(result, prompt).await;
 
         // Mod submissions become ordinary turns after the person's turn. The
         // same loop guard as the interactive path applies: submit what was
@@ -355,6 +357,46 @@ impl super::ReplLoop {
             eprintln!("{reminder}");
             result = self.run_headless_turn(&reminder).await;
         }
+    }
+
+    /// Send a run that stalled with no output back once.
+    ///
+    /// A turn that ends having produced nothing — the model spent its ceiling
+    /// thinking and the larger-ceiling re-ask bought nothing either — is not a
+    /// finished task, and a run that did productive work before the stall
+    /// loses all of it. The artifact continuation covers a missing
+    /// deliverable; this covers a missing turn: one re-submission that asks
+    /// the model to act with tools, after which whatever happens is what gets
+    /// reported.
+    pub async fn continue_after_stall(
+        &mut self,
+        mut result: Result<String>,
+        prompt: &str,
+    ) -> Result<String> {
+        if prompt.starts_with('/') {
+            return result;
+        }
+        if !Self::terminal_is_a_stall(self.last_terminal.as_ref()) {
+            self.last_terminal = None;
+            return result;
+        }
+        self.last_terminal = None;
+        tracing::info!(
+            "headless turn ended with no output after a productive run; re-submitting once"
+        );
+        let nudge = "Your previous turn ended without acting: no tool ran and nothing was \
+             written. Continue the task from where you left off and act with tools now.";
+        self.run_headless_turn(nudge).await
+    }
+
+    /// Whether a turn's terminal says it stalled: the model spent the output
+    /// ceiling thinking and produced nothing, even after the request layer's
+    /// larger-ceiling re-ask.
+    pub(crate) fn terminal_is_a_stall(reason: Option<&TerminalReason>) -> bool {
+        matches!(
+            reason,
+            Some(TerminalReason::TokenLimitStop { produced: false })
+        )
     }
 
     pub async fn run_headless_turn(&mut self, prompt: &str) -> Result<String> {

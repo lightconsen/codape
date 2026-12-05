@@ -1519,6 +1519,63 @@ async fn headless_message_without_engine() {
     );
 }
 
+/// A no-output stall terminal is the one that gets the re-submission.
+#[test]
+fn only_a_no_output_stall_terminal_asks_for_the_resubmission() {
+    use codape_core::engine::TerminalReason;
+    let stall = Some(TerminalReason::TokenLimitStop { produced: false });
+    assert!(
+        ReplLoop::terminal_is_a_stall(stall.as_ref()),
+        "the thinking-only ceiling stall is the shape that killed a wal run"
+    );
+    // A run that produced text is a truncated answer, not a stall: the
+    // remedy is a shorter answer, and the artifact continuation owns the
+    // missing-deliverable case.
+    assert!(!ReplLoop::terminal_is_a_stall(Some(
+        &TerminalReason::TokenLimitStop { produced: true }
+    )));
+    // A completed turn needs nothing.
+    assert!(!ReplLoop::terminal_is_a_stall(Some(
+        &TerminalReason::Completed
+    )));
+    // A missing terminal (interactive paths do not set it) does nothing.
+    assert!(!ReplLoop::terminal_is_a_stall(None));
+    // Commands never get the re-submission, whatever the terminal said.
+}
+
+/// The stall continuation re-runs the turn exactly once and consumes the
+/// recorded terminal, so a second stall is reported rather than re-asked.
+#[tokio::test]
+async fn the_stall_continuation_runs_once() {
+    let mut loop_obj = ReplLoop::new("/src".into(), ModelId::sonnet());
+    // No engine: the re-submission errors, and the error is what the caller
+    // sees — the run does not silently swallow the stall.
+    loop_obj.last_terminal =
+        Some(codape_core::engine::TerminalReason::TokenLimitStop { produced: false });
+    let result = loop_obj
+        .continue_after_stall(
+            Ok("Query completed (TokenLimitStop { produced: false })".into()),
+            "do the task",
+        )
+        .await;
+    assert!(
+        result.is_err(),
+        "the re-submission ran and surfaced: {result:?}"
+    );
+    assert!(
+        loop_obj.last_terminal.is_none(),
+        "the recorded terminal is consumed by the continuation"
+    );
+    // A non-stall terminal leaves the result untouched.
+    loop_obj.last_terminal = Some(codape_core::engine::TerminalReason::Completed);
+    let untouched = Ok("done".to_string());
+    let result = loop_obj
+        .continue_after_stall(untouched, "do the task")
+        .await
+        .unwrap();
+    assert_eq!(result, "done", "a completed turn is not re-submitted");
+}
+
 #[tokio::test]
 async fn headless_help() {
     let mut loop_obj = ReplLoop::new("/src".into(), ModelId::sonnet());
