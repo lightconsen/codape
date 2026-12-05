@@ -5,6 +5,8 @@
 //! Split out of the REPL monolith (6.5).
 
 use anyhow::Result;
+use std::io::Write as _;
+
 use codape_core::engine::TerminalReason;
 use codape_core::types::EngineEvent;
 
