@@ -116,6 +116,10 @@ pub struct ReplLoop {
     /// silent fallback the flag exists to prevent. Headless mode consults this
     /// instead of relying on `running`, which only the interactive loop reads.
     setup_error: Option<String>,
+    /// Why the last submitted turn ended, recorded for the headless driver:
+    /// a turn that stalled with no output is sent back once, the same way a
+    /// turn that left a required artifact behind is.
+    last_terminal: Option<TerminalReason>,
     /// Prompt history.
     history: Vec<String>,
     /// The engine and everything the CLI talks to it through.
@@ -821,6 +825,7 @@ impl ReplLoop {
             cwd,
             running: true,
             setup_error: None,
+            last_terminal: None,
             history: Vec::new(),
             session: SessionHandles {
                 engine: None,
@@ -1350,6 +1355,7 @@ impl ReplLoop {
             cwd,
             running: true,
             setup_error: None,
+            last_terminal: None,
             history: Vec::new(),
             session: SessionHandles {
                 engine: Some(engine),
@@ -3936,6 +3942,10 @@ impl ReplLoop {
         self.session.event_rx = live_events;
 
         self.record_turn_telemetry(&result);
+        // The headless driver reads this after the turn: a stall terminal is
+        // its cue to send the run back once, the artifact continuation's
+        // sibling.
+        self.last_terminal = result.as_ref().ok().cloned();
         if headless_mode {
             // Persist per turn, not only when the run ends, so a long
             // headless session is resumable even if the process is stopped.

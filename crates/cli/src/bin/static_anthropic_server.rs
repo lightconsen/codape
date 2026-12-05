@@ -239,6 +239,15 @@ fn handle_connection(mut stream: TcpStream, responses: &std::sync::Arc<StaticRes
             // Still nothing at the larger ceiling: the retry has to report the
             // no-op rather than fall back to `end_turn`.
             sse_thinking_only_with_stop("max_tokens")
+        } else if p_lower.contains("act with tools now") && body_str.contains("think-only-forever")
+        {
+            // The stall continuation's nudge for a model that stalls every
+            // time: the continuation's turn stalls too, and the run reports
+            // the no-op it was.
+            sse_thinking_only_with_stop("max_tokens")
+        } else if p_lower.contains("think-only-forever") {
+            // The first request of the never-acts task.
+            sse_thinking_only_with_stop("max_tokens")
         } else if p_lower.contains("think-only-then-answer") {
             // The same first answer, but the ceiling offered by the retry is
             // enough this time. The mock tells them apart the way a provider
@@ -707,8 +716,14 @@ fn build_json_response(
     // The empty-answer retry goes out non-streaming, so the prompt has to be
     // answered here too or the retry lands on the generic reply. The request's
     // own ceiling is the tell, exactly as in the streaming branch.
-    if !has_tool_result && prompt.to_lowercase().contains("think-only-always") {
-        // Nothing at any ceiling.
+    if !has_tool_result
+        && (prompt.to_lowercase().contains("think-only-always")
+            || prompt.to_lowercase().contains("think-only-forever")
+            || (prompt.to_lowercase().contains("act with tools now")
+                && body.to_lowercase().contains("think-only-forever")))
+    {
+        // Nothing at any ceiling, and nothing after the stall continuation
+        // either.
         return serde_json::json!({
             "id": "msg_static_think_only",
             "type": "message",

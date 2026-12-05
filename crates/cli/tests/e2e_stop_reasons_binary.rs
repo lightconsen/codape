@@ -326,12 +326,14 @@ fn a_no_op_turn_is_re_asked_at_a_larger_ceiling() {
     );
 }
 
-/// A no-op turn that is still a no-op after the re-ask is not a success.
+/// A no-op turn is sent back once by the stall continuation.
 ///
 /// The re-ask raises the ceiling for one request; if that request produces
-/// nothing either, the run has to report the no-op it was. Reporting
-/// `Completed` here would put the empty-answer exit back behind a doubled
-/// budget, which is worse than the bug it was fixing.
+/// nothing either, the headless driver re-submits the run once (the stall
+/// continuation), and the continuation's turn starts back at the original
+/// ceiling — the raise was a retry, not a decision. Here the continuation's
+/// turn answers normally, so the run ends `success` with that answer; when
+/// the continuation stalls too, the run still reports the no-op it was.
 #[test]
 fn a_no_op_turn_that_stays_a_no_op_is_reported_as_one() {
     let dir = tempfile::tempdir().expect("workspace");
@@ -354,28 +356,78 @@ fn a_no_op_turn_that_stays_a_no_op_is_reported_as_one() {
     let served = std::fs::read_to_string(&bodies).unwrap_or_default();
     assert_eq!(
         served.lines().count(),
-        2,
-        "expected the original request and exactly one re-ask:\n{served}"
+        3,
+        "expected the stalled turn (request + re-ask) and one continuation turn:\n{served}"
     );
     let ceilings: Vec<u64> = served
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
         .filter_map(|body| body["max_tokens"].as_u64())
         .collect();
-    assert_eq!(ceilings.len(), 2, "a request carried no ceiling: {served}");
-    assert!(
-        ceilings[1] > ceilings[0],
-        "the re-ask did not raise the ceiling: {ceilings:?}"
-    );
+    assert_eq!(ceilings.len(), 3, "a request carried no ceiling: {served}");
+    // The stalled turn re-asked at a raised ceiling; the continuation turn
+    // starts back at the original one.
+    assert!(ceilings[1] > ceilings[0], "{ceilings:?}");
+    assert_eq!(ceilings[2], ceilings[0], "{ceilings:?}");
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let result = stdout
         .lines()
         .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        // Two turns, two frames: the run's verdict is the LAST one — the
+        // continuation's — not the stalled turn's.
+        .rev()
         .find(|frame| frame["type"] == "result")
         .unwrap_or_else(|| panic!("no result frame:\n{stdout}"));
-    // `error_no_output`, not `success` and not `error_max_output_tokens`:
-    // the re-ask happened and still bought nothing.
+    // The continuation's answer is the run's answer: a stalled turn costs a
+    // re-submission, not the run.
+    assert_eq!(result["subtype"], "success", "{result}");
+    assert_eq!(result["is_error"], false, "{result}");
+}
+
+/// When the stall continuation's own turn stalls too, the run still reports
+/// the no-op it was — the continuation is bounded at one re-submission.
+#[test]
+fn a_stall_continuation_that_stalls_too_reports_the_no_op() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let bodies = dir.path().join("requests.jsonl");
+    let (mut provider, base_url) = start_static_provider_recording(Some(&bodies));
+
+    let output = run_headless_stream_with_env(
+        dir.path(),
+        &base_url,
+        "think-only-forever",
+        &[
+            ("CODAPE_CONTEXT_WINDOW", "200000"),
+            ("CODAPE_MAX_TOKENS", "4096"),
+        ],
+    );
+
+    let _ = provider.kill();
+    let _ = provider.wait();
+
+    let served = std::fs::read_to_string(&bodies).unwrap_or_default();
+    assert_eq!(
+        served.lines().count(),
+        4,
+        "expected two stalled turns, each a request plus one re-ask:\n{served}"
+    );
+    let ceilings: Vec<u64> = served
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter_map(|body| body["max_tokens"].as_u64())
+        .collect();
+    assert_eq!(ceilings.len(), 4, "a request carried no ceiling: {served}");
+    assert!(ceilings[1] > ceilings[0], "{ceilings:?}");
+    assert!(ceilings[3] > ceilings[2], "{ceilings:?}");
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let result = stdout
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .rev()
+        .find(|frame| frame["type"] == "result")
+        .unwrap_or_else(|| panic!("no result frame:\n{stdout}"));
     assert_eq!(result["subtype"], "error_no_output", "{result}");
     assert_eq!(result["is_error"], true, "{result}");
 }
