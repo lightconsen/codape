@@ -72,7 +72,7 @@ EXIT_CODE_PATH = f"{INSTALLED_DIR}/codape-exit-code"
 LOCAL_BINARY_PATH = "/tmp/codape-local-binary"
 
 DEFAULT_VERSION = "v0.2.2"
-DEFAULT_MAX_TURNS = 300
+DEFAULT_MAX_TURNS = None
 RELEASE_TARGET = "x86_64-unknown-linux-musl"
 
 # How long Codape itself may run, before the adapter's own `timeout` signals it.
@@ -212,7 +212,7 @@ class CodapeHarborAgent(BaseInstalledAgent):
         self,
         binary_path: str | None = None,
         version: str | None = DEFAULT_VERSION,
-        max_turns: int = DEFAULT_MAX_TURNS,
+        max_turns: int | None = DEFAULT_MAX_TURNS,
         timeout_sec: float | str | None = DEFAULT_TIMEOUT_SEC,
         task_proxy: str | None = None,
         extra_args: str | None = None,
@@ -249,7 +249,7 @@ class CodapeHarborAgent(BaseInstalledAgent):
                 " or --ak binary_path=..."
             )
         self._version = None if version is None else str(version)
-        self._max_turns = int(max_turns)
+        self._max_turns = int(max_turns) if max_turns is not None else None
         # `--ak timeout_sec=...` arrives as a string; the CLI parses kwargs as
         # key=value pairs. Empty means "no adapter-imposed ceiling".
         self._timeout_sec = (
@@ -645,8 +645,6 @@ class CodapeHarborAgent(BaseInstalledAgent):
             "--no-telemetry",
             "--output-format",
             "stream-json",
-            "--max-turns",
-            str(self._max_turns),
             # Without this a `tool_use` frame carries `{"summary": "Running a
             # command"}` and the ATIF trajectory the adapter writes names the
             # tool but not what it was told to do — a 300-call run whose
@@ -655,6 +653,14 @@ class CodapeHarborAgent(BaseInstalledAgent):
             # benchmark runs"); `run_swebench.py` has always passed it.
             "--verbose-tool-input",
         ]
+        # The turn cap is opt-in: `None` — the default — sends no `--max-turns`
+        # at all, so the binding ceiling is Harbor's task wall clock, the same
+        # constraint the Claude arm runs under. Three recorded runs died at
+        # exactly a 300-turn cap and crossing the vf2 speed gate took 601
+        # steps; a cap the task's own time budget does not ask for is a
+        # Codape-side handicap in every pair comparison.
+        if self._max_turns is not None:
+            parts.extend(["--max-turns", str(self._max_turns)])
         # Only when the task declared servers: passing it otherwise would point
         # Codape at a path `configure` deliberately did not create.
         if self.mcp_servers:
