@@ -484,6 +484,27 @@ fn headless_permission_control_allowed(
     print && output_format == "stream-json" && !prompt_from_stdin
 }
 
+/// The spend ceiling a session with no budget of its own gets.
+///
+/// Three guards bound a run — wall-clock time, turn count, and spend — and a
+/// plain `-p` run has none of them set by default: no wall clock, no turn cap,
+/// and until now no budget. A model stuck in a non-progressing loop is bounded
+/// by nothing but the user noticing the bill. Interactive sessions have that
+/// person; a headless one does not, so it gets a ceiling a misconfigured loop
+/// cannot spend past. The number is deliberately above every legitimate run
+/// the 2026-12 campaign produced (the heaviest streamed ~1M output tokens) and
+/// overridable per session (`--max-budget-usd`) or per deployment
+/// (`max_budget_usd` in settings).
+pub const DEFAULT_HEADLESS_BUDGET_USD: f64 = 25.0;
+
+/// The session's spend ceiling: an explicit budget (CLI flag or settings key —
+/// the CLI already wins through [`RuntimeOverrides::apply`]) stands; a
+/// non-interactive session with neither gets the default.
+#[must_use]
+pub fn effective_session_budget(configured: Option<f64>, non_interactive: bool) -> Option<f64> {
+    configured.or_else(|| non_interactive.then_some(DEFAULT_HEADLESS_BUDGET_USD))
+}
+
 /// Merge `patch` into `base`, keeping `base` wherever it holds a value.
 ///
 /// This is the source-precedence rule for plugin settings: `base` is the
@@ -3046,7 +3067,10 @@ impl StartupOrchestrator {
         repl.with_no_persistence(self.ctx.no_persistence);
         repl.with_no_slash_commands(self.ctx.no_slash_commands);
         repl.with_json_schema(self.ctx.json_schema.clone());
-        let budget = self.ctx.settings.as_ref().and_then(|s| s.max_budget_usd);
+        let budget = effective_session_budget(
+            self.ctx.settings.as_ref().and_then(|s| s.max_budget_usd),
+            self.ctx.non_interactive,
+        );
         repl.with_max_budget_usd(budget);
         let hooks = self.ctx.settings.as_ref().and_then(|s| s.hooks.clone());
         repl.with_hooks(hooks);
@@ -5109,6 +5133,35 @@ mod tests {
         ));
         // No stream-json sink means nowhere to emit the request.
         assert!(!headless_permission_control_allowed(true, "text", false));
+    }
+
+    #[test]
+    fn an_explicit_budget_wins_wherever_it_came_from() {
+        // The CLI flag and the settings key both surface here as `configured`.
+        assert_eq!(
+            effective_session_budget(Some(4.0), true),
+            Some(4.0),
+            "an explicit budget is never raised to the default"
+        );
+        assert_eq!(
+            effective_session_budget(Some(4.0), false),
+            Some(4.0),
+            "an explicit budget stands even interactively"
+        );
+    }
+
+    #[test]
+    fn a_headless_session_without_a_budget_gets_the_default() {
+        assert_eq!(
+            effective_session_budget(None, true),
+            Some(DEFAULT_HEADLESS_BUDGET_USD),
+            "a run nobody watches must not be unbounded"
+        );
+        assert_eq!(
+            effective_session_budget(None, false),
+            None,
+            "an interactive session has its person as the guard"
+        );
     }
 
     #[test]
