@@ -79,6 +79,29 @@ cassettes were re-keyed and pruned in the same PR.
   answer (429 mid-trial). The campaign switched both arms to OpenRouter and
   re-ran the task.
 
+## Trajectory triage (2026-12-05): 34 trajectories, no new engine defects
+
+A health-check script over every recorded trajectory (the campaign's runs
+plus the 2026-11 sweep) looked for engine anomalies: idle turns, repeated
+identical calls, tool failures, completion subtypes, token throughput.
+
+- **The adapter's 300-turn default is a real handicap.** Three runs died at
+  exactly the cap (`error_max_turns`: sound-change-cascade, sglang-qwen-burst,
+  the 300-turn `vf2` arm), and crossing the `vf2` speed gate took 601 steps.
+  The default is now 600. Claude Code's arms never carried this cap.
+- **Two pre-fix runs ended mid-work with a blank final step and
+  `error_during_execution`** (freecad-impeller at "Let me write the full
+  parametric builder"; the campaign's first `vf2` arm) — the same family the
+  truncation-continuation fix (#122) covers. No occurrence since the fix.
+- **`[SECURITY WARNING: …]` lines are pure noise in headless runs**: 524
+  occurrences across the corpus, every one of them followed by the command's
+  real output — the warning never blocks anything, it just spends attention.
+  Suppressing it in bypass-permissions sessions needs the permission mode
+  threaded into the tool layer; recorded as a candidate.
+- **No loop-detection failure.** The suspicious repeats all turned out
+  legitimate: 18 re-reads of a rendered `grid.png` each saw changed content
+  (a render→inspect→adjust loop), Bash repeats were polling.
+
 ## Improvement backlog the pairs surfaced
 
 1. **Self-verification before delivery.** The `vf2` Codape arm made zero
