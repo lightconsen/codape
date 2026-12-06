@@ -183,6 +183,105 @@ fn the_review_prompt_asks_five_questions_and_carries_the_diff() {
     assert!(prompt.contains("diff --git a/x b/x"));
 }
 
+// ── The test-suite nudge ────────────────────────────────────────────────
+
+use super::headless::{
+    looks_like_test_command, session_needs_test_nudge, session_ran_tests, session_tool_call_count,
+};
+
+/// An assistant turn carrying one tool call.
+fn tool_call_turn(name: &str, input: serde_json::Value) -> Message {
+    Message {
+        role: codape_core::types::Role::Assistant,
+        content: codape_core::types::MessageContent::ToolCall(codape_core::types::ToolCall {
+            id: "call-1".to_string(),
+            name: name.to_string(),
+            input,
+        }),
+    }
+}
+
+fn bash_turn(command: &str) -> Message {
+    tool_call_turn("Bash", serde_json::json!({ "command": command }))
+}
+
+#[test]
+fn test_runner_names_in_a_command_are_recognized() {
+    for command in [
+        "pytest /app/test_outputs.py",
+        "python -m pytest -x",
+        "python3 -m unittest discover",
+        "cargo test --release",
+        "go test ./...",
+        "npm test",
+        "make test",
+        "cd /app && python test_outputs.py 2>&1",
+    ] {
+        assert!(
+            looks_like_test_command(command),
+            "not recognized: {command}"
+        );
+    }
+    for command in [
+        "ls /app",
+        "cat /app/output.csv",
+        "python3 /app/anon.py --seed 42",
+        "git status",
+        "grep -rn import src/",
+    ] {
+        assert!(
+            !looks_like_test_command(command),
+            "false positive: {command}"
+        );
+    }
+}
+
+#[test]
+fn a_transcript_with_a_test_run_is_left_alone() {
+    let messages = vec![
+        bash_turn("ls /app"),
+        bash_turn("pytest /app/test_outputs.py"),
+        bash_turn("cat output.csv"),
+        bash_turn("ls /app"),
+        bash_turn("cat output.csv"),
+    ];
+    assert!(session_ran_tests(&messages));
+    assert!(!session_needs_test_nudge(&messages));
+}
+
+#[test]
+fn a_work_session_that_never_ran_a_test_earns_the_nudge() {
+    let messages = vec![
+        bash_turn("ls /app/input"),
+        bash_turn("head -5 /app/input/subjects.csv"),
+        bash_turn("python3 /app/anon.py --seed 42"),
+        bash_turn("wc -l /app/output/*.csv"),
+        bash_turn("head -3 /app/output/subjects.csv"),
+    ];
+    assert_eq!(session_tool_call_count(&messages), 5);
+    assert!(!session_ran_tests(&messages));
+    assert!(session_needs_test_nudge(&messages));
+}
+
+#[test]
+fn a_short_session_is_a_question_not_a_task() {
+    let messages = vec![bash_turn("ls /app"), bash_turn("cat /app/README.md")];
+    assert!(!session_needs_test_nudge(&messages));
+}
+
+#[test]
+fn non_shell_calls_do_not_count_as_test_runs() {
+    let messages = vec![
+        tool_call_turn("Write", serde_json::json!({ "file_path": "/app/x.py" })),
+        bash_turn("ls"),
+        bash_turn("ls"),
+        bash_turn("ls"),
+        bash_turn("ls"),
+    ];
+    assert!(!session_ran_tests(&messages));
+    assert!(session_needs_test_nudge(&messages));
+}
+
 // ── Mod UI focus ────────────────────────────────────────────────────────
 
 #[test]

@@ -3555,7 +3555,9 @@ impl StartupOrchestrator {
          Self-verify before delivering: when the task's files contain a test suite (pytest \
          files, test_*.py, a Makefile target, npm scripts), find and run it yourself before the \
          final turn — the grader usually runs exactly those files, so a test you can run locally \
-         and watch fail is a bug you fix now instead of a zero the grade records. \
+         and watch fail is a bug you fix now instead of a zero the grade records. Run the \
+         task's own tests rather than checks you write yourself: self-built scripts never \
+         substitute for the suite the grader will run. \
          Tolerance-graded numeric tasks: the tolerance and the reference data live in the task's \
          files — read the verifier's expectations (tolerance, units, which rows or columns count) \
          before computing, mirror the reference computation's conventions, and run the checker's \

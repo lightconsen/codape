@@ -618,6 +618,13 @@ class CodapeHarborAgent(BaseInstalledAgent):
         # denies network and the privilege-drop syscalls apt needs, so package
         # installation would be impossible with it on.
         env["CODAPE_SANDBOX"] = "off"
+        # Benchmark runs earn the test-suite nudge: a session that did real
+        # tool work but never ran a test-like command is re-submitted once
+        # before it finishes. Three graded runs shipped bugs the task's own
+        # test suite would have caught, and the prompt's self-verify rule
+        # alone never moved the model to run it. Opt-in because the nudge is
+        # a graded-task behavior, not a default for every headless run.
+        env["CODAPE_HEADLESS_TEST_NUDGE"] = "1"
         if self._task_proxy:
             env["http_proxy"] = self._task_proxy
             env["https_proxy"] = self._task_proxy
