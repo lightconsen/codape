@@ -235,6 +235,64 @@ reference solution's total-count framework. These two are now
 model-level for this pair in the strong sense: nothing left in the
 task's files points at the missing convention.
 
+## Phase 2 sweep (2026-12-05/06): five untested tasks, three engine defects
+
+After the main campaign closed, the sweep moved to five untested tasks
+(codape arms first; Claude pairs only where attribution needed them). The
+binary carried the full hardening stack. Results:
+
+| Task | Codape | Claude | Attribution |
+|---|---|---|---|
+| `interleaved-vigenere` | **1.0** | not run | pass |
+| `wal-recovery-ordering` | 0 — stalled to death, then **fixed and re-run** | **95/97** full suite | agent-level (fixed) |
+| `html-js-filter` | 0/2 — stalled to death | **1/2** (`filter_blocks_xss` only miss) | agent-level (partially fixed) |
+| `bun-sourcemap-leak` | 0 (died mid-run) → **28/37 after the compaction fix** | not run | agent-level (fixed) |
+| `mvcc-lsm-compaction` | 11/15 | not run | model-level |
+
+Three engine defects surfaced, all of the same family — **the harness
+killing productive sessions**:
+
+1. **Stall death** (`wal`, `html-js`): a thinking-only response that filled
+   the output ceiling ended the whole run. Fixed by the stall continuation
+   (#127): the headless driver re-submits once with "act with tools now".
+   Verified: `wal` went from a 6-step death to a 43-step full session; the
+   run that recovered after the nudge then worked five more turns.
+2. **Compaction-failure death** (`bun`): `"context window is still full
+   after compaction (108953 estimated tokens, blocked line 82405)"` — 93%
+   of the context was the model's own thinking (one turn's reasoning
+   reached 26k tokens; tool results were 5% combined), and the escalation
+   ladder handed escalation to "the next attempt", which a blocked request
+   does not have. Fixed two ways (#127): the blocked line now escalates
+   the ladder inside the turn until LastResort has actually run, and the
+   last-resort pass shrinks thinking blocks (head and tail stay, the
+   signature round-trips) — a reasoning model's own output had been
+   unshrinkable while dwarfing every tool result. Verified: `bun` from a
+   mid-run death to a 42-step success, 15/37 → 28/37.
+3. **The thinking-wall shape** (`html-js`, five ceiling walls at exactly
+   131,072 chars = the 32,768 max_tokens ceiling): an uncapped reasoning
+   allowance let the model re-plan the same write five times without ever
+   acting. Fixed by a default thinking budget (#133): sessions with no
+   effort send `thinking.budget_tokens = 10_240`, mirroring the reference
+   harness's budget. Verified on `wal`: walls eliminated (largest idle
+   reasoning 1.2k tokens, was 35k), a 72-turn success in half the wall
+   time.
+
+**The 16,384 probe and the budget-headroom lesson.** A follow-up raised
+the default to 16,384 (the effort=high budget) to test whether the
+remaining wal gate failure was depth-constrained. It failed: with the
+ceiling at budget + 1024, the model filled 16,384 tokens thinking and the
+1,024 left could not carry a tool call — two ~35k walls returned and the
+run died as before. The lesson: **the budget-headroom relationship matters
+more than the budget size** — 10,240 leaves room for the tool call,
+16,384 does not. Reverted on main (#134); the wal gate failure is recorded
+as model-level.
+
+**The Claude-pair attribution** settled the wal/html-js question: on the
+same model, Claude ran 43 steps with one idle turn (gates passed, 95/97
+full suite) and 56 steps with two idle turns (1/2), where codape stalled
+five-to-eight turns consecutively. The gap was the harness's stall
+handling, not the model's ability to do the work.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
@@ -251,3 +309,15 @@ job ids:
 - react: `2026-12-03__21-29-41` (codape), `2026-12-03__23-06-12` (claude)
 - vllm: `2026-12-03__23-21-12` (codape), `2026-12-03__23-28-27` (claude)
 - foodstuff: `2026-12-03__23-35-10` (codape), `2026-12-03__23-50-54` (claude)
+
+Phase 2 sweep and re-runs (2026-12-05/06, under
+`~/codape/scripts/external-benchmarks/terminal-bench/jobs/`):
+
+- wal: `2026-12-05__21-13-29` (codape, stall death), `2026-12-06__14-24-54`
+  (codape, stall continuation), `2026-12-06__17-57-43` (claude)
+- html-js: `2026-12-05__21-30-31` (codape, stall death),
+  `2026-12-06__17-57-43` (claude)
+- bun: `2026-12-05__21-58-46` (codape, compaction death), `2026-12-06__12-46-20`
+  (codape, post-compaction-fix)
+- wal, thinking budget: `2026-12-06__19-35-12` (budget 10240, success),
+  `2026-12-06__20-23-11` (budget 16384 probe, failed)
