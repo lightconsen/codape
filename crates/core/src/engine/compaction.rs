@@ -347,13 +347,14 @@ impl QueryEngine {
         // covered — so the heavier pass starts from it rather than from the
         // original history, which would throw the paid-for summary away.
         let mut escalated_history: Option<Vec<Message>> = None;
-        // A blocked context skips the summary: the request cannot go out, the
-        // escalation ladder needs its rungs spent on passes that cannot fail
-        // the way a summary call can, and a summary round-trip on a degraded
-        // provider is the wrong place to spend the wall clock.
-        let blocked =
-            self.compact_thresholds().level(measured_tokens) == compact::ContextLevel::Blocked;
-        if !forced_last_resort && !blocked && trigger == CompactTrigger::TokenThreshold {
+        // The summary is the preferred recovery even at the blocked line: it
+        // is the one pass that fits mixed content, and the escalation loop
+        // outside falls back to the rules when it fails. (A tight window can
+        // make the compact and blocked lines nearly coincide, so a session
+        // crossing the line may already be blocked — skipping the summary
+        // there would leave nothing but the rules for exactly the sessions
+        // that need the summary most.)
+        if !forced_last_resort && trigger == CompactTrigger::TokenThreshold {
             if summary_input.len() >= 2 {
                 // A summary computed in the background while the context was
                 // still below the line describes this exact interval: the
