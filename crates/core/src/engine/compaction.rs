@@ -1388,7 +1388,6 @@ impl QueryEngine {
         // attempt's rules cannot shrink thinking, and the fatal fired before
         // the rungs that could ever ran. Bounded by the ladder's depth.
         let mut blocked_attempts = 0;
-        const MAX_BLOCKED_ESCALATIONS: usize = 4;
         let reason = loop {
             let outcome = self
                 .run_compact_recovery(turn, options, turn_number, CompactTrigger::TokenThreshold)
@@ -1427,7 +1426,7 @@ impl QueryEngine {
                 return None;
             }
             blocked_attempts += 1;
-            if blocked_attempts >= MAX_BLOCKED_ESCALATIONS || effective_last_resort {
+            if blocked_attempts >= 4 || effective_last_resort {
                 break Some(format!(
                     "context window is still full after compaction ({after} estimated tokens, \
                      blocked line {} from a {} window)",
@@ -1440,9 +1439,9 @@ impl QueryEngine {
                 "still blocked after a compaction pass; escalating the ladder inside the turn"
             );
         };
-        return Some(TerminalReason::Error(reason.unwrap_or_else(|| {
+        Some(TerminalReason::Error(reason.unwrap_or_else(|| {
             "context window is blocked and compaction did not recover it".to_string()
-        })));
+        })))
     }
 
     /// The estimated size of the request this turn would send.

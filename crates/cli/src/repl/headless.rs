@@ -5,7 +5,6 @@
 //! Split out of the REPL monolith (6.5).
 
 use anyhow::Result;
-use std::io::Write as _;
 
 use codape_core::engine::TerminalReason;
 use codape_core::types::EngineEvent;
@@ -372,7 +371,7 @@ impl super::ReplLoop {
     /// reported.
     pub async fn continue_after_stall(
         &mut self,
-        mut result: Result<String>,
+        result: Result<String>,
         prompt: &str,
     ) -> Result<String> {
         if prompt.starts_with('/') {
@@ -394,7 +393,7 @@ impl super::ReplLoop {
     /// Whether a turn's terminal says it stalled: the model spent the output
     /// ceiling thinking and produced nothing, even after the request layer's
     /// larger-ceiling re-ask.
-    pub(crate) fn terminal_is_a_stall(reason: Option<&TerminalReason>) -> bool {
+    pub(crate) const fn terminal_is_a_stall(reason: Option<&TerminalReason>) -> bool {
         matches!(
             reason,
             Some(TerminalReason::TokenLimitStop { produced: false })

@@ -621,6 +621,8 @@ enum ShrinkTarget<'a> {
     Thinking(&'a ThinkingBlock),
 }
 
+/// Apply the last-resort pass: snip to the target, then truncate whatever
+/// large tool results and thinking blocks the preserved tail still holds.
 pub fn last_resort_compact(messages: &[Message], target_tokens: usize) -> CompactResult {
     let tokens_before = total_token_estimate(messages);
     let mut result = snip_compact(messages, target_tokens);
@@ -664,7 +666,7 @@ pub fn last_resort_compact(messages: &[Message], target_tokens: usize) -> Compac
         let Some((index, size, target)) = largest else {
             break;
         };
-        let (new_content, truncated) = match target {
+        let new_content = match target {
             ShrinkTarget::ToolResult(tr) => {
                 let truncated =
                     truncate_tool_output(&tr.output, params.head_tokens, params.tail_tokens);
@@ -673,7 +675,7 @@ pub fn last_resort_compact(messages: &[Message], target_tokens: usize) -> Compac
                     // Nothing left this pass can safely shrink. Stop rather than spin.
                     break;
                 }
-                let message = Message {
+                Message {
                     role: Role::Tool,
                     content: MessageContent::ToolResult(ToolResult {
                         tool_call_id: tr.tool_call_id.clone(),
@@ -681,8 +683,7 @@ pub fn last_resort_compact(messages: &[Message], target_tokens: usize) -> Compac
                         is_error: tr.is_error,
                         images: tr.images.clone(),
                     }),
-                };
-                (message, true)
+                }
             }
             ShrinkTarget::Thinking(t) => {
                 let truncated =
@@ -691,14 +692,13 @@ pub fn last_resort_compact(messages: &[Message], target_tokens: usize) -> Compac
                 if truncated == t.thinking || new_size >= size {
                     break;
                 }
-                let message = Message {
-                    role: result.messages[index].role.clone(),
+                Message {
+                    role: result.messages[index].role,
                     content: MessageContent::Thinking(ThinkingBlock {
                         thinking: truncated,
                         signature: t.signature.clone(),
                     }),
-                };
-                (message, true)
+                }
             }
         };
         result.messages[index] = new_content;
