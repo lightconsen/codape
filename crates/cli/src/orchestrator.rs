@@ -3557,7 +3557,11 @@ impl StartupOrchestrator {
          final turn — the grader usually runs exactly those files, so a test you can run locally \
          and watch fail is a bug you fix now instead of a zero the grade records. Run the \
          task's own tests rather than checks you write yourself: self-built scripts never \
-         substitute for the suite the grader will run. \
+         substitute for the suite the grader will run. When no test suite is present, derive a \
+         property checklist from the task's own statement — every stated requirement becomes \
+         one assertion (row counts, uniqueness, cross-file consistency, formats, invariants \
+         the wording implies) — write each as code, and run it against the deliverable before \
+         the final turn. \
          Tolerance-graded numeric tasks: the tolerance and the reference data live in the task's \
          files — read the verifier's expectations (tolerance, units, which rows or columns count) \
          before computing, mirror the reference computation's conventions, and run the checker's \
