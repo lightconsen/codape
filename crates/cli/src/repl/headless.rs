@@ -7,7 +7,7 @@
 use anyhow::Result;
 
 use codape_core::engine::TerminalReason;
-use codape_core::types::EngineEvent;
+use codape_core::types::{EngineEvent, Message, MessageContent};
 
 use crate::session_resume;
 
@@ -46,6 +46,7 @@ impl super::ReplLoop {
         let mut result = self.run_headless_turn(prompt).await;
         result = self.continue_until_artifacts(result, prompt).await;
         result = self.continue_after_stall(result, prompt).await;
+        result = self.continue_without_tests(result, prompt).await;
 
         // Mod submissions become ordinary turns after the person's turn. The
         // same loop guard as the interactive path applies: submit what was
@@ -398,6 +399,55 @@ impl super::ReplLoop {
             reason,
             Some(TerminalReason::TokenLimitStop { produced: false })
         )
+    }
+
+    /// Send a run that did real work but never ran a test back once.
+    ///
+    /// Three benchmark runs delivered code the graded tests then failed — a
+    /// `remove_node` that left an incident edge behind, an anonymization
+    /// token that collided between two entities — and in each one the model
+    /// had spent a whole session verifying its work with *self-built*
+    /// scripts while the task's own test suite sat unrun in the container.
+    /// The prompt's self-verification rule does not move this model to run
+    /// graded tests (three runs, zero test-like calls between them), so the
+    /// harness says it once: a session with real tool work behind it and no
+    /// test-like command anywhere in its transcript gets one re-submission
+    /// that asks for the suite. Whatever happens after that is reported.
+    ///
+    /// Opt-in, not default: an ordinary one-shot headless run should not grow
+    /// a turn, and a session recorded by the cassette harness cannot grow one
+    /// either (the replay would ask for a recording that does not exist). The
+    /// benchmark adapter sets `CODAPE_HEADLESS_TEST_NUDGE=1` for its runs.
+    pub async fn continue_without_tests(
+        &mut self,
+        result: Result<String>,
+        prompt: &str,
+    ) -> Result<String> {
+        if prompt.starts_with('/') {
+            return result;
+        }
+        if !test_nudge_enabled() {
+            return result;
+        }
+        let Ok(_) = &result else {
+            return result;
+        };
+        let needs_nudge = match self.session.engine.as_ref() {
+            Some(engine) => session_needs_test_nudge(&engine.session().messages),
+            None => false,
+        };
+        if !needs_nudge {
+            return result;
+        }
+        tracing::info!("headless session ended with tool work but no test run; re-submitting once");
+        let nudge = "This session did real work with tools but never ran a test suite. \
+             Before finishing: locate the task's own tests (a tests/ directory, a \
+             test_*.py, a Makefile or package.json target, a runner config) and run \
+             them the way the repository runs them. Fix any failure the run points at \
+             in the code — never by editing the test. If the task genuinely ships no \
+             tests, verify the deliverable with the closest equivalent you can \
+             construct and say in one line why no test suite was run.";
+        self.run_headless_turn(nudge).await
     }
 
     pub async fn run_headless_turn(&mut self, prompt: &str) -> Result<String> {
@@ -887,6 +937,103 @@ pub const MAX_AUTO_MOD_TURNS: usize = 3;
 
 /// Most queued mod messages drained in one person-initiated turn.
 pub const MAX_MOD_PROMPTS_PER_TURN: usize = 8;
+
+/// Below this many tool calls a session is a question, not a task, and does
+/// not earn the test-suite nudge. A one-shot answer that read two files made
+/// two calls; a benchmark task that built and ran a pipeline makes dozens.
+const TEST_NUDGE_MIN_TOOL_CALLS: usize = 5;
+
+/// Whether the session opted into the test-suite nudge.
+///
+/// Non-empty and not one of the negative spellings enables it; unset keeps it
+/// off. The same switch convention as `CODAPE_DISABLE_ADOPT`.
+pub fn test_nudge_enabled() -> bool {
+    match std::env::var("CODAPE_HEADLESS_TEST_NUDGE") {
+        Ok(value) => {
+            let enabled = value.trim().to_ascii_lowercase();
+            !matches!(enabled.as_str(), "" | "0" | "false" | "no")
+        }
+        Err(_) => false,
+    }
+}
+
+/// Whether a session's transcript earns the one test-suite nudge.
+///
+/// The bar is deliberately blunt: enough tool calls to be real work, and not
+/// one test-like command among them. A session that ran its own `pytest`
+/// already meets the rule's spirit; a session that verified with self-built
+/// scripts is the miss the nudge exists for. Pure so it can be tested
+/// against a transcript without a turn loop.
+pub fn session_needs_test_nudge(messages: &[Message]) -> bool {
+    let calls = session_tool_call_count(messages);
+    calls >= TEST_NUDGE_MIN_TOOL_CALLS && !session_ran_tests(messages)
+}
+
+/// Count tool calls across a transcript.
+pub fn session_tool_call_count(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .filter(|m| matches!(m.content, MessageContent::ToolCall(_)))
+        .count()
+}
+
+/// Whether any tool call in the transcript looks like a test run.
+pub fn session_ran_tests(messages: &[Message]) -> bool {
+    messages.iter().any(|m| match &m.content {
+        MessageContent::ToolCall(call) => is_test_runner_call(call),
+        _ => false,
+    })
+}
+
+/// Whether a tool call would run a test suite.
+///
+/// Only shell calls are considered: the test runner's name has to appear in
+/// the command line, and a dedicated test tool would not need the nudge.
+fn is_test_runner_call(call: &codape_core::types::ToolCall) -> bool {
+    let is_shell = matches!(
+        call.name.to_ascii_lowercase().as_str(),
+        "bash" | "shell" | "sh"
+    );
+    if !is_shell {
+        return false;
+    }
+    let command = call
+        .input
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    looks_like_test_command(command)
+}
+
+/// Whether a shell command looks like it runs a test suite.
+///
+/// Substring matching over the lowercased command: a runner invoked through
+/// a wrapper (`python -m pytest`, `npx jest`, `make -C build test`) still
+/// carries its name, and the false-positive cost is a nudge that tells the
+/// model to run the suite it was already running — harmless.
+pub fn looks_like_test_command(command: &str) -> bool {
+    const RUNNERS: [&str; 17] = [
+        "pytest",
+        "unittest",
+        "go test",
+        "cargo test",
+        "npm test",
+        "npm run test",
+        "yarn test",
+        "pnpm test",
+        "npx jest",
+        "vitest",
+        "make test",
+        "mvn test",
+        "gradle test",
+        "tox",
+        "ctest",
+        "run_tests",
+        "test_outputs",
+    ];
+    let lowered = command.to_ascii_lowercase();
+    RUNNERS.iter().any(|runner| lowered.contains(runner))
+}
 
 /// One thing the turn loop should do with mod submissions.
 #[derive(Debug, Clone, PartialEq, Eq)]
