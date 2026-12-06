@@ -519,7 +519,7 @@ impl ReasoningEffort {
 /// An explicit effort (`--effort` / settings) overrides it with the
 /// effort-mapped budget, and a model whose thinking encoding has no budget
 /// (the adaptive encoding) is left untouched.
-pub const DEFAULT_THINKING_BUDGET_TOKENS: u32 = 10_240;
+pub const DEFAULT_THINKING_BUDGET_TOKENS: u32 = 16_384;
 
 impl std::fmt::Display for ReasoningEffort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
