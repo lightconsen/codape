@@ -18,7 +18,7 @@
 use crate::prompt::{CompactConfig, PromptCompiler};
 use crate::types::{
     ContextWindowResolver, ContextWindowSource, IMAGE_TOKEN_ESTIMATE, Message, MessageContent,
-    ModelId, ResolvedContextWindow, Role, ToolResult,
+    ModelId, ResolvedContextWindow, Role, ThinkingBlock, ToolResult,
 };
 
 // ─── Compact Strategy ───────────────────────────────────────────────────────
@@ -38,7 +38,7 @@ pub enum CompactStrategy {
     /// Most aggressive: truncate history at a snip point.
     Snip,
     /// Last resort: snip, then truncate the largest remaining tool results
-    /// even inside the preserved tail.
+    /// and thinking blocks even inside the preserved tail.
     ///
     /// The other strategies preserve recent messages verbatim, which is the
     /// right default but leaves a context that cannot recover when the bulk
@@ -613,6 +613,16 @@ pub fn snip_compact(messages: &[Message], target_tokens: usize) -> CompactResult
 /// chooses the former. It makes no model calls and is safe to run when the
 /// recovery budget is spent.
 #[must_use]
+/// What the last-resort pass can shrink: a tool result's output or a
+/// thinking block's reasoning. Both carry only the middle of the content
+/// away; the head and the tail stay.
+enum ShrinkTarget<'a> {
+    ToolResult(&'a ToolResult),
+    Thinking(&'a ThinkingBlock),
+}
+
+/// Apply the last-resort pass: snip to the target, then truncate whatever
+/// large tool results and thinking blocks the preserved tail still holds.
 pub fn last_resort_compact(messages: &[Message], target_tokens: usize) -> CompactResult {
     let tokens_before = total_token_estimate(messages);
     let mut result = snip_compact(messages, target_tokens);
@@ -633,30 +643,65 @@ pub fn last_resort_compact(messages: &[Message], target_tokens: usize) -> Compac
                     if message_token_estimate(message) > params.min_result_tokens =>
                 {
                     let size = message_token_estimate(message);
-                    Some((index, size, tr))
+                    Some((index, size, ShrinkTarget::ToolResult(tr)))
+                }
+                // A reasoning model's thinking blocks can dwarf every tool
+                // result in the history: one turn's thinking reached 26k
+                // tokens in a recorded run, and the bulk of that whole
+                // session's context was the model's own reasoning (93%). The
+                // thinking of a past turn has no future — only the block that
+                // pairs with the very next tool call can still matter to the
+                // provider, and that block is in the last assistant turn,
+                // which this loop reaches last if it reaches it at all.
+                MessageContent::Thinking(t)
+                    if message_token_estimate(message) > params.min_result_tokens =>
+                {
+                    let size = message_token_estimate(message);
+                    Some((index, size, ShrinkTarget::Thinking(t)))
                 }
                 _ => None,
             })
             .max_by_key(|(_, size, _)| *size);
 
-        let Some((index, size, tr)) = largest else {
+        let Some((index, size, target)) = largest else {
             break;
         };
-        let truncated = truncate_tool_output(&tr.output, params.head_tokens, params.tail_tokens);
-        let new_size = PromptCompiler::estimate_tokens(&truncated);
-        if truncated == tr.output || new_size >= size {
-            // Nothing left this pass can safely shrink. Stop rather than spin.
-            break;
-        }
-        result.messages[index] = Message {
-            role: Role::Tool,
-            content: MessageContent::ToolResult(ToolResult {
-                tool_call_id: tr.tool_call_id.clone(),
-                output: truncated,
-                is_error: tr.is_error,
-                images: tr.images.clone(),
-            }),
+        let new_content = match target {
+            ShrinkTarget::ToolResult(tr) => {
+                let truncated =
+                    truncate_tool_output(&tr.output, params.head_tokens, params.tail_tokens);
+                let new_size = PromptCompiler::estimate_tokens(&truncated);
+                if truncated == tr.output || new_size >= size {
+                    // Nothing left this pass can safely shrink. Stop rather than spin.
+                    break;
+                }
+                Message {
+                    role: Role::Tool,
+                    content: MessageContent::ToolResult(ToolResult {
+                        tool_call_id: tr.tool_call_id.clone(),
+                        output: truncated,
+                        is_error: tr.is_error,
+                        images: tr.images.clone(),
+                    }),
+                }
+            }
+            ShrinkTarget::Thinking(t) => {
+                let truncated =
+                    truncate_tool_output(&t.thinking, params.head_tokens, params.tail_tokens);
+                let new_size = PromptCompiler::estimate_tokens(&truncated);
+                if truncated == t.thinking || new_size >= size {
+                    break;
+                }
+                Message {
+                    role: result.messages[index].role,
+                    content: MessageContent::Thinking(ThinkingBlock {
+                        thinking: truncated,
+                        signature: t.signature.clone(),
+                    }),
+                }
+            }
         };
+        result.messages[index] = new_content;
         total = total_token_estimate(&result.messages);
     }
 
@@ -2293,6 +2338,71 @@ mod tests {
         };
         assert_eq!(tr.tool_call_id, "call-1");
         assert!(tr.output.len() < 200_000);
+    }
+
+    /// A reasoning model's thinking blocks can dwarf every tool result: one
+    /// recorded run filled 93% of its context with its own reasoning, the
+    /// largest single turn reaching 26k tokens. The last resort shrank only
+    /// tool results, so nothing could bring that context below the blocked
+    /// line and a productive run died with "still full after compaction".
+    /// The pass now shrinks thinking blocks in the preserved tail too — old
+    /// reasoning has no future; only the block pairing with the very next
+    /// tool call matters, and it is the last one this loop would reach.
+    #[test]
+    fn the_last_resort_shrinks_a_thinking_block_that_dwarfs_every_tool_result() {
+        // The shape a reasoning model produces: a long task prompt, then a
+        // turn whose thinking alone is enormous (one recorded run had a
+        // 26k-token thinking block, and 93% of the context was the model's
+        // own reasoning). Every tool result is tiny. Snip keeps the first
+        // user message and the tail whole, so what is over the line is the
+        // thinking — and a pass that only shrinks tool results stops without
+        // shrinking anything, leaving the run to die at the blocked line.
+        let messages = vec![
+            make_user_text(&"h".repeat(1_200_000)),
+            Message {
+                role: Role::Assistant,
+                content: MessageContent::Thinking(crate::types::ThinkingBlock {
+                    thinking: "r".repeat(800_000),
+                    signature: "sig-2".into(),
+                }),
+            },
+            Message::tool(ToolResult::text("call-2", "t".repeat(2_000))),
+        ];
+        let target = 400_000;
+
+        let snip = snip_compact(&messages, target);
+        assert!(
+            total_token_estimate(&snip.messages) > target,
+            "fixture: Snip alone should stay above the target"
+        );
+
+        let result = last_resort_compact(&messages, target);
+        assert_eq!(result.strategy, CompactStrategy::LastResort);
+        assert!(
+            total_token_estimate(&result.messages) <= target,
+            "the last resort stopped above its target: {} tokens",
+            total_token_estimate(&result.messages)
+        );
+        // The surviving thinking block is truncated, not removed: head and
+        // tail stay, the middle is elided, and the signature round-trips so
+        // the provider still accepts the block.
+        let shrunk = result
+            .messages
+            .iter()
+            .filter_map(|m| match &m.content {
+                MessageContent::Thinking(t) => Some(t),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(shrunk.len(), 1, "the thinking block vanished");
+        assert!(
+            shrunk[0].thinking.contains("[... ~"),
+            "the middle was not elided"
+        );
+        assert_eq!(
+            shrunk[0].signature, "sig-2",
+            "the signature must round-trip"
+        );
     }
 
     /// The summary input keeps the interval's head and its newest message,

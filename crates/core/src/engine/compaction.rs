@@ -347,6 +347,13 @@ impl QueryEngine {
         // covered — so the heavier pass starts from it rather than from the
         // original history, which would throw the paid-for summary away.
         let mut escalated_history: Option<Vec<Message>> = None;
+        // The summary is the preferred recovery even at the blocked line: it
+        // is the one pass that fits mixed content, and the escalation loop
+        // outside falls back to the rules when it fails. (A tight window can
+        // make the compact and blocked lines nearly coincide, so a session
+        // crossing the line may already be blocked — skipping the summary
+        // there would leave nothing but the rules for exactly the sessions
+        // that need the summary most.)
         if !forced_last_resort && trigger == CompactTrigger::TokenThreshold {
             if summary_input.len() >= 2 {
                 // A summary computed in the background while the context was
@@ -1372,37 +1379,70 @@ impl QueryEngine {
         if !matches!(turn.state, TurnState::CompactRecovery) {
             turn.transition_to(TurnState::CompactRecovery);
         }
-        let outcome = self
-            .run_compact_recovery(turn, options, turn_number, CompactTrigger::TokenThreshold)
-            .await;
-        if let Some(reason) = outcome.failure_message() {
-            if outcome.is_circuit_breaker_open()
-                && thresholds.level(self.turn_context_tokens(turn))
-                    != compact::ContextLevel::Blocked
-            {
-                tracing::warn!(
-                    "compaction circuit breaker open; continuing with the context as-is"
-                );
+        // At the blocked line the escalation ladder gets to run to its end
+        // *inside this turn*. The ladder steps down one rung per attempt
+        // (`last_compact_strategy`), and the design hands escalation to "the
+        // next attempt" — but a blocked request has no next turn: ending here
+        // after one attempt meant a ladder whose later rungs (Snip,
+        // LastResort) could not be reached. A recorded run died exactly
+        // there: its context was 93% the model's own thinking, the first
+        // attempt's rules cannot shrink thinking, and the fatal fired before
+        // the rungs that could ever ran. Bounded by the ladder's depth.
+        let mut blocked_attempts = 0;
+        let reason = loop {
+            let outcome = self
+                .run_compact_recovery(turn, options, turn_number, CompactTrigger::TokenThreshold)
+                .await;
+            // What actually ran: the ladder's stop signal is the LastResort
+            // rung — once it has run, every cheaper rung has been tried and
+            // the arithmetic cannot change.
+            let effective_last_resort = match &outcome {
+                CompactOutcome::Compacted { effective, .. }
+                | CompactOutcome::NoProgress { effective, .. } => {
+                    *effective == compact::CompactStrategy::LastResort
+                }
+                _ => false,
+            };
+            if let Some(reason) = outcome.failure_message() {
+                if outcome.is_circuit_breaker_open()
+                    && thresholds.level(self.turn_context_tokens(turn))
+                        != compact::ContextLevel::Blocked
+                {
+                    tracing::warn!(
+                        "compaction circuit breaker open; continuing with the context as-is"
+                    );
+                    return None;
+                }
+                break Some(reason);
+            }
+
+            // Re-check at the compaction line too, not only at the blocked
+            // one: a pass that left the context above the line means the next
+            // turn starts from a worse place, and the retry budget is finite.
+            // Only the blocked line is fatal — above the compaction line the
+            // request can still be sent, so the turn continues and the next
+            // attempt escalates.
+            let after = self.turn_context_tokens(turn);
+            if thresholds.level(after) != compact::ContextLevel::Blocked {
                 return None;
             }
-            return Some(TerminalReason::Error(reason));
-        }
-
-        // Re-check at the compaction line too, not only at the blocked one: a
-        // pass that left the context above the line means the next turn starts
-        // from a worse place, and the retry budget is finite. Only the blocked
-        // line is fatal — above the compaction line the request can still be
-        // sent, so the turn continues and the next attempt escalates.
-        let after = self.turn_context_tokens(turn);
-        if thresholds.level(after) == compact::ContextLevel::Blocked {
-            return Some(TerminalReason::Error(format!(
-                "context window is still full after compaction ({after} estimated tokens, \
-                 blocked line {} from a {} window)",
-                thresholds.blocked, thresholds.window_source,
-            )));
-        }
-
-        None
+            blocked_attempts += 1;
+            if blocked_attempts >= 4 || effective_last_resort {
+                break Some(format!(
+                    "context window is still full after compaction ({after} estimated tokens, \
+                     blocked line {} from a {} window)",
+                    thresholds.blocked, thresholds.window_source,
+                ));
+            }
+            tracing::warn!(
+                after,
+                attempt = blocked_attempts,
+                "still blocked after a compaction pass; escalating the ladder inside the turn"
+            );
+        };
+        Some(TerminalReason::Error(reason.unwrap_or_else(|| {
+            "context window is blocked and compaction did not recover it".to_string()
+        })))
     }
 
     /// The estimated size of the request this turn would send.
