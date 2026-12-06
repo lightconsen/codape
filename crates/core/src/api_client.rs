@@ -509,6 +509,18 @@ impl ReasoningEffort {
     }
 }
 
+/// The extended-thinking budget a session with no effort of its own gets.
+///
+/// An uncapped reasoning allowance lets a thinking model spend the whole
+/// output ceiling reasoning and never act: a recorded run produced five
+/// 32k-token thinking walls and no tool call, and a second stalled the same
+/// way — while the same model through a reference harness, whose budget
+/// measures ~10k tokens, worked normally. The default mirrors that budget.
+/// An explicit effort (`--effort` / settings) overrides it with the
+/// effort-mapped budget, and a model whose thinking encoding has no budget
+/// (the adaptive encoding) is left untouched.
+pub const DEFAULT_THINKING_BUDGET_TOKENS: u32 = 10_240;
+
 impl std::fmt::Display for ReasoningEffort {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(self.as_str())
@@ -1302,6 +1314,30 @@ impl AnthropicApiClient {
         max_tokens: u32,
     ) {
         let Some(effort) = self.config.effective_reasoning_effort() else {
+            // No effort of the session's own: still give the request a
+            // thinking budget, so a thinking model cannot spend the whole
+            // output ceiling reasoning and never act. Only the budget
+            // encoding can carry one — the adaptive encoding has no budget
+            // field, and an endpoint without an equivalent is left untouched.
+            if self.reasoning_effort_support() != ReasoningEffortSupport::AnthropicThinking
+                || model.thinking_encoding() != ThinkingEncoding::BudgetTokens
+            {
+                return;
+            }
+            let Some(object) = body.as_object_mut() else {
+                return;
+            };
+            let mut budget = DEFAULT_THINKING_BUDGET_TOKENS;
+            if let Some(cap) = crate::types::table_max_output_tokens(&model.0) {
+                budget = budget.min(cap.saturating_sub(1024).max(1024));
+            }
+            object.insert(
+                "thinking".into(),
+                serde_json::json!({"type": "enabled", "budget_tokens": budget}),
+            );
+            if max_tokens <= budget {
+                object.insert("max_tokens".into(), serde_json::json!(budget + 1024));
+            }
             return;
         };
         match self.reasoning_effort_support() {
@@ -3400,6 +3436,53 @@ mod tests {
         });
         apply_cache_breakpoints(&mut body);
         assert_eq!(count_cache_markers(&body), 0);
+    }
+
+    #[test]
+    fn a_session_without_effort_still_gets_a_default_thinking_budget() {
+        let config = ApiConfig::new("k".into());
+        let client = AnthropicApiClient::new(config);
+        let mut body = serde_json::json!({"max_tokens": 1024});
+        // An unknown model keeps the budget encoding (the glm-5.3-flash shape:
+        // not in the adaptive families), so the default budget applies.
+        let model = ModelId("glm-5.3-flash".into());
+        client.apply_reasoning_effort(&mut body, &model, 1024);
+
+        assert_eq!(body["thinking"]["type"], "enabled");
+        assert_eq!(
+            body["thinking"]["budget_tokens"],
+            u64::from(DEFAULT_THINKING_BUDGET_TOKENS),
+            "the default budget mirrors the reference harness's ~10k"
+        );
+        // The ceiling moves above the budget: thinking may not eat the whole
+        // output allowance and leave nothing for the answer.
+        assert_eq!(
+            body["max_tokens"],
+            u64::from(DEFAULT_THINKING_BUDGET_TOKENS) + 1024
+        );
+    }
+
+    #[test]
+    fn a_session_without_effort_leaves_adaptive_models_alone() {
+        let config = ApiConfig::new("k".into());
+        let client = AnthropicApiClient::new(config);
+        let mut body = serde_json::json!({"max_tokens": 8192});
+        // 5.x models take the adaptive encoding, which has no budget field:
+        // nothing to default into, the request is untouched.
+        let model = ModelId("claude-sonnet-5-20260101".into());
+        client.apply_reasoning_effort(&mut body, &model, 8192);
+        assert!(body.get("thinking").is_none(), "{body}");
+        assert!(body.get("output_config").is_none(), "{body}");
+    }
+
+    #[test]
+    fn an_explicit_effort_still_overrides_the_default_budget() {
+        let config = ApiConfig::new("k".into()).with_reasoning_effort(ReasoningEffort::Low);
+        let client = AnthropicApiClient::new(config);
+        let mut body = serde_json::json!({"max_tokens": 8192});
+        let model = ModelId("glm-5.3-flash".into());
+        client.apply_reasoning_effort(&mut body, &model, 8192);
+        assert_eq!(body["thinking"]["budget_tokens"], 1024, "{body}");
     }
 
     #[test]
