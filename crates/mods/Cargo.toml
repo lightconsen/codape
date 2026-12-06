@@ -21,7 +21,7 @@ rquickjs.workspace = true
 # TypeScript stripping and JSX lowering. See `src/transform.rs`.
 oxc_allocator = "0.155"
 oxc_codegen = "0.155"
-oxc_diagnostics = "0.155"
+oxc_diagnostics = "0.161"
 oxc_parser = "0.155"
 oxc_semantic = "0.155"
 oxc_span = "0.155"
