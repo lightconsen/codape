@@ -1,8 +1,6 @@
 //! Plugin channel plumbing: sinks, subscriptions, MCP tool caller, and the notification router.
 
 use anyhow::Result;
-#[cfg(feature = "enterprise")]
-use codape_config::config_home;
 use codape_config::{ConfigService, Settings};
 #[cfg(feature = "enterprise")]
 use codape_config::{

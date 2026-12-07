@@ -5,8 +5,6 @@ use crate::mcp_elicitation::SessionElicitationHandler;
 use crate::session_resume;
 use anyhow::{Result, bail};
 #[cfg(feature = "enterprise")]
-use codape_config::config_home;
-#[cfg(feature = "enterprise")]
 use codape_config::{
     LoadingBarrier, RemoteManagedSettings, RemoteManagedSettingsClient, RemoteSettingsManager,
 };

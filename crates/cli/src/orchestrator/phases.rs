@@ -1,15 +1,15 @@
 //! Startup phases: the ordered initialization steps and their helpers.
 
 use crate::cli::Cli;
+#[cfg(feature = "enterprise")]
+use super::REMOTE_SETTINGS_TIMEOUT_MS;
 use crate::mcp_elicitation::SessionElicitationHandler;
 use anyhow::Result;
 #[cfg(feature = "enterprise")]
 use codape_config::config_home;
 use codape_config::{ConfigService, RuntimeOverrides};
 #[cfg(feature = "enterprise")]
-use codape_config::{
-    LoadingBarrier, RemoteManagedSettings, RemoteManagedSettingsClient, RemoteSettingsManager,
-};
+use codape_config::{RemoteManagedSettingsClient, RemoteSettingsManager};
 use codape_core::types::ModelId;
 use std::io::IsTerminal;
 use std::sync::Arc;

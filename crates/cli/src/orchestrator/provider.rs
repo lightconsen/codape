@@ -2,8 +2,6 @@
 
 use anyhow::{Result, bail};
 #[cfg(feature = "enterprise")]
-use codape_config::config_home;
-#[cfg(feature = "enterprise")]
 use codape_config::{
     LoadingBarrier, RemoteManagedSettings, RemoteManagedSettingsClient, RemoteSettingsManager,
 };
