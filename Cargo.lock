@@ -1014,6 +1014,7 @@ dependencies = [
  "codape-mods",
  "codape-plugins",
  "codape-server",
+ "codape-session",
  "codape-telemetry",
  "codape-test-utils",
  "codape-tools",
@@ -1322,6 +1323,7 @@ dependencies = [
  "chrono",
  "codape-commands",
  "codape-core",
+ "codape-session",
  "futures",
  "parking_lot",
  "rusqlite",
@@ -1333,6 +1335,26 @@ dependencies = [
  "tokio-tungstenite",
  "tracing",
  "uuid",
+]
+
+[[package]]
+name = "codape-session"
+version = "0.2.6"
+dependencies = [
+ "anyhow",
+ "async-trait",
+ "codape-agents",
+ "codape-commands",
+ "codape-config",
+ "codape-core",
+ "codape-mcp",
+ "codape-memory",
+ "codape-tools",
+ "futures",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tracing",
 ]
 
 [[package]]

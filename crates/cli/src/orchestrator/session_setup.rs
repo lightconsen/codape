@@ -1,7 +1,6 @@
 //! Session assembly: REPL configuration, interactive and headless runners, resume.
 
 use crate::daemon;
-use crate::mcp_elicitation::SessionElicitationHandler;
 use crate::session_resume;
 use anyhow::{Result, bail};
 #[cfg(feature = "enterprise")]
@@ -10,6 +9,7 @@ use codape_config::{
 };
 use codape_core::api_client::ApiClient;
 use codape_core::types::ModelId;
+use codape_session::mcp_elicitation::SessionElicitationHandler;
 use std::io::IsTerminal;
 use std::sync::Arc;
 
@@ -401,7 +401,7 @@ impl StartupOrchestrator {
             return;
         };
         let Some(sampling) =
-            crate::mcp_sampling::handler_from_env(client.clone_box(), model.clone())
+            codape_session::mcp_sampling::handler_from_env(client.clone_box(), model.clone())
         else {
             return;
         };
@@ -435,13 +435,16 @@ impl StartupOrchestrator {
     ) -> crate::repl::ReplLoop {
         let api_key = self.api_key_from_settings();
         let prompt_caching = self.prompt_caching_from_settings();
-        let (client, provider_label) = Self::try_create_api_client_with_label(
+        let (client, provider_label) = codape_session::provider::try_create_api_client_with_label(
             api_key,
             prompt_caching,
             self.provider_settings(),
         );
         let mut repl = if let Some(api_client) = client {
-            let api_client = Self::apply_effort(api_client, self.ctx.model.effort.as_deref());
+            let api_client = codape_session::provider::apply_effort(
+                api_client,
+                self.ctx.model.effort.as_deref(),
+            );
             self.install_sampling_handler(api_client.as_ref(), &model);
             crate::repl::ReplLoop::with_engine(api_client, cwd.to_string(), model)
         } else {
@@ -1004,17 +1007,20 @@ impl StartupOrchestrator {
         prompt_caching: Option<bool>,
         api_key: Option<&str>,
         provider: Option<&codape_config::ProviderSettings>,
-    ) -> Option<codape_server::session::EngineFactory> {
-        use codape_server::session::SessionEngineParts;
+    ) -> Option<codape_session::engine_factory::EngineFactory> {
+        use codape_session::engine_factory::SessionEngineParts;
         use codape_tools::{
             ChromeClient, CronScheduler, ExecutionContext, RateLimiter, RegistryToolDispatcher,
             TaskStore, ToolExecutor as ToolsExecutor,
         };
 
         let env_key = std::env::var("ANTHROPIC_API_KEY").ok();
-        let api_client =
-            Self::try_create_api_client(api_key.or(env_key.as_deref()), prompt_caching, provider)?;
-        let api_client = Self::apply_effort(api_client, effort);
+        let api_client = codape_session::provider::try_create_api_client(
+            api_key.or(env_key.as_deref()),
+            prompt_caching,
+            provider,
+        )?;
+        let api_client = codape_session::provider::apply_effort(api_client, effort);
 
         let cwd = cwd.to_string();
         // One manager slot shared by every served session; the manager is the
@@ -1023,7 +1029,7 @@ impl StartupOrchestrator {
             std::sync::Arc::new(std::sync::RwLock::new(mcp_manager));
         Some(std::sync::Arc::new(move || {
             let handles = crate::repl::RuntimeToolHandles::new(&cwd, &mcp_slot);
-            let registry = crate::repl::runtime_tools::registry_with(&handles);
+            let registry = codape_session::runtime_tools::registry_with(&handles);
 
             let config_home = codape_config::config_home();
             let session_id = uuid::Uuid::new_v4().to_string();
@@ -1044,7 +1050,9 @@ impl StartupOrchestrator {
             let registry = std::sync::Arc::new(registry);
             let mut dispatcher = RegistryToolDispatcher::new(
                 std::sync::Arc::clone(&registry),
-                std::sync::Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config())),
+                std::sync::Arc::new(ToolsExecutor::new(
+                    codape_session::tool_sandbox::execution_config(),
+                )),
                 ExecutionContext::Normal,
                 std::path::PathBuf::from(&cwd),
             );
@@ -1186,13 +1194,16 @@ impl StartupOrchestrator {
         // Enter REPL with the resumed context
         let api_key = self.api_key_from_settings();
         let prompt_caching = self.prompt_caching_from_settings();
-        let (client, provider_label) = Self::try_create_api_client_with_label(
+        let (client, provider_label) = codape_session::provider::try_create_api_client_with_label(
             api_key,
             prompt_caching,
             self.provider_settings(),
         );
         let mut repl = if let Some(api_client) = client {
-            let api_client = Self::apply_effort(api_client, self.ctx.model.effort.as_deref());
+            let api_client = codape_session::provider::apply_effort(
+                api_client,
+                self.ctx.model.effort.as_deref(),
+            );
             self.install_sampling_handler(api_client.as_ref(), &model);
             crate::repl::ReplLoop::with_engine(api_client, cwd.to_string(), model)
         } else {

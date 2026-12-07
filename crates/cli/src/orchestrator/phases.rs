@@ -3,7 +3,6 @@
 #[cfg(feature = "enterprise")]
 use super::REMOTE_SETTINGS_TIMEOUT_MS;
 use crate::cli::Cli;
-use crate::mcp_elicitation::SessionElicitationHandler;
 use anyhow::Result;
 #[cfg(feature = "enterprise")]
 use codape_config::config_home;
@@ -11,6 +10,7 @@ use codape_config::{ConfigService, RuntimeOverrides};
 #[cfg(feature = "enterprise")]
 use codape_config::{RemoteManagedSettingsClient, RemoteSettingsManager};
 use codape_core::types::ModelId;
+use codape_session::mcp_elicitation::SessionElicitationHandler;
 use std::io::IsTerminal;
 use std::sync::Arc;
 
@@ -209,7 +209,7 @@ impl StartupOrchestrator {
         {
             self.ctx.permissions.allowed_tools = allowed_tools;
         }
-        Self::validate_effort(session.effort.as_deref())?;
+        codape_session::provider::validate_effort(session.effort.as_deref())?;
         self.ctx.model.effort = session.effort;
 
         tracing::info!(
@@ -608,7 +608,7 @@ impl StartupOrchestrator {
         // is skipped here rather than after loading: "off" has to mean its
         // commands, skills and hooks never reach the session, and unloading
         // afterwards would already have registered them.
-        let prefs = crate::plugin_prefs::PluginPrefs::load(
+        let prefs = codape_session::plugin_prefs::PluginPrefs::load(
             &codape_config::config_home().join("settings.json"),
         );
         let mut loaded = 0;
@@ -843,12 +843,12 @@ impl StartupOrchestrator {
         // McpAuth flow when a person is present, or an authorization-URL
         // hand-off in a headless run. `oauth_mut` is the setup-time hook that
         // does not require the manager to be shared yet.
-        manager
-            .oauth_mut()
-            .set_reauth_handler(Arc::new(crate::mcp_reauth::CliReauthHandler::new(
+        manager.oauth_mut().set_reauth_handler(Arc::new(
+            codape_session::mcp_reauth::CliReauthHandler::new(
                 !self.ctx.input.non_interactive,
                 self.ctx.input.cwd.clone(),
-            )));
+            ),
+        ));
         let manager = Arc::new(manager);
 
         // Notifications from a configured server must reach the plugin channel

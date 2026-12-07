@@ -1246,7 +1246,7 @@ fn no_pull_request_context_leaves_the_prompt_untouched() {
 fn provider_gate_rejects_an_empty_configuration() {
     let config = ProviderConfig::default();
     assert!(
-        !StartupOrchestrator::provider_config_is_usable_with(&config, &|_| None),
+        !codape_session::provider::provider_config_is_usable_with(&config, &|_| None),
         "a config with no provider and no credentials must not build a client"
     );
 }
@@ -1262,7 +1262,7 @@ fn provider_gate_accepts_an_anthropic_key() {
         }),
         ..Default::default()
     };
-    assert!(StartupOrchestrator::provider_config_is_usable_with(
+    assert!(codape_session::provider::provider_config_is_usable_with(
         &config,
         &|_| None
     ));
@@ -1283,14 +1283,14 @@ fn cloud_gate_accepts_bedrock_with_aws_credentials_only() {
         _ => None,
     };
     assert!(
-        StartupOrchestrator::provider_config_is_usable_with(&bedrock_config(), &get_env),
+        codape_session::provider::provider_config_is_usable_with(&bedrock_config(), &get_env),
         "AWS SigV4 credentials are sufficient for Bedrock; a first-party key is not required"
     );
 }
 
 #[test]
 fn cloud_gate_rejects_a_cloud_selector_without_credentials() {
-    assert!(!StartupOrchestrator::provider_config_is_usable_with(
+    assert!(!codape_session::provider::provider_config_is_usable_with(
         &bedrock_config(),
         &|_| None
     ));
@@ -1303,7 +1303,7 @@ fn cloud_client_is_constructed_without_a_first_party_key() {
         "AWS_SECRET_ACCESS_KEY" => Some("secret".to_string()),
         _ => None,
     };
-    let client = StartupOrchestrator::api_client_from_provider_config(
+    let client = codape_session::provider::api_client_from_provider_config(
         bedrock_config(),
         None,
         None,
@@ -1320,12 +1320,12 @@ fn cloud_client_is_constructed_without_a_first_party_key() {
 fn effort_accepts_every_documented_level_and_rejects_anything_else() {
     for level in ["low", "medium", "high", "xhigh", "max", "HIGH", "XHigh"] {
         assert!(
-            StartupOrchestrator::validate_effort(Some(level)).is_ok(),
+            codape_session::provider::validate_effort(Some(level)).is_ok(),
             "{level} should be accepted"
         );
     }
-    assert!(StartupOrchestrator::validate_effort(None).is_ok());
-    let error = StartupOrchestrator::validate_effort(Some("maximum"))
+    assert!(codape_session::provider::validate_effort(None).is_ok());
+    let error = codape_session::provider::validate_effort(Some("maximum"))
         .expect_err("an unknown level must not be accepted silently");
     assert!(
         error
@@ -1398,14 +1398,14 @@ fn apply_effort_wraps_the_client_and_stamps_the_context() {
         context_calls: std::sync::Arc::clone(&calls),
     };
 
-    let wrapped = StartupOrchestrator::apply_effort(Box::new(spy), Some("high"));
+    let wrapped = codape_session::provider::apply_effort(Box::new(spy), Some("high"));
     let _ = wrapped.with_request_context(RequestContext::default());
     assert_eq!(calls.load(AtomicOrdering::SeqCst), 1);
     assert_eq!(seen.lock().unwrap().as_deref(), Some("high"));
 
     // No effort: the client is passed through untouched, so the context
     // reaches it without a reasoning-effort hint.
-    let plain = StartupOrchestrator::apply_effort(
+    let plain = codape_session::provider::apply_effort(
         Box::new(SpyClient {
             seen_effort: std::sync::Arc::clone(&seen),
             context_calls: std::sync::Arc::clone(&calls),
@@ -1874,7 +1874,7 @@ fn try_create_api_client_builds_a_router_for_a_configured_key() {
     // Direct process-environment mutation is blocked by `-D unsafe-code`,
     // so exercise the deterministic constructor instead of guessing what
     // the ambient environment contains.
-    let client = StartupOrchestrator::api_client_from_provider_config(
+    let client = codape_session::provider::api_client_from_provider_config(
         ProviderConfig {
             anthropic: Some(codape_core::provider_config::ProviderEndpoint {
                 api_key: "sk-test".into(),

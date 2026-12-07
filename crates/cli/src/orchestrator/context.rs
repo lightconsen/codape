@@ -6,11 +6,11 @@
 //! (`ctx.mcp.manager`, `ctx.limits.max_turns`) instead of one undifferentiated
 //! list.
 
-use crate::mcp_elicitation::SessionElicitationHandler;
 use codape_config::Settings;
 #[cfg(feature = "enterprise")]
 use codape_config::{LoadingBarrier, RemoteManagedSettings};
 use codape_core::types::ModelId;
+use codape_session::mcp_elicitation::SessionElicitationHandler;
 use std::sync::Arc;
 
 use super::{TelemetrySessionGuard, TelemetryUploaderGuard};

@@ -458,7 +458,7 @@ impl super::ReplLoop {
     /// writes them, and a list that showed a switch's old state after being
     /// toggled would make the switch look broken.
     pub fn plugin_choices(&self) -> codape_ui::picker::Picker {
-        let prefs = crate::plugin_prefs::PluginPrefs::load(&Self::user_settings_path());
+        let prefs = codape_session::plugin_prefs::PluginPrefs::load(&Self::user_settings_path());
         let plugins: Vec<crate::session_lists::PluginRow> = self
             .plugins
             .manager

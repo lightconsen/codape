@@ -1,6 +1,5 @@
 //! REPL loop — interactive conversation with the QueryEngine.
 
-use crate::mcp_elicitation::{SessionElicitationHandler, TuiElicitationRequest};
 use crate::session_resume;
 use anyhow::Result;
 use codape_agents::manager::{AgentManager, AgentSubscription, ParentContextSnapshot};
@@ -18,6 +17,8 @@ use codape_core::state::SessionState;
 use codape_core::tool_executor::ToolExecutor as _;
 use codape_core::types::ModelId;
 use codape_core::types::{EngineEvent, ToolCall, running_status};
+use codape_session::{mcp_elicitation, memory_tools, output_ceiling, plugin_prefs, tool_sandbox};
+use mcp_elicitation::{SessionElicitationHandler, TuiElicitationRequest};
 
 use codape_memory::{
     auto_dream::{AutoDream, DreamConfig},
@@ -40,18 +41,17 @@ pub(crate) mod config;
 pub(crate) mod headless;
 pub(crate) mod pickers;
 pub(crate) mod run_tui;
-pub(crate) mod runtime_tools;
 pub(crate) mod session_lifecycle;
 pub(crate) mod session_state;
 pub(crate) mod tui;
 pub(crate) mod ui_actions;
+use codape_session::runtime_tools::{
+    LspWithPluginDefaults, PluginLspDefaults, SessionEffects, WorktreeToolState,
+    execute_mcp_prompt_command, prompt_command_name, registry_with, teammate_event_to_lifecycle,
+};
 use headless::{
     append_mod_ui_block, attach_timing_to_frame, attach_usage_to_frame, unfinished_result_frame,
     write_interrupted_result,
-};
-use runtime_tools::{
-    LspWithPluginDefaults, PluginLspDefaults, SessionEffects, WorktreeToolState,
-    execute_mcp_prompt_command, prompt_command_name, teammate_event_to_lifecycle,
 };
 use session_lifecycle::{
     BackgroundTask, BackgroundTaskResult, BetaGatedWorkflowTool, FileChangeBatch,
@@ -72,7 +72,7 @@ use ui_actions::{
 };
 // The orchestrator builds these before the REPL loop exists and wires
 // them into the registry; keep them reachable at the `repl` path.
-pub(crate) use runtime_tools::{McpManagerSlot, RuntimeToolHandles};
+pub(crate) use codape_session::runtime_tools::{McpManagerSlot, RuntimeToolHandles};
 // The tracing and orchestrator layers read these outside the REPL.
 pub(crate) use session_lifecycle::TUI_ACTIVE;
 // Its only readers are the unix signal handler; Windows has no SIGTERM path
@@ -597,7 +597,7 @@ struct McpState {
     ///
     /// Kept separately from `pending_elicitation` because the TUI edits it
     /// with navigation keys rather than reading one line of free text.
-    pending_form: Option<crate::mcp_elicitation::McpFormState>,
+    pending_form: Option<mcp_elicitation::McpFormState>,
 }
 
 /// Session and long-term memory, and the consolidation service behind them.
@@ -1046,7 +1046,7 @@ impl ReplLoop {
             Arc::clone(&long_term_store),
             Arc::clone(&team_memory_service),
         )
-        .with_classifier(Arc::new(crate::memory_tools::ModelMemoryClassifier::new(
+        .with_classifier(Arc::new(memory_tools::ModelMemoryClassifier::new(
             api_client.clone_box(),
         )));
         if let Some(org) = org_memory_service {
@@ -1129,7 +1129,7 @@ impl ReplLoop {
                 mcp_prompts: Arc::clone(&subagent_mcp_prompts),
             }
             .install(&mut registry);
-            let executor = Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config()));
+            let executor = Arc::new(ToolsExecutor::new(tool_sandbox::execution_config()));
             let mut dispatcher = RegistryToolDispatcher::new(
                 Arc::new(registry),
                 executor,
@@ -1160,7 +1160,7 @@ impl ReplLoop {
         let agent_observable_rx = agent_manager.subscribe_all();
         let agent_manager = Arc::new(tokio::sync::Mutex::new(agent_manager));
 
-        let mut registry = runtime_tools::registry_with(&runtime_handles);
+        let mut registry = registry_with(&runtime_handles);
         registry.register(Arc::new(
             AgentTool::new()
                 .with_manager(Arc::clone(&agent_manager))
@@ -1207,8 +1207,7 @@ impl ReplLoop {
                 defaults: Arc::clone(&lsp_defaults),
             }));
         }
-        for tool in crate::memory_tools::memory_tools(Arc::clone(&memory_service), &memory_writable)
-        {
+        for tool in memory_tools::memory_tools(Arc::clone(&memory_service), &memory_writable) {
             registry.register(tool);
         }
         // A tool's declared exemptions are a property of the *call*, not the
@@ -1218,7 +1217,7 @@ impl ReplLoop {
         let registry = Arc::new(registry);
         codape_tools::install_rule_exemptions(engine.permission_engine_mut(), &registry);
         Self::install_permission_classes(engine.permission_checker(), &registry);
-        let inner_executor = Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config()));
+        let inner_executor = Arc::new(ToolsExecutor::new(tool_sandbox::execution_config()));
         let mut dispatcher = RegistryToolDispatcher::new(
             registry,
             inner_executor,
@@ -1949,10 +1948,9 @@ impl ReplLoop {
         // built-in table, which is the next best thing.
         let window = match self.session.engine {
             Some(ref engine) => engine.context_window(),
-            None => crate::output_ceiling::window_for(&self.model.current),
+            None => output_ceiling::window_for(&self.model.current),
         };
-        let ceiling =
-            crate::output_ceiling::resolve_ceiling(QueryEngine::DEFAULT_MAX_TOKENS, window);
+        let ceiling = output_ceiling::resolve_ceiling(QueryEngine::DEFAULT_MAX_TOKENS, window);
         self.model.max_tokens = ceiling;
         if let Some(ref mut engine) = self.session.engine {
             engine.set_max_tokens(ceiling);
@@ -3411,8 +3409,8 @@ impl ReplLoop {
                 });
             }
             PluginChoice::Toggle(name) => {
-                let enabled = !crate::plugin_prefs::PluginPrefs::load(&path).is_enabled(&name);
-                match crate::plugin_prefs::write_flag(&path, &name, "enabled", enabled) {
+                let enabled = !plugin_prefs::PluginPrefs::load(&path).is_enabled(&name);
+                match plugin_prefs::write_flag(&path, &name, "enabled", enabled) {
                     Ok(()) if enabled => ui_state
                         .notifications
                         .success(format!("Plugin {name} loads in new sessions.")),
@@ -3425,8 +3423,8 @@ impl ReplLoop {
                 }
             }
             PluginChoice::Favorite(name) => {
-                let favorite = !crate::plugin_prefs::PluginPrefs::load(&path).is_favorite(&name);
-                match crate::plugin_prefs::write_flag(&path, &name, "favorite", favorite) {
+                let favorite = !plugin_prefs::PluginPrefs::load(&path).is_favorite(&name);
+                match plugin_prefs::write_flag(&path, &name, "favorite", favorite) {
                     Ok(()) if favorite => {
                         ui_state.notifications.success(format!("Pinned {name}."));
                     }
@@ -3489,7 +3487,7 @@ impl ReplLoop {
         let Some(handle) = manager.get_plugin(name) else {
             return format!("Plugin {name} is not loaded in this session.");
         };
-        let prefs = crate::plugin_prefs::PluginPrefs::load(&Self::user_settings_path());
+        let prefs = plugin_prefs::PluginPrefs::load(&Self::user_settings_path());
         let list = |values: &[String]| {
             if values.is_empty() {
                 "none".to_string()

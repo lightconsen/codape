@@ -16,15 +16,15 @@ use super::ui_actions::control_response_from_line;
 use super::ui_actions::replace_mention;
 use super::ui_actions::restore_transcript_messages;
 use super::*;
-use crate::repl::runtime_tools::{
-    SessionEffects, prompt_result_command, registry_with, sanitize_prompt_component,
-};
 use crate::repl::ui_actions::cycle_mod_ui_focus;
 use codape_agents::manager::TeammateEvent;
 use codape_core::api_client::{ApiError, ApiResponse, StreamEvent};
 use codape_core::tool_executor::{ToolDispatchOutcome, ToolExecutor as CoreToolExecutor, ToolInfo};
 use codape_core::types::AgentLifecycleEvent;
 use codape_core::types::{Message, ToolResult, UsageSummary};
+use codape_session::runtime_tools::{
+    SessionEffects, prompt_result_command, registry_with, sanitize_prompt_component,
+};
 
 // ── Verification pass ───────────────────────────────────────────────────
 

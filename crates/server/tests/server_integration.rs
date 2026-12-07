@@ -106,7 +106,7 @@ async fn start_server_recording_handles(
             if let Ok(mut recorded) = recorder.lock() {
                 recorded.push(engine.interrupt_handle());
             }
-            codape_server::session::SessionEngineParts {
+            codape_session::engine_factory::SessionEngineParts {
                 engine,
                 events: rx,
                 confirmations: None,
@@ -200,7 +200,7 @@ impl codape_core::api_client::ApiClient for SlowScriptedModel {
 /// Start a server with an engine factory, returning the address.
 async fn start_server_with_factory(
     config: ServerConfig,
-    factory: codape_server::session::EngineFactory,
+    factory: codape_session::engine_factory::EngineFactory,
 ) -> SocketAddr {
     start_on_free_port(config, Some(factory)).await
 }
@@ -222,12 +222,12 @@ async fn start_server_with(config: ServerConfig, answer: Option<&'static str>) -
                 tx,
             );
             engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
-            codape_server::session::SessionEngineParts {
+            codape_session::engine_factory::SessionEngineParts {
                 engine,
                 events: rx,
                 confirmations: None,
             }
-        }) as codape_server::session::EngineFactory
+        }) as codape_session::engine_factory::EngineFactory
     });
 
     start_on_free_port(config, factory).await
@@ -236,7 +236,7 @@ async fn start_server_with(config: ServerConfig, answer: Option<&'static str>) -
 /// Start a server on the first free port in the test range.
 async fn start_on_free_port(
     config: ServerConfig,
-    factory: Option<codape_server::session::EngineFactory>,
+    factory: Option<codape_session::engine_factory::EngineFactory>,
 ) -> SocketAddr {
     for port in 19000..20000 {
         let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
@@ -546,7 +546,7 @@ async fn a_session_reuses_its_history_and_a_new_session_starts_clean() {
         persist_path: None,
         allow_anonymous: false,
     };
-    let factory: codape_server::session::EngineFactory = std::sync::Arc::new(|| {
+    let factory: codape_session::engine_factory::EngineFactory = std::sync::Arc::new(|| {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut engine = codape_core::engine::QueryEngine::new(
             Box::new(HistoryEcho),
@@ -560,7 +560,7 @@ async fn a_session_reuses_its_history_and_a_new_session_starts_clean() {
             tx,
         );
         engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
-        codape_server::session::SessionEngineParts {
+        codape_session::engine_factory::SessionEngineParts {
             engine,
             events: rx,
             confirmations: None,
@@ -1305,7 +1305,7 @@ async fn start_server_with_prompts() -> (SocketAddr, std::sync::Arc<std::sync::M
 {
     let executor = RecordingExecutor::default();
     let executed = std::sync::Arc::clone(&executor.executed);
-    let factory: codape_server::session::EngineFactory = std::sync::Arc::new(move || {
+    let factory: codape_session::engine_factory::EngineFactory = std::sync::Arc::new(move || {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let bus = codape_core::confirmation_bus::ConfirmationBus::new(4);
         let mut engine = codape_core::engine::QueryEngine::new(
@@ -1324,7 +1324,7 @@ async fn start_server_with_prompts() -> (SocketAddr, std::sync::Arc<std::sync::M
         );
         engine.set_tool_executor(Box::new(executor.clone()));
         engine.set_confirmation_bus(bus.clone());
-        codape_server::session::SessionEngineParts {
+        codape_session::engine_factory::SessionEngineParts {
             engine,
             events: rx,
             confirmations: Some(bus),

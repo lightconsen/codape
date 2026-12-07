@@ -259,7 +259,7 @@ impl StartupOrchestrator {
         let checks = [
             (
                 "API key configured",
-                Self::try_create_api_client(
+                codape_session::provider::try_create_api_client(
                     self.api_key_from_settings(),
                     self.prompt_caching_from_settings(),
                     self.provider_settings(),
