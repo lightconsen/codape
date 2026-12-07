@@ -435,13 +435,16 @@ impl StartupOrchestrator {
     ) -> crate::repl::ReplLoop {
         let api_key = self.api_key_from_settings();
         let prompt_caching = self.prompt_caching_from_settings();
-        let (client, provider_label) = Self::try_create_api_client_with_label(
+        let (client, provider_label) = codape_session::provider::try_create_api_client_with_label(
             api_key,
             prompt_caching,
             self.provider_settings(),
         );
         let mut repl = if let Some(api_client) = client {
-            let api_client = Self::apply_effort(api_client, self.ctx.model.effort.as_deref());
+            let api_client = codape_session::provider::apply_effort(
+                api_client,
+                self.ctx.model.effort.as_deref(),
+            );
             self.install_sampling_handler(api_client.as_ref(), &model);
             crate::repl::ReplLoop::with_engine(api_client, cwd.to_string(), model)
         } else {
@@ -1012,9 +1015,12 @@ impl StartupOrchestrator {
         };
 
         let env_key = std::env::var("ANTHROPIC_API_KEY").ok();
-        let api_client =
-            Self::try_create_api_client(api_key.or(env_key.as_deref()), prompt_caching, provider)?;
-        let api_client = Self::apply_effort(api_client, effort);
+        let api_client = codape_session::provider::try_create_api_client(
+            api_key.or(env_key.as_deref()),
+            prompt_caching,
+            provider,
+        )?;
+        let api_client = codape_session::provider::apply_effort(api_client, effort);
 
         let cwd = cwd.to_string();
         // One manager slot shared by every served session; the manager is the
@@ -1188,13 +1194,16 @@ impl StartupOrchestrator {
         // Enter REPL with the resumed context
         let api_key = self.api_key_from_settings();
         let prompt_caching = self.prompt_caching_from_settings();
-        let (client, provider_label) = Self::try_create_api_client_with_label(
+        let (client, provider_label) = codape_session::provider::try_create_api_client_with_label(
             api_key,
             prompt_caching,
             self.provider_settings(),
         );
         let mut repl = if let Some(api_client) = client {
-            let api_client = Self::apply_effort(api_client, self.ctx.model.effort.as_deref());
+            let api_client = codape_session::provider::apply_effort(
+                api_client,
+                self.ctx.model.effort.as_deref(),
+            );
             self.install_sampling_handler(api_client.as_ref(), &model);
             crate::repl::ReplLoop::with_engine(api_client, cwd.to_string(), model)
         } else {

@@ -209,7 +209,7 @@ impl StartupOrchestrator {
         {
             self.ctx.permissions.allowed_tools = allowed_tools;
         }
-        Self::validate_effort(session.effort.as_deref())?;
+        codape_session::provider::validate_effort(session.effort.as_deref())?;
         self.ctx.model.effort = session.effort;
 
         tracing::info!(

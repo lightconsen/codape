@@ -19,8 +19,10 @@ codape-memory = { path = "../memory" }
 codape-tools = { path = "../tools" }
 codape-agents = { path = "../agents" }
 codape-commands = { path = "../commands" }
+codape-config = { path = "../config" }
 
 serde_json.workspace = true
+anyhow.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 async-trait.workspace = true

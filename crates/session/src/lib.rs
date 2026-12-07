@@ -20,6 +20,7 @@ pub mod mcp_sampling;
 pub mod memory_tools;
 pub mod output_ceiling;
 pub mod plugin_prefs;
+pub mod provider;
 pub mod runtime_tools;
 pub mod tool_sandbox;
 

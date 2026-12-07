@@ -1341,9 +1341,11 @@ dependencies = [
 name = "codape-session"
 version = "0.2.6"
 dependencies = [
+ "anyhow",
  "async-trait",
  "codape-agents",
  "codape-commands",
+ "codape-config",
  "codape-core",
  "codape-mcp",
  "codape-memory",

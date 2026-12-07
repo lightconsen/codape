@@ -130,7 +130,7 @@ impl StartupOrchestrator {
         // field. Accepting the flag and silently ignoring it would make
         // `--effort high` look effective when it is not, so fail before any
         // startup work happens.
-        Self::validate_effort(args.effort.as_deref())?;
+        codape_session::provider::validate_effort(args.effort.as_deref())?;
 
         // Store working directory early
         // Recorded before settings resolution folds the CLI value into the
