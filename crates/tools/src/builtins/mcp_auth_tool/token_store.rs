@@ -159,7 +159,7 @@ pub(super) fn entry_for<'a>(
     }
 }
 
-/// [`persist_token_at`], also recording the endpoints discovery found.
+/// [`persist_token_at`](super::persist_token_at), also recording the endpoints discovery found.
 ///
 /// Writing them here is what lets a later process refresh without asking the
 /// server for its metadata again. `None` leaves whatever was previously

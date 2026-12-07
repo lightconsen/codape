@@ -7,7 +7,7 @@
 /// `source` is the file text. Codape has no TypeScript runtime, so "loaded"
 /// here means exactly this: the declaration is read into memory and exposed
 /// through [`PluginTypeRegistry`] so `/plugin components` can list it and
-/// [`PluginManager::export_plugin_types`] can write it to a stable directory.
+/// [`PluginManager::export_plugin_types`](super::PluginManager::export_plugin_types) can write it to a stable directory.
 /// There is no LSP or tool that consumes the declaration at runtime — Codape
 /// does not run a TypeScript language server against it — and it is never
 /// executed, type-checked, or compiled.
@@ -26,7 +26,7 @@ pub struct PluginTypeFile {
 /// The `.d.ts` declarations of the active plugins, read into memory.
 ///
 /// This is the runtime consumer for the manifest `types` field: the plugin
-/// crate validated the declaration, [`PluginManager::export_plugin_types`]
+/// crate validated the declaration, [`PluginManager::export_plugin_types`](super::PluginManager::export_plugin_types)
 /// writes it to a stable directory, and this registry reads the files back so
 /// `/plugin components` can list them. There is no TypeScript execution here —
 /// see [`PluginTypeFile`] for what "loaded" means.
