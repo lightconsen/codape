@@ -3610,7 +3610,11 @@ async fn engine_flag_behaviours_install_the_wired_flags() {
         .expect("the test writes a team memory");
 
     let mut off = engine();
-    apply_engine_flag_behaviours(&mut off, &FeatureFlags::default(), Some(&memory_base));
+    codape_session::engine_factory::apply_engine_flag_behaviours(
+        &mut off,
+        &FeatureFlags::default(),
+        Some(&memory_base),
+    );
     assert!(off.team_context().is_none(), "off must install nothing");
     assert!(!off.streaming_tool_execution());
     assert!(!off.tool_use_summaries());
@@ -3624,7 +3628,11 @@ async fn engine_flag_behaviours_install_the_wired_flags() {
         server_tools: true,
         ..FeatureFlags::default()
     };
-    apply_engine_flag_behaviours(&mut on, &flags, Some(&memory_base));
+    codape_session::engine_factory::apply_engine_flag_behaviours(
+        &mut on,
+        &flags,
+        Some(&memory_base),
+    );
     assert!(on.streaming_tool_execution());
     assert!(on.tool_use_summaries());
     assert!(on.server_tools());
@@ -6728,7 +6736,8 @@ fn finishing_a_turn_clears_the_reasoning_row_too() {
 #[tokio::test]
 async fn the_session_baseline_carries_the_handle_driven_tools() {
     let cwd = std::env::temp_dir();
-    let mcp_slot: McpManagerSlot = Arc::new(std::sync::RwLock::new(None));
+    let mcp_slot: codape_session::runtime_tools::McpManagerSlot =
+        Arc::new(std::sync::RwLock::new(None));
     let handles = RuntimeToolHandles::new(&cwd.to_string_lossy(), &mcp_slot);
     let registry = registry_with(&handles);
 

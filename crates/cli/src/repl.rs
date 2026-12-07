@@ -72,7 +72,7 @@ use ui_actions::{
 };
 // The orchestrator builds these before the REPL loop exists and wires
 // them into the registry; keep them reachable at the `repl` path.
-pub(crate) use codape_session::runtime_tools::{McpManagerSlot, RuntimeToolHandles};
+pub(crate) use codape_session::runtime_tools::RuntimeToolHandles;
 // The tracing and orchestrator layers read these outside the REPL.
 pub(crate) use session_lifecycle::TUI_ACTIVE;
 // Its only readers are the unix signal handler; Windows has no SIGTERM path
@@ -737,67 +737,6 @@ fn primary_tool_was_missing(output: &str, tool_name: &str) -> bool {
         || output.starts_with(&format!(
             "tool '{tool_name}' is not registered in this engine;"
         ))
-}
-
-/// Install the engine behaviours gated by a session's feature flags.
-///
-/// `coordinator_mode` installs a started [`CoordinatorState`] so the engine's
-/// existing per-turn phase advance runs; `history_snip` makes compaction prefer
-/// the snip strategy as soon as it is warranted; `streaming_tool_execution`
-/// and `tool_use_summaries` reach the engine's own setters; and
-/// `team_collaboration` installs a [`TeamContext`] built from the stored team
-/// memory entries. All are read from the final flag set, so `--betas`
-/// participates. Shared with the `serve` engine factory so both production
-/// engine-construction paths honour the flags.
-///
-/// [`TeamContext`]: codape_core::TeamContext
-///
-/// [`CoordinatorState`]: codape_core::coordinator::CoordinatorState
-pub(crate) fn apply_engine_flag_behaviours(
-    engine: &mut QueryEngine,
-    flags: &codape_config::flags::FeatureFlags,
-    memory_base: Option<&std::path::Path>,
-) {
-    if flags.coordinator_mode {
-        let mut coordinator = codape_core::coordinator::CoordinatorState::new();
-        coordinator.start();
-        engine.set_coordinator(coordinator);
-    }
-    engine.set_history_snip(flags.history_snip);
-    // Both are engine behaviours with setters: the streaming loop consults
-    // the first, and the tool path consults the second.
-    engine.set_streaming_tool_execution(flags.streaming_tool_execution);
-    engine.set_tool_use_summaries(flags.tool_use_summaries);
-    // Provider-run tools are advertised on the request rather than executed
-    // here; the engine checks the transport before declaring any, and says so
-    // when the endpoint cannot carry them.
-    engine.set_server_tools(flags.server_tools);
-
-    if flags.team_collaboration {
-        // The team id names the collaboration; shared notes come from the
-        // same stored team-memory entries `/team-memory` reads. An empty
-        // context is still installed — the engine injects nothing from it,
-        // and a later write is visible without rebuilding the engine.
-        let team_id = std::env::var("CODAPE_TEAM_ID").unwrap_or_else(|_| "local".to_string());
-        let mut context = codape_core::TeamContext::new(team_id);
-        if let Some(memory_base) = memory_base {
-            let service =
-                TeamMemorySyncService::new("default".to_string(), memory_base.join("team"));
-            match service.list() {
-                Ok(entries) => {
-                    for entry in entries {
-                        context.add_note(entry.topic, entry.content, "team-memory".to_string());
-                    }
-                }
-                Err(error) => {
-                    // Collaboration is additive: an unreadable store leaves
-                    // the context empty rather than failing startup.
-                    tracing::warn!(%error, "could not load team memory for team context");
-                }
-            }
-        }
-        engine.set_team_context(std::sync::Arc::new(std::sync::Mutex::new(context)));
-    }
 }
 
 impl ReplLoop {
