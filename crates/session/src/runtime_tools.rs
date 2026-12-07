@@ -125,6 +125,7 @@ impl TeamToolState {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// Shared worktree state for the `EnterWorktree`/`ExitWorktree` replacements.
 ///
 /// `base` is the checkout the session started in; worktrees are created under
@@ -183,6 +184,7 @@ impl WorktreeToolState {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// MCP resource access backed by the session's live manager.
 ///
 /// Discovery fills the manager's registry and cache; a URI that is not cached
@@ -228,6 +230,7 @@ type McpPromptRow = (
     Vec<(String, Option<String>, bool)>,
 );
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// MCP prompt access backed by the session's live manager.
 ///
 /// Discovery fills the manager's prompt registry; resolving a prompt issues a
@@ -275,6 +278,7 @@ impl McpPromptToolState {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// Concrete handles for the baseline tools that need runtime state.
 #[derive(Clone)]
 pub struct RuntimeToolHandles {
@@ -364,6 +368,7 @@ impl RuntimeToolHandles {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 pub struct TeamCreateWithState {
     original: Arc<dyn codape_tools::Tool>,
     state: Arc<TeamToolState>,
@@ -407,6 +412,7 @@ impl codape_tools::Tool for TeamCreateWithState {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 pub struct TeamDeleteWithState {
     original: Arc<dyn codape_tools::Tool>,
     state: Arc<TeamToolState>,
@@ -449,6 +455,7 @@ impl codape_tools::Tool for TeamDeleteWithState {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 pub struct EnterWorktreeWithState {
     original: Arc<dyn codape_tools::Tool>,
     state: Arc<WorktreeToolState>,
@@ -498,6 +505,7 @@ impl codape_tools::Tool for EnterWorktreeWithState {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 pub struct ExitWorktreeWithState {
     original: Arc<dyn codape_tools::Tool>,
     state: Arc<WorktreeToolState>,
@@ -533,6 +541,7 @@ impl codape_tools::Tool for ExitWorktreeWithState {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 pub struct ListMcpResourcesWithState {
     original: Arc<dyn codape_tools::Tool>,
     state: Arc<McpResourceToolState>,
@@ -584,6 +593,7 @@ pub struct PluginLspDefaults {
     pub root_uri: Option<String>,
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 pub struct LspWithPluginDefaults {
     pub original: Arc<dyn codape_tools::Tool>,
     pub defaults: Arc<std::sync::RwLock<Option<PluginLspDefaults>>>,
@@ -651,6 +661,7 @@ impl codape_tools::Tool for LspWithPluginDefaults {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 pub struct ReadMcpResourceWithState {
     original: Arc<dyn codape_tools::Tool>,
     state: Arc<McpResourceToolState>,
@@ -695,6 +706,7 @@ impl codape_tools::Tool for ReadMcpResourceWithState {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 pub struct ListMcpPromptsWithState {
     original: Arc<dyn codape_tools::Tool>,
     state: Arc<McpPromptToolState>,
@@ -750,6 +762,7 @@ impl codape_tools::Tool for ListMcpPromptsWithState {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 pub struct GetMcpPromptWithState {
     original: Arc<dyn codape_tools::Tool>,
     state: Arc<McpPromptToolState>,

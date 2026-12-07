@@ -17,6 +17,8 @@ codape-core = { path = "../core" }
 codape-mcp = { path = "../mcp" }
 codape-memory = { path = "../memory" }
 codape-tools = { path = "../tools" }
+codape-agents = { path = "../agents" }
+codape-commands = { path = "../commands" }
 
 serde_json.workspace = true
 tokio.workspace = true

@@ -1023,7 +1023,7 @@ impl StartupOrchestrator {
             std::sync::Arc::new(std::sync::RwLock::new(mcp_manager));
         Some(std::sync::Arc::new(move || {
             let handles = crate::repl::RuntimeToolHandles::new(&cwd, &mcp_slot);
-            let registry = crate::repl::runtime_tools::registry_with(&handles);
+            let registry = codape_session::runtime_tools::registry_with(&handles);
 
             let config_home = codape_config::config_home();
             let session_id = uuid::Uuid::new_v4().to_string();

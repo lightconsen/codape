@@ -41,18 +41,17 @@ pub(crate) mod config;
 pub(crate) mod headless;
 pub(crate) mod pickers;
 pub(crate) mod run_tui;
-pub(crate) mod runtime_tools;
 pub(crate) mod session_lifecycle;
 pub(crate) mod session_state;
 pub(crate) mod tui;
 pub(crate) mod ui_actions;
+use codape_session::runtime_tools::{
+    LspWithPluginDefaults, PluginLspDefaults, SessionEffects, WorktreeToolState,
+    execute_mcp_prompt_command, prompt_command_name, registry_with, teammate_event_to_lifecycle,
+};
 use headless::{
     append_mod_ui_block, attach_timing_to_frame, attach_usage_to_frame, unfinished_result_frame,
     write_interrupted_result,
-};
-use runtime_tools::{
-    LspWithPluginDefaults, PluginLspDefaults, SessionEffects, WorktreeToolState,
-    execute_mcp_prompt_command, prompt_command_name, teammate_event_to_lifecycle,
 };
 use session_lifecycle::{
     BackgroundTask, BackgroundTaskResult, BetaGatedWorkflowTool, FileChangeBatch,
@@ -73,7 +72,7 @@ use ui_actions::{
 };
 // The orchestrator builds these before the REPL loop exists and wires
 // them into the registry; keep them reachable at the `repl` path.
-pub(crate) use runtime_tools::{McpManagerSlot, RuntimeToolHandles};
+pub(crate) use codape_session::runtime_tools::{McpManagerSlot, RuntimeToolHandles};
 // The tracing and orchestrator layers read these outside the REPL.
 pub(crate) use session_lifecycle::TUI_ACTIVE;
 // Its only readers are the unix signal handler; Windows has no SIGTERM path
@@ -1161,7 +1160,7 @@ impl ReplLoop {
         let agent_observable_rx = agent_manager.subscribe_all();
         let agent_manager = Arc::new(tokio::sync::Mutex::new(agent_manager));
 
-        let mut registry = runtime_tools::registry_with(&runtime_handles);
+        let mut registry = registry_with(&runtime_handles);
         registry.register(Arc::new(
             AgentTool::new()
                 .with_manager(Arc::clone(&agent_manager))

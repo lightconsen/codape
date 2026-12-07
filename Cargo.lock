@@ -1323,6 +1323,7 @@ dependencies = [
  "chrono",
  "codape-commands",
  "codape-core",
+ "codape-session",
  "futures",
  "parking_lot",
  "rusqlite",
@@ -1341,6 +1342,8 @@ name = "codape-session"
 version = "0.2.6"
 dependencies = [
  "async-trait",
+ "codape-agents",
+ "codape-commands",
  "codape-core",
  "codape-mcp",
  "codape-memory",
