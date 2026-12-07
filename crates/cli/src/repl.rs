@@ -182,6 +182,8 @@ pub struct ReplLoop {
     hook_details: Vec<String>,
     /// Mod runtime state: the UI handle, the submit queue and the loop guard.
     mods: ModState,
+    /// What the terminal presents of the mod runtime. See [`ModUiState`].
+    mod_ui: ModUiState,
     /// Where the line-delimited protocol goes, when `--output-format
     /// stream-json` was asked for.
     ///
@@ -532,16 +534,14 @@ struct HookState {
 
 /// Mod runtime state: the UI handle, the submit queue and the loop guard.
 struct ModState {
-    /// Handle for delivering mod UI button activations to the mod worker.
-    ///
-    /// Kept after the executor is installed so the terminal can press a
-    /// button without reaching into the engine.
-    ui_handle: Option<codape_mods::ModUiHandle>,
     /// Messages mods queued with `$.session.submit(text)`.
     ///
     /// The engine never drains this queue. The turn loop takes from it at an
     /// idle boundary and submits each message as an ordinary user turn. When
     /// mods are not installed it stays empty.
+    ///
+    /// A driver drains this whether or not it is a terminal: `headless.rs`
+    /// does, and runs the same guard below.
     submit_queue: codape_mods::ModSubmitQueue,
     /// Consecutive mod-submitted turns since the last person-initiated prompt.
     ///
@@ -550,6 +550,22 @@ struct ModState {
     auto_turns: usize,
     /// Mod messages already drained since the last person-initiated prompt.
     prompts_this_turn: usize,
+}
+
+/// The mod contribution only a terminal presents: the handle that delivers a
+/// button press to the mod worker, and whether the breaker's notice has been
+/// shown.
+///
+/// Kept apart from [`ModState`] because the driver that drains that state is
+/// not necessarily a terminal — a mod submitting a turn is a session mechanic,
+/// while pressing the button a mod drew is not.
+#[derive(Default)]
+struct ModUiState {
+    /// Handle for delivering mod UI button activations to the mod worker.
+    ///
+    /// Kept after the executor is installed so the terminal can press a
+    /// button without reaching into the engine.
+    ui_handle: Option<codape_mods::ModUiHandle>,
     /// Whether the person has already been told that the timeout breaker
     /// disabled mods. The breaker is sticky, so the message is shown once.
     disabled_reported: bool,
@@ -860,12 +876,11 @@ impl ReplLoop {
             },
             hook_details: Vec::new(),
             mods: ModState {
-                ui_handle: None,
                 submit_queue: codape_mods::ModSubmitQueue::default(),
                 auto_turns: 0,
                 prompts_this_turn: 0,
-                disabled_reported: false,
             },
+            mod_ui: ModUiState::default(),
             checkpoint_store: None,
             protocol_sink: None,
             permissions: SessionPermissions {
@@ -1383,12 +1398,11 @@ impl ReplLoop {
             },
             hook_details: Vec::new(),
             mods: ModState {
-                ui_handle: None,
                 submit_queue: codape_mods::ModSubmitQueue::default(),
                 auto_turns: 0,
                 prompts_this_turn: 0,
-                disabled_reported: false,
             },
+            mod_ui: ModUiState::default(),
             checkpoint_store,
             protocol_sink: None,
             permissions: SessionPermissions {
@@ -2721,7 +2735,7 @@ impl ReplLoop {
         focus: &mut ModUiFocus,
         id: String,
     ) {
-        let outcome = match self.mods.ui_handle.clone() {
+        let outcome = match self.mod_ui.ui_handle.clone() {
             Some(handle) => match tokio::task::spawn_blocking(move || handle.activate(&id)).await {
                 Ok(result) => result,
                 Err(error) => Err(format!("the activation task failed: {error}")),

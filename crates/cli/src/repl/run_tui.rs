@@ -300,14 +300,14 @@ impl super::ReplLoop {
 
             // The timeout circuit breaker is sticky. Tell the person once,
             // without printing on every loop iteration, when it has tripped.
-            if !self.mods.disabled_reported {
+            if !self.mod_ui.disabled_reported {
                 let reason = self
-                    .mods
+                    .mod_ui
                     .ui_handle
                     .as_ref()
                     .and_then(codape_mods::ModUiHandle::disabled_reason);
                 if let Some(reason) = reason {
-                    self.mods.disabled_reported = true;
+                    self.mod_ui.disabled_reported = true;
                     tracing::warn!("{reason}");
                     ui_state.messages.push(Message {
                         role: MessageRole::System,
