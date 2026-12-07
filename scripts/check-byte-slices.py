@@ -43,7 +43,15 @@ HEADER = "# Constant-bound byte slices allowed in production code (see check-byt
 
 def production_lines(path: Path) -> list[tuple[int, str]]:
     """Lines before the first `#[cfg(test)]`, which is where this workspace
-    keeps its test modules. Code after that line is test code and exempt."""
+    keeps its test modules. Code after that line is test code and exempt.
+
+    A module's tests may also live in a file beside it — `<module>/tests.rs`,
+    the layout CONTRIBUTING.md prescribes — where the `#[cfg(test)]` marker
+    sits in the parent that declares the module rather than in the file
+    itself. Such a file is test code entire, as is anything under a `tests/`
+    directory."""
+    if path.name == "tests.rs" or "/tests/" in f"/{path.as_posix()}":
+        return []
     out: list[tuple[int, str]] = []
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
         if line.lstrip().startswith("#[cfg(test)]"):
