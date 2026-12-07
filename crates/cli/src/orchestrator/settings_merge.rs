@@ -61,9 +61,11 @@ pub(super) fn headless_permission_control_allowed(
 /// (`max_budget_usd` in settings).
 pub(super) const DEFAULT_HEADLESS_BUDGET_USD: f64 = 25.0;
 
-/// The session's spend ceiling: an explicit budget (CLI flag or settings key —
-/// the CLI already wins through [`codape_config::RuntimeOverrides::apply`]) stands; a
-/// non-interactive session with neither gets the default.
+/// The session's spend ceiling.
+///
+/// An explicit budget (CLI flag or settings key — the CLI already wins through
+/// [`codape_config::RuntimeOverrides::apply`]) stands; a non-interactive session
+/// with neither gets the default.
 #[must_use]
 pub fn effective_session_budget(configured: Option<f64>, non_interactive: bool) -> Option<f64> {
     configured.or_else(|| non_interactive.then_some(DEFAULT_HEADLESS_BUDGET_USD))
