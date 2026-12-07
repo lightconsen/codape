@@ -19,10 +19,24 @@ const INPUT_WORDS: [&str; 8] = [
     "read", "from", "input", "source", "load", "given", "provided", "using",
 ];
 
-/// Words that introduce an output.
-const OUTPUT_WORDS: [&str; 12] = [
-    "create", "write", "save", "output", "produce", "generate", "store", "place", "put", "dump",
-    "export", "build",
+/// Words that introduce an output. `implement` covers task phrasings like
+/// "Implement `/app/x`, a script that …" — the rs-archive-clone deliverable
+/// was invisible to the checkpoint and rescue machinery because its only
+/// output verb was the one missing here.
+const OUTPUT_WORDS: [&str; 13] = [
+    "create",
+    "write",
+    "save",
+    "output",
+    "produce",
+    "generate",
+    "store",
+    "place",
+    "put",
+    "dump",
+    "export",
+    "build",
+    "implement",
 ];
 
 /// Directories whose contents belong to the image, not to the request.
@@ -221,6 +235,18 @@ mod tests {
         let paths = required_from_instruction(instruction, Path::new("/app"));
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0].to_str(), Some("/app/out.json"));
+    }
+
+    #[test]
+    fn an_implement_verb_introduces_the_deliverable() {
+        // The rs-archive-clone phrasing: the task's only output verb is
+        // "implement", and without it the deliverable was invisible to the
+        // headless checkpoint and rescue machinery for three runs.
+        let instruction = "Implement `/app/archive-clone`, a single-file script that behaves \
+                           exactly the same as the provided reference binary.";
+        let paths = required_from_instruction(instruction, Path::new("/app"));
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].to_str(), Some("/app/archive-clone"));
     }
 
     #[test]
