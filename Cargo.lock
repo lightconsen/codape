@@ -966,13 +966,16 @@ dependencies = [
 name = "codape-bridge"
 version = "0.2.6"
 dependencies = [
+ "anyhow",
  "async-trait",
  "base64 0.23.1",
  "chrono",
  "codape-core",
+ "codape-events",
  "codape-server",
  "futures-util",
  "home",
+ "libc",
  "openssh",
  "rand 0.10.3",
  "reqwest",
