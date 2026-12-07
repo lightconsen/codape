@@ -5,7 +5,12 @@
 //! dependency would close a cycle and Cargo rejects that even for an optional
 //! dependency. The family is therefore written against plain JSON — the same
 //! shape the trait passes around, with no reference to it — and wrapped here,
-//! in a crate that depends on both.
+//! in `codape-session`, which depends on both.
+//!
+//! That is the whole reason this module lives in a session crate rather than
+//! beside the memory store it wraps: the position that breaks the cycle is
+//! "a crate that may depend on `codape-memory` and `codape-tools`", and
+//! `codape-session` is the first one that does.
 //!
 //! The classifier is the other half of this: a shared store is read by other
 //! people, so a write to one is decided by the model rather than assumed safe.
