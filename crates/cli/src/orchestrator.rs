@@ -3551,7 +3551,11 @@ impl StartupOrchestrator {
          task, implement the computation in code, execute it, and iterate against the stated \
          constraints instead of deriving the whole answer analytically in thinking. A deliverable \
          that exists only as conversation text or as reasoning does not exist: the graded artifact \
-         must be written to its required path on disk with tools before you finish. \
+         must be written to its required path on disk with tools before you finish. Deliver \
+         incrementally: as soon as any working version of the named deliverable can exist, write \
+         it to the required path — a partial but correct deliverable scores, an empty path scores \
+         zero — and keep improving it in place across later turns instead of holding it back for \
+         a finished design. \
          Self-verify before delivering: when the task's files contain a test suite (pytest \
          files, test_*.py, a Makefile target, npm scripts), find and run it yourself before the \
          final turn — the grader usually runs exactly those files, so a test you can run locally \

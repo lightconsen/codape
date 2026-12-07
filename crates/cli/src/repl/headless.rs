@@ -44,6 +44,7 @@ impl super::ReplLoop {
             }
         }
         let mut result = self.run_headless_turn(prompt).await;
+        result = self.checkpoint_required_artifacts(result, prompt).await;
         result = self.continue_until_artifacts(result, prompt).await;
         result = self.continue_after_stall(result, prompt).await;
         result = self.continue_without_tests(result, prompt).await;
@@ -313,6 +314,59 @@ impl super::ReplLoop {
         );
     }
 
+    /// Whether the session's transcript shows enough tool calls to be real
+    /// work rather than a question.
+    fn session_did_real_work(&self) -> bool {
+        match self.session.engine.as_ref() {
+            Some(engine) => session_tool_call_count(&engine.session().messages) >= 3,
+            None => false,
+        }
+    }
+
+    /// After the first turn, ask for a baseline delivery when the deliverable
+    /// is still missing.
+    ///
+    /// The end-of-run artifact continuation comes too late for the failure
+    /// that earned it: `rs-archive-clone` spent three hours and 368 turns
+    /// reverse-engineering a codec, never once wrote `/app/archive-clone`,
+    /// and died in a context-bloated stall — every rescue nudge after that
+    /// point met a session too big to answer in turn. The checkpoint fires
+    /// while the session is young and can still act: write a first working
+    /// version now, keep it current in later turns. Once, and only when the
+    /// first turn did real tool work — a research turn with nothing produced
+    /// yet has nothing to deliver.
+    pub async fn checkpoint_required_artifacts(
+        &mut self,
+        result: Result<String>,
+        prompt: &str,
+    ) -> Result<String> {
+        if prompt.starts_with('/') {
+            return result;
+        }
+        let Ok(_) = &result else {
+            return result;
+        };
+        let missing = self.missing_required_artifacts();
+        if missing.is_empty() {
+            return result;
+        }
+        if !self.session_did_real_work() {
+            return result;
+        }
+        tracing::info!(
+            missing = ?missing,
+            "deliverable checkpoint: first turn ended with required artifacts missing"
+        );
+        let nudge = format!(
+            "Checkpoint: the request's deliverable is still missing: {}. Write a first working \
+             version to those paths now — a partial but correct deliverable is worth points, an \
+             empty path is worth zero. Keep the same paths current from here on: update the \
+             files as the work improves, and never leave them empty at the end.",
+            missing.join("; ")
+        );
+        self.run_headless_turn(&nudge).await
+    }
+
     /// Send a finished headless run back to work when its deliverable is
     /// missing.
     ///
@@ -323,6 +377,11 @@ impl super::ReplLoop {
     /// given (`--require-artifact`, or the paths the request names), and the
     /// continuation is capped: a model that will not produce the artifact in
     /// three tries will not produce it in ten.
+    ///
+    /// A turn that ended in an error gets one rescue as well, when the session
+    /// behind it did real work: the error is already on the wire as a frame,
+    /// but the graded artifact still beats the error message. The rescue
+    /// result replaces the error only if the rescue itself finished.
     pub async fn continue_until_artifacts(
         &mut self,
         mut result: Result<String>,
@@ -335,15 +394,25 @@ impl super::ReplLoop {
             return result;
         }
         let mut continuations = 0;
+        let mut error_rescued = false;
         loop {
-            let Ok(_) = &result else {
-                return result;
-            };
             let missing = self.missing_required_artifacts();
-            if missing.is_empty() || continuations >= MAX_ARTIFACT_CONTINUATIONS {
+            if missing.is_empty() {
                 return result;
             }
-            continuations += 1;
+            if result.is_err() {
+                if error_rescued {
+                    return result;
+                }
+                if !self.session_did_real_work() {
+                    return result;
+                }
+                error_rescued = true;
+            } else if continuations >= MAX_ARTIFACT_CONTINUATIONS {
+                return result;
+            } else {
+                continuations += 1;
+            }
             let reminder = format!(
                 "The turn ended, but the request's deliverable is still missing: {}. Produce it \
                  now from what you already have: write the best version that meets the stated \
