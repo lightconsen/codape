@@ -1,8 +1,8 @@
 //! Startup phases: the ordered initialization steps and their helpers.
 
-use crate::cli::Cli;
 #[cfg(feature = "enterprise")]
 use super::REMOTE_SETTINGS_TIMEOUT_MS;
+use crate::cli::Cli;
 use crate::mcp_elicitation::SessionElicitationHandler;
 use anyhow::Result;
 #[cfg(feature = "enterprise")]
