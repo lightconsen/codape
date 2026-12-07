@@ -1,0 +1,28 @@
+[package]
+name = "codape-session"
+version = "0.2.6"
+publish = false
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+homepage.workspace = true
+repository.workspace = true
+description = "The session host: assembling and driving a Codape session, apart from how it is presented"
+
+[lints]
+workspace = true
+
+[dependencies]
+codape-core = { path = "../core" }
+codape-mcp = { path = "../mcp" }
+codape-memory = { path = "../memory" }
+codape-tools = { path = "../tools" }
+
+serde_json.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+async-trait.workspace = true
+
+[dev-dependencies]
+futures.workspace = true
+tempfile.workspace = true

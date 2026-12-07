@@ -6,7 +6,6 @@
 //! and the guards that mark whether a headless or TUI session is active.
 //! Split out of the REPL monolith (§6.5).
 
-use crate::mcp_elicitation::TuiElicitationRequest;
 use anyhow::Result;
 use codape_agents::manager::AgentManager;
 use codape_core::elicitation::ElicitationHandler;
@@ -14,6 +13,7 @@ use codape_core::elicitation::{ElicitationResponse, ElicitationResult};
 use codape_core::orchestrator::BackgroundFeatureKind;
 use codape_core::types::Message;
 use codape_memory::team_memory::TeamMemorySyncService;
+use codape_session::mcp_elicitation::TuiElicitationRequest;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;

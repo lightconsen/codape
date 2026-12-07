@@ -16,6 +16,7 @@ members = [
     "crates/server",
     "crates/ui",
     "crates/events",
+    "crates/session",
     "crates/config",
     "crates/telemetry",
     "crates/cli",

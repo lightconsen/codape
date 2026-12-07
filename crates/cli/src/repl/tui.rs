@@ -3,11 +3,11 @@
 //! keys, the command palette — and the `shortcut` wrapper that resolves the
 //! user's keybindings first. Split out of the REPL monolith (6.5).
 
-use crate::mcp_elicitation::TuiElicitationRequest;
 use anyhow::Result;
 use codape_core::confirmation_bus::ConfirmationResponse;
 use codape_core::engine::{QueryEngine, TerminalReason};
 use codape_core::types::ModelId;
+use codape_session::mcp_elicitation::TuiElicitationRequest;
 
 use super::headless::{ModUiKeyAction, mod_ui_key_action};
 use super::ui_actions::{

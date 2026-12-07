@@ -7,13 +7,13 @@
 
 use std::sync::Arc;
 
-use crate::mcp_elicitation::TuiElicitationRequest;
 use crate::session_resume;
 use anyhow::Result;
 use codape_core::confirmation_bus::ConfirmationRequest;
 use codape_core::engine::{QueryEngine, TerminalReason};
 use codape_core::orchestrator::BackgroundFeatureKind;
 use codape_core::types::ToolCall;
+use codape_session::mcp_elicitation::TuiElicitationRequest;
 
 use super::headless::{MAX_AUTO_MOD_TURNS, ModDrainAction, plan_mod_drain};
 use super::session_lifecycle::{TuiActiveGuard, field_type_label};
@@ -1015,7 +1015,7 @@ impl super::ReplLoop {
                             folded: false,
             image: None,
                         });
-                        let state = crate::mcp_elicitation::McpFormState::new(form);
+                        let state = codape_session::mcp_elicitation::McpFormState::new(form);
                         ui_state.notifications.info(state.focus_hint());
                         self.mcp.pending_form = Some(state);
                     } else {

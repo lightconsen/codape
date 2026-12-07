@@ -1,7 +1,6 @@
 //! Session assembly: REPL configuration, interactive and headless runners, resume.
 
 use crate::daemon;
-use crate::mcp_elicitation::SessionElicitationHandler;
 use crate::session_resume;
 use anyhow::{Result, bail};
 #[cfg(feature = "enterprise")]
@@ -10,6 +9,7 @@ use codape_config::{
 };
 use codape_core::api_client::ApiClient;
 use codape_core::types::ModelId;
+use codape_session::mcp_elicitation::SessionElicitationHandler;
 use std::io::IsTerminal;
 use std::sync::Arc;
 
@@ -401,7 +401,7 @@ impl StartupOrchestrator {
             return;
         };
         let Some(sampling) =
-            crate::mcp_sampling::handler_from_env(client.clone_box(), model.clone())
+            codape_session::mcp_sampling::handler_from_env(client.clone_box(), model.clone())
         else {
             return;
         };
@@ -1044,7 +1044,9 @@ impl StartupOrchestrator {
             let registry = std::sync::Arc::new(registry);
             let mut dispatcher = RegistryToolDispatcher::new(
                 std::sync::Arc::clone(&registry),
-                std::sync::Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config())),
+                std::sync::Arc::new(ToolsExecutor::new(
+                    codape_session::tool_sandbox::execution_config(),
+                )),
                 ExecutionContext::Normal,
                 std::path::PathBuf::from(&cwd),
             );

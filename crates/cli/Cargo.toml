@@ -51,6 +51,7 @@ codape-workflow = { path = "../workflow" }
 codape-plugins = { path = "../plugins" }
 codape-bridge = { path = "../bridge" }
 codape-server = { path = "../server" }
+codape-session = { path = "../session" }
 codape-ui = { path = "../ui" }
 codape-config = { path = "../config" }
 notify = { version = "8", optional = true }

@@ -296,7 +296,9 @@ impl Server {
 
         let mut dispatcher = RegistryToolDispatcher::new(
             registry,
-            Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config())),
+            Arc::new(ToolsExecutor::new(
+                codape_session::tool_sandbox::execution_config(),
+            )),
             ExecutionContext::Normal,
             cwd,
         );
