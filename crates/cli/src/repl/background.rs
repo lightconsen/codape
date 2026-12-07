@@ -21,8 +21,8 @@ use codape_memory::ai_workflow;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::session_lifecycle::{BackgroundTask, BackgroundTaskResult};
 use super::ui_actions::restore_transcript_messages;
+use codape_session::session_lifecycle::{BackgroundTask, BackgroundTaskResult};
 
 impl super::ReplLoop {
     pub fn build_query_request_for_main_agent(&self) -> QueryRequest {

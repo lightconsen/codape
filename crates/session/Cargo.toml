@@ -12,6 +12,13 @@ description = "The session host: assembling and driving a Codape session, apart 
 [lints]
 workspace = true
 
+[features]
+default = ["hot-reload"]
+# The live file watcher behind `FileChanged`. It needs `notify`, so it is a
+# feature here for the same reason it is in the CLI: a caller that does not
+# want a watcher should not link one.
+hot-reload = ["dep:notify"]
+
 [dependencies]
 codape-core = { path = "../core" }
 codape-mcp = { path = "../mcp" }
@@ -23,6 +30,11 @@ codape-config = { path = "../config" }
 
 serde_json.workspace = true
 anyhow.workspace = true
+tokio-util.workspace = true
+codape-workflow = { path = "../workflow" }
+codape-mods = { path = "../mods" }
+codape-hooks = { path = "../hooks" }
+notify = { version = "8", optional = true }
 uuid.workspace = true
 tokio.workspace = true
 tracing.workspace = true

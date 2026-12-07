@@ -15,7 +15,7 @@ use codape_core::state::SessionState;
 use codape_core::types::ModelId;
 use codape_memory::DreamCheckResult;
 
-use super::session_lifecycle::MacroCommandOutcome;
+use codape_session::session_lifecycle::MacroCommandOutcome;
 
 impl super::ReplLoop {
     pub async fn execute_command(

@@ -5,16 +5,16 @@
 
 use tokio::sync::mpsc;
 
-use super::session_lifecycle::{
-    FileChangeBatch, HeadlessHookWatcher, HookFileWatcher, SnapshotJob, TranscriptSink, Writer,
-    default_settings_paths, fire_file_changed_batch,
-};
 use super::ui_actions::{
     apply_interactive_snapshot, build_interactive_snapshot, clear_permission_overlay,
     restore_transcript_messages,
 };
 use crate::session_resume;
 use codape_core::types::Message;
+use codape_session::session_lifecycle::{
+    FileChangeBatch, HeadlessHookWatcher, HookFileWatcher, SnapshotJob, TranscriptSink, Writer,
+    default_settings_paths, fire_file_changed_batch,
+};
 
 impl super::ReplLoop {
     pub fn current_session_id(&self) -> Option<String> {

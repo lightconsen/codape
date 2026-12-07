@@ -8,9 +8,11 @@ use codape_core::permissions::PermissionMode;
 use codape_core::types::ModelId;
 use std::sync::Arc;
 
-use super::session_lifecycle::{count_configured_hooks, mods_startup_line, strip_agent_hooks};
 use codape_session::engine_factory::apply_engine_flag_behaviours;
 use codape_session::runtime_tools::PluginLspDefaults;
+use codape_session::session_lifecycle::{
+    count_configured_hooks, mods_startup_line, strip_agent_hooks,
+};
 // The orchestrator builds these before the REPL loop exists and wires
 // them into the registry; keep them reachable at the `repl` path.
 impl super::ReplLoop {
