@@ -30,9 +30,6 @@ mod settings_merge;
 mod telemetry;
 mod telemetry_guards;
 
-#[cfg(test)]
-mod tests;
-
 pub(crate) use commands::sanitize_for_terminal;
 use commands::{run_gateway, run_plugin_typecheck, run_teleport_service};
 use context::{
@@ -547,3 +544,6 @@ impl StartupOrchestrator {
         Self::find_project_config_bounded(cwd, &user_file, &boundaries)
     }
 }
+
+#[cfg(test)]
+mod tests;
