@@ -99,10 +99,12 @@ the reason this file exists:
 
 | field | what straddles it |
 |---|---|
-| `mods` | `repl.rs` writes `auto_turns` and `prompts_this_turn` — the **loop guard**, host. `repl/config.rs` writes `ui_handle` and `submit_queue` — the **UI handle**, terminal. One struct, two owners. |
+| `mods` | `ModState` is two things. **Terminal:** `ui_handle` (its only caller takes `UiState` and `ModUiFocus`) and `disabled_reported` (written only by `run_tui`). **Host:** `submit_queue` and the `auto_turns` / `prompts_this_turn` guard — `headless.rs` drains the queue and runs the same `plan_mod_drain`, so neither is the terminal's. |
 | `history` | prompt history is terminal, but `commands.rs` and `background.rs` read it, so a second surface would need its own unless the reads are re-pointed |
 | `command_history` | the same value is both the session's persisted command log and the arrow-key recall buffer |
 | `ui` | terminal-owned preferences that host code reads to render the statusline |
+
+This row was wrong in the first draft, which put `submit_queue` on the terminal side because `repl/config.rs` writes it. Reading the readers instead of the writers is what settled it: `headless.rs` drains that queue and runs the same drain guard, and headless is not a terminal. The evidence beat the guess, which is the argument for gathering the field's readers before assigning it.
 
 `mods` is the clearest case and the one to do first: `ModState` is not one
 thing. Splitting it into the loop guard (host) and the UI handle (terminal) is
