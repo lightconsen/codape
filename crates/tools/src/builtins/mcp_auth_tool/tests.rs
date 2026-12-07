@@ -17,6 +17,8 @@ fn pending_flow(path: &Path, server_url: &str) -> serde_json::Value {
         .expect("a pending flow for the server")
 }
 
+use super::discovery::{discovery_candidates, issuer_matches, normalize_issuer};
+use super::pending::{load_pending, pending_path};
 use crate::context::ExecutionContext;
 use crate::tool::ToolContext;
 use std::collections::HashMap;
