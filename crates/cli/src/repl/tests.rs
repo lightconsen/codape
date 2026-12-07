@@ -17,7 +17,7 @@ use super::ui_actions::replace_mention;
 use super::ui_actions::restore_transcript_messages;
 use super::*;
 use crate::repl::runtime_tools::{
-    SessionEffects, prompt_result_command, sanitize_prompt_component,
+    SessionEffects, prompt_result_command, registry_with, sanitize_prompt_component,
 };
 use crate::repl::ui_actions::cycle_mod_ui_focus;
 use codape_agents::manager::TeammateEvent;
@@ -6703,4 +6703,64 @@ fn finishing_a_turn_clears_the_reasoning_row_too() {
         ui_state.messages.messages.iter().all(|m| !m.streaming),
         "a row is still marked streaming after the turn ended"
     );
+}
+
+/// The registry every session path starts from carries the handle-driven
+/// replacements, not the builtins they stand in for.
+///
+/// `registry_with` is the one place that baseline is assembled, and the
+/// handles are the part that has gone missing before: a served session kept
+/// its own copy of this sequence and skipped `RuntimeToolHandles::install`,
+/// so every call to one of these found no manager in `ToolContext.extra` and
+/// failed. Comment the install out of `registry_with` and this test is what
+/// should say so.
+///
+/// It executes the tool rather than asserting its name, because the name is
+/// the same either way: `install` re-registers each tool under its own name,
+/// and the replacement delegates `descriptor()`, `capabilities()` and its
+/// rule exemptions to the original. The first draft of this test compared
+/// name sets and passed against the broken version — fault injection is what
+/// caught that, which is the point of running it.
+///
+/// It asserts the builder's contract, not that the two paths produce
+/// identical registries: they do not. The REPL adds the agent, workflow and
+/// plugin-LSP tools on top, and a served session adds none.
+#[tokio::test]
+async fn the_session_baseline_carries_the_handle_driven_tools() {
+    let cwd = std::env::temp_dir();
+    let mcp_slot: McpManagerSlot = Arc::new(std::sync::RwLock::new(None));
+    let handles = RuntimeToolHandles::new(&cwd.to_string_lossy(), &mcp_slot);
+    let registry = registry_with(&handles);
+
+    let tool = registry
+        .get_tool("TeamCreate")
+        .expect("TeamCreate is missing from the session baseline");
+
+    // An empty `extra` is the state a session would be in if it never wired a
+    // manager: the builtin refuses every call, the replacement does not read
+    // `extra` at all.
+    let ctx = codape_tools::ToolContext {
+        elicit_tx: None,
+        path_verifier: None,
+        execution_context: codape_tools::ExecutionContext::Normal,
+        cwd: std::path::Path::new("/tmp"),
+        extra: Arc::new(std::collections::HashMap::new()),
+    };
+    let outcome = tool
+        .execute(
+            codape_tools::ToolInput {
+                call_id: "1".into(),
+                name: "TeamCreate".into(),
+                arguments: serde_json::json!({"name": "alpha"}),
+            },
+            ctx,
+        )
+        .await;
+
+    if let Err(error) = &outcome {
+        assert!(
+            !format!("{error:?}").contains("team manager not available in this context"),
+            "TeamCreate is the unwired builtin, not the session's replacement: {error:?}"
+        );
+    }
 }

@@ -15,7 +15,7 @@ use codape_tools::ToolRegistry;
 use std::sync::Arc;
 
 /// The tool registry a session starts from: the builtins, then the wired
-/// handles that replace the six baseline tools which need a concrete manager.
+/// handles that replace the eight builtins which need a session's manager.
 ///
 /// Every session path builds this sequence — the REPL's own session, the
 /// sub-agent factory and a served session — and they must not drift. A served
