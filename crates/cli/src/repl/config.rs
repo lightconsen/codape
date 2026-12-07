@@ -887,7 +887,7 @@ impl super::ReplLoop {
                                     );
                                     tracing::info!("{line}");
                                     eprintln!("{line}");
-                                    self.mods.ui_handle = Some(executor.ui_handle());
+                                    self.mod_ui.ui_handle = Some(executor.ui_handle());
                                     self.mods.submit_queue = executor.submit_queue();
                                     Arc::new(executor)
                                 }

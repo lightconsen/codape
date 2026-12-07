@@ -1008,7 +1008,7 @@ impl StartupOrchestrator {
         use codape_server::session::SessionEngineParts;
         use codape_tools::{
             ChromeClient, CronScheduler, ExecutionContext, RateLimiter, RegistryToolDispatcher,
-            TaskStore, ToolExecutor as ToolsExecutor, ToolRegistry, register_builtin_tools,
+            TaskStore, ToolExecutor as ToolsExecutor,
         };
 
         let env_key = std::env::var("ANTHROPIC_API_KEY").ok();
@@ -1022,10 +1022,8 @@ impl StartupOrchestrator {
         let mcp_slot: crate::repl::McpManagerSlot =
             std::sync::Arc::new(std::sync::RwLock::new(mcp_manager));
         Some(std::sync::Arc::new(move || {
-            let mut registry = ToolRegistry::new();
-            register_builtin_tools(&mut registry);
-            // Same wired baseline tools the REPL registers.
-            crate::repl::RuntimeToolHandles::new(&cwd, &mcp_slot).install(&mut registry);
+            let handles = crate::repl::RuntimeToolHandles::new(&cwd, &mcp_slot);
+            let registry = crate::repl::runtime_tools::registry_with(&handles);
 
             let config_home = codape_config::config_home();
             let session_id = uuid::Uuid::new_v4().to_string();
