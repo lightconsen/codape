@@ -95,7 +95,7 @@ pub struct SessionEffects {
 // registering these after `register_builtin_tools` swaps the unusable built-in
 // for the wired one without changing the tool set the model sees.
 
-/// The live MCP manager slot shared with [`ReplLoop`].
+/// The live MCP manager slot shared with the session loop that presents it.
 pub type McpManagerSlot = Arc<std::sync::RwLock<Option<Arc<codape_mcp::manager::McpManager>>>>;
 
 /// Shared team state for the `TeamCreate`/`TeamDelete` replacements.
