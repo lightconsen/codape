@@ -41,7 +41,6 @@ pub(crate) mod config;
 pub(crate) mod headless;
 pub(crate) mod pickers;
 pub(crate) mod run_tui;
-pub(crate) mod session_lifecycle;
 pub(crate) mod session_state;
 pub(crate) mod tui;
 pub(crate) mod ui_actions;
@@ -49,15 +48,15 @@ use codape_session::runtime_tools::{
     LspWithPluginDefaults, PluginLspDefaults, SessionEffects, WorktreeToolState,
     execute_mcp_prompt_command, prompt_command_name, registry_with, teammate_event_to_lifecycle,
 };
-use headless::{
-    append_mod_ui_block, attach_timing_to_frame, attach_usage_to_frame, unfinished_result_frame,
-    write_interrupted_result,
-};
-use session_lifecycle::{
+use codape_session::session_lifecycle::{
     BackgroundTask, BackgroundTaskResult, BetaGatedWorkflowTool, FileChangeBatch,
     HeadlessTurnGuard, HookFileWatcher, MacroCommandOutcome, TranscriptSink, TuiElicitationHandler,
     WorkflowAgentRunner, cached_org_id, configured_org_id, fire_file_changed_batch,
     org_memory_service,
+};
+use headless::{
+    append_mod_ui_block, attach_timing_to_frame, attach_usage_to_frame, unfinished_result_frame,
+    write_interrupted_result,
 };
 use ui_actions::ModUiFocus;
 use ui_actions::{
@@ -74,11 +73,11 @@ use ui_actions::{
 // them into the registry; keep them reachable at the `repl` path.
 pub(crate) use codape_session::runtime_tools::RuntimeToolHandles;
 // The tracing and orchestrator layers read these outside the REPL.
-pub(crate) use session_lifecycle::TUI_ACTIVE;
+pub(crate) use codape_session::session_lifecycle::TUI_ACTIVE;
 // Its only readers are the unix signal handler; Windows has no SIGTERM path
 // and would see the re-export as an unused import.
 #[cfg(unix)]
-pub(crate) use session_lifecycle::HEADLESS_TURN_ACTIVE;
+pub(crate) use codape_session::session_lifecycle::HEADLESS_TURN_ACTIVE;
 
 pub struct ReplLoop {
     /// Command registry.

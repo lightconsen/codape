@@ -22,6 +22,7 @@ pub mod output_ceiling;
 pub mod plugin_prefs;
 pub mod provider;
 pub mod runtime_tools;
+pub mod session_lifecycle;
 pub mod tool_sandbox;
 
 /// Serialises tests that mutate process-wide environment variables.

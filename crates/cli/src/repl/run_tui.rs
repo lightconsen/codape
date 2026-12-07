@@ -16,13 +16,13 @@ use codape_core::types::ToolCall;
 use codape_session::mcp_elicitation::TuiElicitationRequest;
 
 use super::headless::{MAX_AUTO_MOD_TURNS, ModDrainAction, plan_mod_drain};
-use super::session_lifecycle::{TuiActiveGuard, field_type_label};
 use super::ui_actions::{
     InteractiveLive, NotificationSupport, TuiKeyFlow, clear_permission_overlay, complete_plan,
     copy_transcript_to_clipboard, finish_streamed_rows, permission_activity_label,
     permission_request_args, push_activity_row, set_plan_step, show_detail_overlay,
     sync_permission_overlay,
 };
+use codape_session::session_lifecycle::{TuiActiveGuard, field_type_label};
 
 impl super::ReplLoop {
     /// Run the interactive REPL with full ratatui TUI.

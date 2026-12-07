@@ -6,6 +6,7 @@
 //! and the guards that mark whether a headless or TUI session is active.
 //! Split out of the REPL monolith (§6.5).
 
+use crate::mcp_elicitation::TuiElicitationRequest;
 use anyhow::Result;
 use codape_agents::manager::AgentManager;
 use codape_core::elicitation::ElicitationHandler;
@@ -13,7 +14,6 @@ use codape_core::elicitation::{ElicitationResponse, ElicitationResult};
 use codape_core::orchestrator::BackgroundFeatureKind;
 use codape_core::types::Message;
 use codape_memory::team_memory::TeamMemorySyncService;
-use codape_session::mcp_elicitation::TuiElicitationRequest;
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
@@ -195,10 +195,11 @@ impl codape_workflow::AgentRunner for WorkflowAgentRunner {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// The Workflow tool, with its enablement decided per call.
 ///
-/// `--betas` is applied in [`ReplLoop::apply_cli_config`], after
-/// [`ReplLoop::with_engine`] has built and shared the tool registry. The
+/// `--betas` is applied in `ReplLoop::apply_cli_config`, after
+/// `ReplLoop::with_engine` has built and shared the tool registry. The
 /// registry is immutable once shared, so a plain `WorkflowTool` frozen its
 /// `enabled` bit at construction and `--betas +workflow_scripts` could not
 /// reach it. This wrapper keeps the bit shared: the descriptor (what the model
@@ -610,6 +611,7 @@ pub static TUI_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::Atomic
 pub static HEADLESS_TURN_ACTIVE: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// Marks a headless turn as owning the closing frame until this is dropped.
 pub struct HeadlessTurnGuard;
 
@@ -626,6 +628,7 @@ impl Drop for HeadlessTurnGuard {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// Marks the TUI as owning the terminal until this value is dropped.
 pub struct TuiActiveGuard;
 
@@ -642,6 +645,7 @@ impl Drop for TuiActiveGuard {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// What the interactive loop asks the transcript writer to do.
 pub enum SnapshotJob {
     /// Append these messages. The caller has already checked that the file
@@ -668,6 +672,7 @@ pub fn apply_snapshot_job(
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// The thread that owns the interactive transcript's file.
 ///
 /// `persist_interactive_snapshot` used to rewrite the whole transcript on the
@@ -749,6 +754,7 @@ impl Drop for SnapshotWriter {
     }
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// The writer plus what the file is known to hold.
 pub struct TranscriptSink {
     /// The transcript directory the store points at. A cwd change makes this
@@ -765,6 +771,7 @@ pub struct TranscriptSink {
     pub inline_failed: bool,
 }
 
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// Where the jobs go. Decided once, on the first write.
 pub enum Writer {
     /// Not yet started; the first job starts the thread or falls back.

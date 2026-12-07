@@ -8,10 +8,6 @@ use super::headless::{
     MAX_MOD_PROMPTS_PER_TURN, join_verification_report, truncate_for_row,
     truncate_on_char_boundary, verification_failed, verification_prompt,
 };
-use super::session_lifecycle::{
-    SnapshotJob, SnapshotWriter, file_changed_input, org_id_from_remote_settings_json,
-};
-use super::session_lifecycle::{mods_startup_line, strip_agent_hooks};
 use super::ui_actions::control_response_from_line;
 use super::ui_actions::replace_mention;
 use super::ui_actions::restore_transcript_messages;
@@ -25,6 +21,10 @@ use codape_core::types::{Message, ToolResult, UsageSummary};
 use codape_session::runtime_tools::{
     SessionEffects, prompt_result_command, registry_with, sanitize_prompt_component,
 };
+use codape_session::session_lifecycle::{
+    SnapshotJob, SnapshotWriter, file_changed_input, org_id_from_remote_settings_json,
+};
+use codape_session::session_lifecycle::{mods_startup_line, strip_agent_hooks};
 
 // ── Verification pass ───────────────────────────────────────────────────
 
