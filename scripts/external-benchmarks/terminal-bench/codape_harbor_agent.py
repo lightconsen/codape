@@ -71,6 +71,20 @@ STREAM_PATH = f"{INSTALLED_DIR}/codape-stream.jsonl"
 EXIT_CODE_PATH = f"{INSTALLED_DIR}/codape-exit-code"
 LOCAL_BINARY_PATH = "/tmp/codape-local-binary"
 
+# The session budget a benchmark run gets. Codape's default is deliberately
+# tight for ordinary headless use ($25); at the observed burn rate of a
+# reasoning model under OpenRouter that is about 75 minutes of work, and
+# `rs-archive-clone` — a healthy 74-minute run, 146 turns, mid-probe — died
+# to it with `error_during_execution: the token budget was exhausted` and a
+# 0/57 grade. A benchmark run's real bound is Harbor's task wall clock (this
+# task allows 8 h); the cap here only exists so a runaway loop cannot bill
+# without limit. 250 covers an 8-hour run at twice the observed rate.
+BUDGET_USD = 250
+CONFIG_JSON = (
+    '{"config_version": 4, "telemetry_enabled": false, '
+    f'"max_budget_usd": {BUDGET_USD}}}'
+)
+
 DEFAULT_VERSION = "v0.2.2"
 DEFAULT_MAX_TURNS = None
 RELEASE_TARGET = "x86_64-unknown-linux-musl"
@@ -369,7 +383,15 @@ class CodapeHarborAgent(BaseInstalledAgent):
             environment,
             command=(
                 f"mkdir -p {CONFIG_DIR} {INSTALLED_DIR} && "
-                f"printf '%s\\n' '{{\"config_version\": 4, \"telemetry_enabled\": false}}' "
+                # A task image may declare `USER agent`, and Harbor then runs
+                # the agent command as that user. These directories are root's
+                # until told otherwise, and a stream redirect into a 0755
+                # root-owned directory kills the run before codape starts:
+                # `rs-archive-clone` died 0.4 s in, 0 tokens, no trajectory,
+                # because bash could not create either file. 0777 costs
+                # nothing on root-user images and saves the run otherwise.
+                f"chmod 0777 {CONFIG_DIR} {INSTALLED_DIR} && "
+                f"printf '%s\\n' '{CONFIG_JSON}' "
                 f"> {CONFIG_DIR}/settings.json"
             ),
         )

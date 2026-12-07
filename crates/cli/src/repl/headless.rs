@@ -444,9 +444,12 @@ impl super::ReplLoop {
              Before finishing: locate the task's own tests (a tests/ directory, a \
              test_*.py, a Makefile or package.json target, a runner config) and run \
              them the way the repository runs them. Fix any failure the run points at \
-             in the code — never by editing the test. If the task genuinely ships no \
-             tests, verify the deliverable with the closest equivalent you can \
-             construct and say in one line why no test suite was run.";
+             in the code — never by editing the test. If no test suite exists, do not \
+             fall back to a spot check: derive a property checklist from the task's \
+             own statement — every stated requirement becomes one assertion (row \
+             counts, uniqueness, cross-file consistency, formats, invariants the \
+             wording implies) — write each assertion as code, and run it against the \
+             deliverable now. Say in one line why no suite was run.";
         self.run_headless_turn(nudge).await
     }
 
