@@ -14,6 +14,25 @@ use codape_core::types::AgentLifecycleEvent;
 use codape_tools::ToolRegistry;
 use std::sync::Arc;
 
+/// The tool registry a session starts from: the builtins, then the wired
+/// handles that replace the six baseline tools which need a concrete manager.
+///
+/// Every session path builds this sequence — the REPL's own session, the
+/// sub-agent factory and a served session — and they must not drift. A served
+/// session that kept its own copy once omitted the handles, so every call to a
+/// handle-driven tool found nothing in `ToolContext.extra` and failed.
+///
+/// The handles are taken rather than built here on purpose: the REPL builds
+/// one set and shares its `Arc`s with the sub-agent factory, so a session and
+/// its sub-agents read the same team roster and MCP state. Rebuilding them
+/// inside this function would quietly give the two different ones.
+pub fn registry_with(handles: &RuntimeToolHandles) -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    codape_tools::register_builtin_tools(&mut registry);
+    handles.install(&mut registry);
+    registry
+}
+
 /// Session-level state that persists across turns.
 #[derive(Debug, Default)]
 pub struct SessionEffects {

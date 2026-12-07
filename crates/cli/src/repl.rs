@@ -1145,12 +1145,7 @@ impl ReplLoop {
         let agent_observable_rx = agent_manager.subscribe_all();
         let agent_manager = Arc::new(tokio::sync::Mutex::new(agent_manager));
 
-        let mut registry = ToolRegistry::new();
-        register_builtin_tools(&mut registry);
-        // Replace the six handle-driven baseline tools with implementations
-        // that own the concrete managers. The originals would find no handle
-        // in `ToolContext.extra` and fail every call.
-        runtime_handles.install(&mut registry);
+        let mut registry = runtime_tools::registry_with(&runtime_handles);
         registry.register(Arc::new(
             AgentTool::new()
                 .with_manager(Arc::clone(&agent_manager))
