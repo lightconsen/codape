@@ -11,7 +11,7 @@
 //! `plugins.<name>.enabled` / `plugins.<name>.favorite`. That is the object
 //! the plugin host already uses for per-plugin configuration
 //! (`plugins.<name>.options`), so the file gains keys rather than a second
-//! place to keep plugin state. [`codape_plugins`]' `apply_options_from_settings`
+//! place to keep plugin state. `codape_plugins`' `apply_options_from_settings`
 //! reads only `options`, so the extra keys are inert to it.
 //!
 //! Deliberately not written to the project's `.codape/settings.json`: being
@@ -90,7 +90,7 @@ impl PluginPrefs {
 /// Write one plugin's `enabled` or `favorite` bit into a settings file.
 ///
 /// The document is edited as raw JSON rather than through
-/// [`codape_config::settings::Settings`]: `plugins` is not a field of that
+/// `codape_config::settings::Settings`: `plugins` is not a field of that
 /// struct, and round-tripping the whole file through it would drop every key
 /// the struct does not carry. Written through a temporary file and renamed so
 /// a crash mid-write cannot leave a settings file the next startup reads as
