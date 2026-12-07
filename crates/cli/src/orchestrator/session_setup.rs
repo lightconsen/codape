@@ -1004,8 +1004,8 @@ impl StartupOrchestrator {
         prompt_caching: Option<bool>,
         api_key: Option<&str>,
         provider: Option<&codape_config::ProviderSettings>,
-    ) -> Option<codape_server::session::EngineFactory> {
-        use codape_server::session::SessionEngineParts;
+    ) -> Option<codape_session::engine_factory::EngineFactory> {
+        use codape_session::engine_factory::SessionEngineParts;
         use codape_tools::{
             ChromeClient, CronScheduler, ExecutionContext, RateLimiter, RegistryToolDispatcher,
             TaskStore, ToolExecutor as ToolsExecutor,

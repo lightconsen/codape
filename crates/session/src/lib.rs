@@ -13,6 +13,7 @@
 //! [`docs/surfaces.md`]: https://github.com/lightconsen/codape/blob/main/docs/surfaces.md
 //! [`docs/host.md`]: https://github.com/lightconsen/codape/blob/main/docs/host.md
 
+pub mod engine_factory;
 pub mod mcp_elicitation;
 pub mod mcp_reauth;
 pub mod mcp_sampling;

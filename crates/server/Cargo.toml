@@ -15,6 +15,7 @@ workspace = true
 [dependencies]
 codape-core = { path = "../core" }
 codape-commands = { path = "../commands" }
+codape-session = { path = "../session" }
 
 thiserror.workspace = true
 tokio.workspace = true
