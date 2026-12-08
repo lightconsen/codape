@@ -36,9 +36,10 @@ use rquickjs::object::Property;
 use rquickjs::{
     Array, Context, Ctx, Function, IntoJs, Object, Persistent, Runtime as QuickJsRuntime, Value,
 };
-use sha2::{Digest, Sha256};
 
 use crate::transform;
+#[cfg(test)]
+use sha2::{Digest, Sha256};
 
 /// Environment variable that opts the in-process runtime in.
 pub const MODS_ENV: &str = "CODAPE_MODS";
@@ -213,63 +214,25 @@ impl ModSubmitQueue {
     }
 }
 
+mod discovery;
 mod limits;
 
-pub use limits::ModLimits;
+pub use discovery::{ModInfo, ModKind, is_enabled, mods_dir};
+use discovery::{collect_mod_files, read_source, record_load_error};
+#[cfg(test)]
+use limits::parse_memory_limit;
 
-/// Whether the in-process runtime should be constructed.
-///
-/// It is off by default. `CODAPE_MODS` accepts `1`, `true`, `yes` or `on`
-/// (case-insensitive); setting `CODAPE_MODS_DIR` to a non-empty path also
-/// opts in.
-#[must_use]
-pub fn is_enabled() -> bool {
-    env_flag(MODS_ENV) || std::env::var_os(MODS_DIR_ENV).is_some_and(|value| !value.is_empty())
-}
+pub use limits::ModLimits;
 
 /// The directory mods are loaded from.
 ///
 /// `CODAPE_MODS_DIR` wins when set and non-empty; otherwise this is
 /// `config_home()/mods` (`~/.codape/mods` unless `CLAUDE_CONFIG_DIR` says
-/// otherwise).
-#[must_use]
-pub fn mods_dir() -> PathBuf {
-    std::env::var_os(MODS_DIR_ENV)
-        .filter(|value| !value.is_empty())
-        .map_or_else(|| codape_config::config_home().join("mods"), PathBuf::from)
-}
-
-fn env_flag(name: &str) -> bool {
-    std::env::var(name).is_ok_and(|value| {
-        matches!(
-            value.trim().to_ascii_lowercase().as_str(),
-            "1" | "true" | "yes" | "on"
-        )
-    })
-}
-
 /// What the runtime knows about one file in the mods directory.
 ///
 /// A report entry exists for every `.js`, `.jsx`, `.ts` and `.tsx` file found,
 /// including the ones that were skipped. `loaded` means the file evaluated,
 /// defined `register(on, options)`, and registered without error; `errors`
-/// says why a skipped file was skipped. An empty `sha256` means the file could
-/// not be read, so there were no bytes to hash.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ModInfo {
-    /// The file name, as loaded (`options.name`).
-    pub name: String,
-    /// The full path the file was read from.
-    pub path: PathBuf,
-    /// Lowercase hex SHA-256 of the **original file bytes**, before any
-    /// TypeScript/JSX transform. Informational only; see `docs/mods.md`.
-    pub sha256: String,
-    /// Whether the mod evaluated and registered.
-    pub loaded: bool,
-    /// Why the mod was skipped; empty when it loaded.
-    pub errors: Vec<String>,
-}
-
 /// One mod file to load into the worker.
 #[derive(Debug, Clone)]
 struct ModSource {
@@ -1281,15 +1244,6 @@ impl ModRuntimeBuilder {
     }
 }
 
-/// The source languages a mod file may use.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ModKind {
-    JavaScript,
-    Jsx,
-    TypeScript,
-    Tsx,
-}
-
 impl ModKind {
     /// The kind for a file extension, case-insensitively.
     fn from_extension(extension: &OsStr) -> Option<Self> {
@@ -1309,71 +1263,6 @@ impl ModKind {
     const fn needs_transform(self) -> bool {
         !matches!(self, Self::JavaScript)
     }
-}
-
-/// List the mod files directly in `path`, sorted by file name.
-fn collect_mod_files(path: &Path) -> Result<Vec<(String, PathBuf, ModKind)>, String> {
-    let mut files = Vec::new();
-    match std::fs::read_dir(path) {
-        Ok(entries) => {
-            for entry in entries {
-                let entry = entry.map_err(|error| {
-                    format!("could not read an entry in {}: {error}", path.display())
-                })?;
-                let file_path = entry.path();
-                if !file_path.is_file() {
-                    continue;
-                }
-                let Some(kind) = file_path.extension().and_then(ModKind::from_extension) else {
-                    continue;
-                };
-                let name = file_path
-                    .file_name()
-                    .and_then(OsStr::to_str)
-                    .unwrap_or("<unnamed>")
-                    .to_string();
-                files.push((name, file_path, kind));
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            tracing::debug!(dir = %path.display(), "mods directory does not exist");
-        }
-        Err(error) => {
-            return Err(format!(
-                "could not read the mods directory {}: {error}",
-                path.display()
-            ));
-        }
-    }
-    files.sort_by(|left, right| left.0.cmp(&right.0));
-    Ok(files)
-}
-
-/// Report one skipped mod once: in the log and in the runtime's error list.
-fn record_load_error(errors: &mut Vec<String>, path: &Path, error: &str) {
-    let message = format!("{}: {error}", path.display());
-    tracing::warn!("{message}");
-    errors.push(message);
-}
-
-/// Read one mod file and hash its original bytes.
-///
-/// Returns the source and the lowercase hex SHA-256 of the bytes on disk. The
-/// hash is taken before any TypeScript/JSX lowering, so it identifies the file
-/// the person installed rather than the runtime's transformed copy.
-fn read_source(path: &Path) -> Result<(String, String), String> {
-    let metadata =
-        std::fs::metadata(path).map_err(|error| format!("could not inspect the file: {error}"))?;
-    if metadata.len() > MAX_MOD_BYTES {
-        return Err(format!(
-            "the file is larger than the {MAX_MOD_BYTES}-byte limit"
-        ));
-    }
-    let bytes = std::fs::read(path).map_err(|error| format!("could not read the file: {error}"))?;
-    let sha256 = hex::encode(Sha256::digest(&bytes));
-    let source = String::from_utf8(bytes)
-        .map_err(|_| "could not read the file: the file is not valid UTF-8".to_string())?;
-    Ok((source, sha256))
 }
 
 /// Start a worker thread and wait until it has loaded the mods.

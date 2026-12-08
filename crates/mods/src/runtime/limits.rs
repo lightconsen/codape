@@ -68,7 +68,7 @@ fn configured_memory_limit() -> usize {
 ///
 /// Accepts `33554432`, `32768k`, `32m`, `1g`, and the `KiB`/`MiB`/`GiB`
 /// spellings. Returns `None` for an empty, malformed or overflowing value.
-fn parse_memory_limit(value: &str) -> Option<usize> {
+pub(super) fn parse_memory_limit(value: &str) -> Option<usize> {
     let value = value.trim().to_ascii_lowercase();
     if value.is_empty() {
         return None;
