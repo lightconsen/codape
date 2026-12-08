@@ -17,6 +17,7 @@ use codape_agents::manager::TeammateEvent;
 use codape_core::api_client::{ApiError, ApiResponse, StreamEvent};
 use codape_core::tool_executor::{ToolDispatchOutcome, ToolExecutor as CoreToolExecutor, ToolInfo};
 use codape_core::types::AgentLifecycleEvent;
+use codape_core::types::running_status;
 use codape_core::types::{Message, ToolResult, UsageSummary};
 use codape_session::runtime_tools::{
     SessionEffects, prompt_result_command, registry_with, sanitize_prompt_component,
