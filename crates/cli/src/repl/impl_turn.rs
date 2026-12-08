@@ -424,7 +424,7 @@ impl ReplLoop {
     }
 
     fn clear_tui_session(&mut self, ui_state: &mut codape_ui::state::UiState, message: String) {
-        let prior_session_id = self.current_session_id();
+        let prior_session_id = self.host.current_session_id();
         self.history.clear();
         ui_state.messages = codape_ui::message_list::MessageView::new(1000);
         ui_state.overlays.clear();
@@ -446,7 +446,8 @@ impl ReplLoop {
             folded: false,
             image: None,
         });
-        self.clear_interactive_snapshot(prior_session_id.as_deref());
+        self.host
+            .clear_interactive_snapshot(prior_session_id.as_deref());
     }
 
     /// Execute piped commands: split on `|`, run sequentially, pass output as pipe_input.

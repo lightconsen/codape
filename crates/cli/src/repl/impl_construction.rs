@@ -535,7 +535,8 @@ impl ReplLoop {
         let (bg_tx, bg_rx) = mpsc::unbounded_channel::<BackgroundTaskResult>();
 
         #[cfg(feature = "hot-reload")]
-        let (config_watcher, config_changed_rx) = Self::init_config_watcher(&cwd);
+        let (config_watcher, config_changed_rx) =
+            codape_session::host_structs::SessionHost::init_config_watcher(&cwd);
 
         Self {
             host: codape_session::host_structs::SessionHost {

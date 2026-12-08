@@ -990,12 +990,12 @@ fn the_transcript_writer_appends_tails_and_rewrites_after_a_shrink() {
     };
 
     // First write is a rewrite: nothing is known to exist yet.
-    repl.persist_transcript(session_id, &history(2));
+    repl.host.persist_transcript(session_id, &history(2));
     // Then two tails of one message each.
-    repl.persist_transcript(session_id, &history(3));
-    repl.persist_transcript(session_id, &history(4));
+    repl.host.persist_transcript(session_id, &history(3));
+    repl.host.persist_transcript(session_id, &history(4));
     // And a compaction that leaves one message.
-    repl.persist_transcript(session_id, &history(1));
+    repl.host.persist_transcript(session_id, &history(1));
 
     // Dropping the sink joins the writer, so the queue is on disk.
     *repl.host.transcript.lock().unwrap() = None;
@@ -1020,9 +1020,9 @@ fn persisting_an_unchanged_history_writes_nothing() {
     );
     let messages = vec![Message::user("only"), Message::assistant("once")];
 
-    repl.persist_transcript("s", &messages);
-    repl.persist_transcript("s", &messages);
-    repl.persist_transcript("s", &messages);
+    repl.host.persist_transcript("s", &messages);
+    repl.host.persist_transcript("s", &messages);
+    repl.host.persist_transcript("s", &messages);
     *repl.host.transcript.lock().unwrap() = None;
 
     assert_eq!(store.read_all("s").expect("transcript reads back").len(), 2);
@@ -1100,7 +1100,9 @@ fn resume_resolution_handles_exact_unique_ambiguous_and_missing() {
     std::fs::create_dir_all(&transcripts).unwrap();
     std::fs::write(transcripts.join("sess-exact.jsonl"), "").unwrap();
     assert_eq!(
-        repl.resolve_resume_session_id(Some("sess-exact")).unwrap(),
+        repl.host
+            .resolve_resume_session_id(Some("sess-exact"))
+            .unwrap(),
         "sess-exact"
     );
 
@@ -1112,7 +1114,7 @@ fn resume_resolution_handles_exact_unique_ambiguous_and_missing() {
         &[],
     );
     assert_eq!(
-        repl.resolve_resume_session_id(Some("deploy")).unwrap(),
+        repl.host.resolve_resume_session_id(Some("deploy")).unwrap(),
         "sess-a"
     );
 
@@ -1124,6 +1126,7 @@ fn resume_resolution_handles_exact_unique_ambiguous_and_missing() {
         &[],
     );
     let error = repl
+        .host
         .resolve_resume_session_id(Some("deploy"))
         .expect_err("an ambiguous fragment must be refused");
     assert!(error.contains("matches several"), "{error}");
@@ -1134,7 +1137,8 @@ fn resume_resolution_handles_exact_unique_ambiguous_and_missing() {
 
     // No match falls through to the transcript-load error path.
     assert_eq!(
-        repl.resolve_resume_session_id(Some("nothing-matches"))
+        repl.host
+            .resolve_resume_session_id(Some("nothing-matches"))
             .unwrap(),
         "nothing-matches"
     );
@@ -2196,7 +2200,7 @@ async fn headless_without_persistence_does_not_generate_a_title() {
         "a headless run with no session store still asked for a title"
     );
     assert_eq!(
-        repl.current_session_title(),
+        repl.host.current_session_title(),
         None,
         "a title was generated that nothing can persist or read back"
     );

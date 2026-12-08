@@ -325,7 +325,8 @@ impl ReplLoop {
                     && let Some(engine) = self.host.session.engine.as_ref()
                 {
                     let session = engine.session();
-                    self.persist_transcript(&session.session_id.to_string(), &session.messages);
+                    self.host
+                        .persist_transcript(&session.session_id.to_string(), &session.messages);
                 }
             }
             _ => {}

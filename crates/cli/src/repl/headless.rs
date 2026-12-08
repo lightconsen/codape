@@ -28,7 +28,7 @@ impl super::ReplLoop {
         // Headless starts used to leave a previous session's stale "running"
         // records alone. Settle them and report on stderr: stdout carries the
         // answer (or the protocol stream) and must not gain a banner.
-        for notification in self.background_job_notifications() {
+        for notification in self.host.background_job_notifications() {
             tracing::info!("{notification}");
             eprintln!("{notification}");
         }
@@ -561,7 +561,7 @@ impl super::ReplLoop {
         // `SessionStart` is fired first: its `watchPaths` have to be known
         // before the watcher starts, and the turn's own lazy call then no-ops.
         #[cfg(feature = "hot-reload")]
-        let watcher = self.spawn_headless_file_watcher().await;
+        let watcher = self.host.spawn_headless_file_watcher().await;
 
         // Route to the QueryEngine rather than a placeholder.
         let output = self.submit_prompt(prompt, true).await;

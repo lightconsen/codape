@@ -25,7 +25,7 @@ impl ReplLoop {
         // `self` before the pre-turn drain so a mod's SessionStart UI (and any
         // other event emitted before the turn) is still framed for the host.
         let mut protocol = self.host.protocol_sink.take();
-        let session_id = self.current_session_id().unwrap_or_default();
+        let session_id = self.host.current_session_id().unwrap_or_default();
 
         let mut output = String::new();
         self.drain_events_with_sink(&mut output, &mut protocol, &session_id);

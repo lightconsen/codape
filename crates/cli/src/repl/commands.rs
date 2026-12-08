@@ -222,14 +222,16 @@ impl super::ReplLoop {
                 "resume" => {
                     // Same resolution as the TUI: exact id, unique fragment,
                     // ambiguous (list candidates), or none.
-                    let session_id =
-                        match self.resolve_resume_session_id(args.first().map(String::as_str)) {
-                            Ok(session_id) => session_id,
-                            Err(message) => {
-                                writeln!(stdout, "{message}")?;
-                                return Ok(());
-                            }
-                        };
+                    let session_id = match self
+                        .host
+                        .resolve_resume_session_id(args.first().map(String::as_str))
+                    {
+                        Ok(session_id) => session_id,
+                        Err(message) => {
+                            writeln!(stdout, "{message}")?;
+                            return Ok(());
+                        }
+                    };
                     if session_id.is_empty() {
                         writeln!(stdout, "No previous sessions found.")?;
                     } else {
