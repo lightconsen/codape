@@ -10,7 +10,8 @@ use std::time::Duration;
 use codape_core::hook_executor::{HookExecutor, HookFireResult};
 use rquickjs::{Ctx, Function, Object, Persistent, Value};
 
-use super::{Deadline, DownstreamPool, ModLimits, Request, is_gating_event, parse_ui_elements};
+use super::worker::Deadline;
+use super::{DownstreamPool, ModLimits, Request, is_gating_event, parse_ui_elements};
 
 /// Read a string property, or `None` when it is missing or not a string.
 pub(super) fn string_property(object: &Object<'_>, name: &str) -> Option<String> {
