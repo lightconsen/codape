@@ -33,8 +33,11 @@ anyhow.workspace = true
 tokio-util.workspace = true
 codape-workflow = { path = "../workflow" }
 codape-mods = { path = "../mods" }
+codape-plugins = { path = "../plugins" }
+codape-artifacts = { path = "../artifacts" }
 codape-hooks = { path = "../hooks" }
 notify = { version = "8", optional = true }
+libc.workspace = true
 uuid.workspace = true
 tokio.workspace = true
 tracing.workspace = true

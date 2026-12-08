@@ -88,7 +88,7 @@ impl super::ReplLoop {
         // Plugin monitors are persistent watch scripts: arm them with the
         // session and let the supervisor stop them when the loop ends.
         if let Some(monitors) = self.plugins.monitors.clone() {
-            match crate::plugin_monitors::PluginMonitorSupervisor::start(
+            match codape_session::plugin_monitors::PluginMonitorSupervisor::start(
                 &monitors,
                 std::path::Path::new(&self.cwd),
             ) {

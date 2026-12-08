@@ -14,11 +14,13 @@
 //! [`docs/host.md`]: https://github.com/lightconsen/codape/blob/main/docs/host.md
 
 pub mod engine_factory;
+pub mod host_structs;
 pub mod mcp_elicitation;
 pub mod mcp_reauth;
 pub mod mcp_sampling;
 pub mod memory_tools;
 pub mod output_ceiling;
+pub mod plugin_monitors;
 pub mod plugin_prefs;
 pub mod provider;
 pub mod runtime_tools;

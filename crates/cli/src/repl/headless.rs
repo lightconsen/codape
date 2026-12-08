@@ -35,7 +35,7 @@ impl super::ReplLoop {
             eprintln!("{notification}");
         }
         if let Some(monitors) = self.plugins.monitors.clone() {
-            match crate::plugin_monitors::PluginMonitorSupervisor::start(
+            match codape_session::plugin_monitors::PluginMonitorSupervisor::start(
                 &monitors,
                 std::path::Path::new(&self.cwd),
             ) {

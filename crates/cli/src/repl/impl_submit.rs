@@ -170,7 +170,7 @@ impl ReplLoop {
                 }
                 let _ = crate::daemon::remove_pid_file();
                 let _ = crate::recovery::remove(&cwd_for_signal);
-                crate::plugin_monitors::terminate_all_monitors();
+                codape_session::plugin_monitors::terminate_all_monitors();
                 std::process::exit(128 + 15);
             }
             Some(event) = async {

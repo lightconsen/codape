@@ -2,7 +2,7 @@
 
 use crate::session_resume;
 use anyhow::Result;
-use codape_agents::manager::{AgentManager, AgentSubscription, ParentContextSnapshot};
+use codape_agents::manager::{AgentManager, ParentContextSnapshot};
 use codape_commands::registry::{CommandContext, CommandRegistry, CommandResult, SlashCommand};
 use codape_commands::{CommandHistory, MacroRegistry};
 use codape_core::api_client::ApiClient;
@@ -17,6 +17,15 @@ use codape_core::state::SessionState;
 use codape_core::tool_executor::ToolExecutor as _;
 use codape_core::types::ModelId;
 use codape_core::types::{EngineEvent, ToolCall};
+/// The session state the loop holds, now defined in `codape-session`.
+///
+/// Re-exported at the `repl` path because the slice files reach them through
+/// `use super::*`, and because keeping the name here is what lets the host
+/// extraction proceed one struct at a time rather than all at once.
+pub(crate) use codape_session::host_structs::{
+    AgentRuntime, ArtifactPublishing, BackgroundWork, HookState, McpState, MemoryState, ModState,
+    ModelSettings, PluginState, SessionHandles, SessionOptions, SessionPermissions, ToolActivity,
+};
 use codape_session::{mcp_elicitation, memory_tools, output_ceiling, tool_sandbox};
 use mcp_elicitation::{SessionElicitationHandler, TuiElicitationRequest};
 
@@ -60,8 +69,8 @@ use codape_session::runtime_tools::{
     execute_mcp_prompt_command, prompt_command_name, registry_with, teammate_event_to_lifecycle,
 };
 use codape_session::session_lifecycle::{
-    BackgroundTask, BackgroundTaskResult, BetaGatedWorkflowTool, FileChangeBatch,
-    HeadlessTurnGuard, HookFileWatcher, MacroCommandOutcome, TranscriptSink, TuiElicitationHandler,
+    BackgroundTaskResult, BetaGatedWorkflowTool, FileChangeBatch, HeadlessTurnGuard,
+    HookFileWatcher, MacroCommandOutcome, TranscriptSink, TuiElicitationHandler,
     WorkflowAgentRunner, cached_org_id, configured_org_id, fire_file_changed_batch,
     org_memory_service,
 };
@@ -256,153 +265,6 @@ impl ShellResults {
     }
 }
 
-/// In-flight tool calls, so the activity rows can report duration and labels.
-struct ToolActivity {
-    /// In-flight tool calls, keyed by call id, for duration/success events.
-    starts: std::collections::HashMap<String, (String, std::time::Instant)>,
-    /// Model-written labels from `ToolUseSummary`, keyed by tool-call id.
-    ///
-    /// `ToolCallStart` consumes the entry so the activity row shows the
-    /// summary the engine produced under `tool_use_summaries`; when the flag
-    /// is off the map stays empty and the start event's own label is used.
-    use_summaries: std::collections::HashMap<String, String>,
-    /// Names of in-flight tool calls, keyed by call id, so a failure can say
-    /// *which* tool failed. `ToolCallEnd` carries only the result.
-    names: std::collections::HashMap<String, String>,
-    /// Session usage at the end of the previous turn, for per-turn deltas.
-    last_usage: codape_core::types::UsageSummary,
-}
-
-/// Shell and agent work running off the turn's critical path.
-struct BackgroundWork {
-    /// Active background tasks (observable + cancelable).
-    tasks: Vec<BackgroundTask>,
-    /// Sender for background task results back to the UI thread.
-    results_tx: Option<mpsc::UnboundedSender<BackgroundTaskResult>>,
-    /// Receiver for background task results.
-    results_rx: Option<mpsc::UnboundedReceiver<BackgroundTaskResult>>,
-}
-
-/// The tool dispatcher and the sub-agent handles built on top of it.
-struct AgentRuntime {
-    /// Primary tool executor (stored so plugin fallback can be layered on top).
-    _primary_executor: Option<Arc<dyn codape_core::tool_executor::ToolExecutor + Send + Sync>>,
-    /// Dispatcher reference for setting per-turn state (e.g., elicitation channel).
-    dispatcher: Option<Arc<RegistryToolDispatcher>>,
-    /// Sub-agent lifecycle manager shared with the registered Agent tool.
-    manager: Option<Arc<tokio::sync::Mutex<AgentManager>>>,
-    /// Parent conversation snapshot read by the Agent tool when it forks a
-    /// sub-agent. Updated immediately before each turn so a spawn reuses the
-    /// conversation as it was when the turn started.
-    parent_snapshot: Arc<std::sync::Mutex<Option<ParentContextSnapshot>>>,
-    /// Filtered broadcast subscription used to observe sub-agent events
-    /// directly (as opposed to lifecycle events forwarded through the parent
-    /// engine bus).
-    observable_rx: Option<AgentSubscription>,
-    /// The agents a person pinned to the top of the roster, in pin order.
-    ///
-    /// Held here rather than in the manager because it is a display
-    /// preference about this session's list, not a fact about the agent's
-    /// life: the manager would have to grow a field it does not use, and a
-    /// pinned agent that ends is still the one being watched.
-    pinned_agents: Vec<String>,
-    /// Names given to agents for the rest of the session, by task id.
-    ///
-    /// The roster's label only: the id is what the engine, the logs and every
-    /// `/agents` subcommand address the agent by, and a rename that replaced
-    /// it would rename the agent out of reach of them all.
-    agent_names: std::collections::HashMap<String, String>,
-    /// Groups agents were filed under, by task id.
-    agent_groups: std::collections::HashMap<String, String>,
-}
-
-/// The artifact server, kept alive for the session, and where it writes.
-struct ArtifactPublishing {
-    /// The server artifacts are published to, kept alive for the session.
-    ///
-    /// Dropping it would leave the model publishing pages nobody can open.
-    server: Option<codape_artifacts::ArtifactServer>,
-    /// Where artifacts are stored, when it is not the default location.
-    store_root: Option<std::path::PathBuf>,
-}
-
-/// The engine and everything the CLI talks to it through.
-struct SessionHandles {
-    /// QueryEngine for processing user queries (14.1 wired).
-    engine: Option<QueryEngine>,
-    /// Event receiver for streaming output.
-    event_rx: Option<mpsc::UnboundedReceiver<EngineEvent>>,
-    /// Session-level effects from commands.
-    effects: SessionEffects,
-    /// API client for orchestrator side-queries (title, permission explain, etc.).
-    api_client: Option<Box<dyn ApiClient>>,
-    /// Orchestrator for routing AI calls through product-level entry points.
-    orchestrator: Option<codape_core::orchestrator::Orchestrator>,
-}
-
-/// Session-shaping flags from the command line, resolved into feature flags.
-struct SessionOptions {
-    /// Disable session persistence (--no-session-persistence).
-    no_persistence: bool,
-    /// Disable slash commands (--disable-slash-commands).
-    no_slash_commands: bool,
-    /// JSON schema for structured output (--json-schema).
-    json_schema: Option<String>,
-    /// Maximum budget in USD for this session (--max-budget-usd).
-    max_budget_usd: Option<f64>,
-    /// Maximum number of turns (--max-turns).
-    max_turns: Option<u32>,
-    /// Wall-clock budget for the run (--time-budget), and when it started.
-    time_budget: Option<(std::time::Instant, std::time::Duration)>,
-    /// Paths the request requires as output (--require-artifact). A headless
-    /// turn that ends without them is continued.
-    require_artifacts: Vec<std::path::PathBuf>,
-    /// Whether a headless run reviews its own working-tree diff before it
-    /// reports (--verify-on-finish).
-    verify_on_finish: bool,
-    /// Whether stream-json tool-call frames carry the call's own input
-    /// (--verbose-tool-input).
-    verbose_tool_input: bool,
-    /// Replay user messages from previous session (--replay-user-messages).
-    replay_user_messages: bool,
-    /// Include partial messages in context (--include-partial-messages).
-    include_partial_messages: bool,
-    /// Beta features enabled (--betas).
-    betas: Vec<String>,
-    /// Feature flags resolved for this session: the environment plus
-    /// `--betas` overrides.
-    feature_flags: codape_config::flags::FeatureFlags,
-    /// Capabilities derived from [`Self::feature_flags`].
-    capabilities: codape_config::flags::CapabilitySet,
-    /// Settings-file context-window overrides, layered into the engine's
-    /// resolver together with the environment, client data, and experiments.
-    context_window_settings: codape_core::types::ContextWindowOverrides,
-    /// Pull-request context fetched for `--from-pr`.
-    pr_context: Option<String>,
-    /// Chrome integration enabled (--chrome / --no-chrome).
-    chrome_enabled: bool,
-    /// Agent to use (--agent).
-    agent: Option<String>,
-    /// Worktree mode (--worktree).
-    worktree: bool,
-    /// Fork from session ID (--fork-session).
-    fork_session: Option<String>,
-    /// Load context from PR URL (--from-pr).
-    from_pr: Option<String>,
-    /// Session name for transcript naming (--name).
-    session_name: Option<String>,
-    /// Additional directories to include in context (--add-dir).
-    add_dir: Vec<String>,
-    /// Input format for non-interactive mode (--input-format).
-    input_format: String,
-    /// Tmux integration (--tmux).
-    tmux_enabled: bool,
-    /// Debug file path (--debug-file).
-    debug_file: Option<std::path::PathBuf>,
-    /// Session id to resume into the current interactive loop.
-    resume_session: Option<String>,
-}
-
 /// Terminal preferences: keybindings, theme and the elapsed-time clock.
 struct UiPreferences {
     /// When the current query started (for elapsed-time display).
@@ -440,128 +302,6 @@ struct UiPreferences {
     keybinding_sources: Vec<std::path::PathBuf>,
 }
 
-/// Which model to call, how much it may emit, and whether it was chosen.
-struct ModelSettings {
-    /// Current model.
-    current: ModelId,
-    /// Model to retry with once when the primary model is unavailable
-    /// (`--fallback-model`).
-    fallback_model: Option<ModelId>,
-    /// Maximum output tokens per provider request.
-    ///
-    /// A named custom agent may set this; `CODAPE_MAX_TOKENS` may set it too.
-    /// The definition wins, because it was written for this session while the
-    /// variable is ambient. [`Self::max_tokens_from_agent`] records which
-    /// happened, so the environment is not applied over a definition that
-    /// happens to equal the default.
-    max_tokens: u32,
-    /// True when a named agent definition supplied [`Self::max_tokens`].
-    max_tokens_from_agent: bool,
-    /// The reasoning effort later requests carry.
-    reasoning_effort: Option<codape_core::api_client::ReasoningEffort>,
-    /// True when `--model` was given. A named custom agent's `model` must not
-    /// override an explicitly chosen session model.
-    explicit_model_override: bool,
-}
-
-/// What the active plugins contributed: agents, themes, LSP servers and so on.
-struct PluginState {
-    /// Agent definitions contributed by active plugins.
-    agents: Vec<(String, serde_json::Value)>,
-    /// Named workflow scripts contributed by plugins (shared with the tool).
-    workflows: Option<Arc<std::sync::RwLock<std::collections::HashMap<String, String>>>>,
-    /// Plugin themes, as `(name, theme JSON)`.
-    themes: Vec<(String, serde_json::Value)>,
-    /// Plugin output styles, as `(name, style document)`.
-    output_styles: Vec<(String, serde_json::Value)>,
-    /// Plugin monitor declarations, started with the session.
-    monitors: Option<serde_json::Value>,
-    /// The running monitor supervisor, when any monitor was armed.
-    supervisor: Option<crate::plugin_monitors::PluginMonitorSupervisor>,
-    /// Plugin LSP server configurations, as `(name, config)`.
-    lsp_servers: Vec<(String, serde_json::Value)>,
-    /// Default the `LSP` tool applies when a call names no server.
-    lsp_defaults: Arc<std::sync::RwLock<Option<PluginLspDefaults>>>,
-    /// Plugin channels, types, binaries and experimental data, for `/plugin`.
-    other_components: Vec<(String, Vec<String>)>,
-    /// Plugin manager for dynamic plugin commands and tools.
-    manager: Option<Arc<codape_plugins::plugins::PluginManager>>,
-}
-
-/// How tool calls are approved for this session.
-struct SessionPermissions {
-    /// Whether a headless turn negotiates tool approvals over stdin.
-    ///
-    /// Enabled only when the host can answer (see
-    /// [`with_headless_permission_control`](ReplLoop::with_headless_permission_control)):
-    /// a `can_use_tool` request goes out on the protocol sink and a
-    /// `control_response` line is read from stdin. When this is off, an `Ask`
-    /// keeps the pre-existing headless behaviour (the tool does not run).
-    headless_control: bool,
-    /// Pending destructive command awaiting confirmation.
-    pending_destructive_cmd: Option<(String, Vec<String>)>,
-    /// A `!` command waiting for the person to approve running it.
-    ///
-    /// A `!` line is a shell command, not a prompt, so it goes through the
-    /// same permission decision a `Bash` tool call would — an ask rule, plan
-    /// mode, or a dangerous-command default must not be bypassed just because
-    /// the command was typed at the prompt.
-    pending_shell_command: Option<String>,
-    /// Confirmation bus for interactive permission requests.
-    confirmation_bus: Option<ConfirmationBus>,
-    /// Skip permission prompts (--dangerously-skip-permissions).
-    skip: bool,
-    /// Permission mode override (--permissions).
-    mode: Option<PermissionMode>,
-    /// Settings-defined allow/deny/ask rules, installed once by
-    /// `apply_cli_config`.
-    rules: Option<codape_config::PermissionsSettings>,
-    /// Whether the rules above have already been compiled into the checker.
-    rules_installed: bool,
-}
-
-/// Lifecycle hooks: what was configured, and how many the executor runs.
-struct HookState {
-    /// Lifecycle hooks from settings, installed on the engine by
-    /// [`apply_cli_config`](ReplLoop::apply_cli_config).
-    settings: Option<serde_json::Value>,
-    /// The same hooks split by source tier, when the settings service resolved
-    /// them.
-    ///
-    /// [`settings`](HookState::settings) is the merged view kept for
-    /// compatibility. When this is present it is authoritative for
-    /// installation: managed hooks are installed as
-    /// [`HookTier::Managed`](codape_hooks::HookTier::Managed) and the core
-    /// document is installed as `Core`, so a managed hook neither loses its
-    /// position nor runs a second time through the merged document.
-    layers: Option<codape_config::settings::HookLayers>,
-    /// How many hooks the installed executor is actually running.
-    ///
-    /// `/hooks` and `/status` used to read `CommandContext.active_hooks`,
-    /// which nothing ever assigned, so they always reported zero.
-    active: usize,
-}
-
-/// Mod runtime state: the UI handle, the submit queue and the loop guard.
-struct ModState {
-    /// Messages mods queued with `$.session.submit(text)`.
-    ///
-    /// The engine never drains this queue. The turn loop takes from it at an
-    /// idle boundary and submits each message as an ordinary user turn. When
-    /// mods are not installed it stays empty.
-    ///
-    /// A driver drains this whether or not it is a terminal: `headless.rs`
-    /// does, and runs the same guard below.
-    submit_queue: codape_mods::ModSubmitQueue,
-    /// Consecutive mod-submitted turns since the last person-initiated prompt.
-    ///
-    /// The loop guard reads this through [`plan_mod_drain`]. Reset when a
-    /// person submits a prompt.
-    auto_turns: usize,
-    /// Mod messages already drained since the last person-initiated prompt.
-    prompts_this_turn: usize,
-}
-
 /// The mod contribution only a terminal presents: the handle that delivers a
 /// button press to the mod worker, and whether the breaker's notice has been
 /// shown.
@@ -579,55 +319,6 @@ struct ModUiState {
     /// Whether the person has already been told that the timeout breaker
     /// disabled mods. The breaker is sticky, so the message is shown once.
     disabled_reported: bool,
-}
-
-/// MCP servers, their prompts, and anything waiting on an answer.
-struct McpState {
-    /// The live MCP servers, filled in by `with_mcp_manager`.
-    ///
-    /// A slot rather than a plain field because the sub-agent tool factory is
-    /// built before the MCP servers are attached, and reads this when it later
-    /// builds a child registry.
-    manager: Arc<std::sync::RwLock<Option<Arc<codape_mcp::manager::McpManager>>>>,
-    /// Slash-command names already registered for discovered MCP prompts.
-    ///
-    /// The command registry is append-only, so a refresh records what it has
-    /// already added instead of registering the same prompt twice. A prompt
-    /// that disappears from a server keeps its command; invoking it fails with
-    /// that server's error.
-    prompt_commands: std::collections::HashSet<String>,
-    /// Session handler for questions MCP servers ask, when one was installed.
-    ///
-    /// The manager already holds the inbound half; the TUI needs the same
-    /// object to register its question channel, so the session keeps it too.
-    elicitation: Option<Arc<SessionElicitationHandler>>,
-    /// Pending elicitation response sender — when set, user input is treated as an answer.
-    pending_elicitation: Option<tokio::sync::oneshot::Sender<serde_json::Value>>,
-    /// The multi-field form being filled, when the pending elicitation is one.
-    ///
-    /// Kept separately from `pending_elicitation` because the TUI edits it
-    /// with navigation keys rather than reading one line of free text.
-    pending_form: Option<mcp_elicitation::McpFormState>,
-}
-
-/// Session and long-term memory, and the consolidation service behind them.
-struct MemoryState {
-    /// Session memory store for persisting session facts.
-    session_store: Option<Arc<SessionMemoryStore>>,
-    /// Long-term memory store for extracted memories.
-    long_term: Option<Arc<LongTermStore>>,
-    /// Session ID for memory operations.
-    session_id: Option<uuid::Uuid>,
-    /// Auto-dream manager for background session consolidation.
-    auto_dream: Option<Arc<AutoDream>>,
-    /// Shutdown signal for the auto-dream watcher.
-    dream_shutdown: Option<tokio::sync::oneshot::Sender<()>>,
-    /// Team memory sync service for cross-repo memory sharing.
-    team_sync: Option<Arc<TeamMemorySyncService>>,
-    /// Whether the memory tools may write. Cleared by
-    /// `--no-session-persistence`, which arrives after the tools are
-    /// registered, so the tools read it at call time.
-    writable: Arc<std::sync::atomic::AtomicBool>,
 }
 
 // Manual impl: many fields (trait objects, channels, locks) are not `Debug`,

@@ -16,7 +16,6 @@ pub mod mcp_serve;
 pub mod mcp_tokens;
 pub mod orchestrator;
 pub mod output_styles;
-pub mod plugin_monitors;
 pub mod recovery;
 pub mod repl;
 pub mod self_update;
