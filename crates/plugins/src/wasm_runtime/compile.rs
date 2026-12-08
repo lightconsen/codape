@@ -3,15 +3,19 @@
 
 use std::ffi::OsString;
 
+#[cfg(all(unix, feature = "wasm-runtime"))]
+use super::apply_compile_rlimits;
 #[cfg(target_os = "macos")]
 use super::wrap_with_macos_sandbox;
 use super::{
-    ChildKiller, INTERNAL_WASM_COMPILE_FLAG, WasmCompilerCommand, apply_compile_rlimits,
-    cache_entry_path, cache_hmac_key, compile_timeout, engine_config_hash, module_sha256,
-    read_cached_module, staging_root, store_cached_module, wait_for_compile_child,
+    ChildKiller, INTERNAL_WASM_COMPILE_FLAG, WasmCompilerCommand, cache_entry_path, cache_hmac_key,
+    compile_timeout, engine_config_hash, module_sha256, read_cached_module, staging_root,
+    store_cached_module, wait_for_compile_child,
 };
+#[cfg(any(target_os = "linux", windows))]
+use super::{WASM_COMPILE_CPU_SECONDS, WASM_COMPILE_MEMORY_BYTES};
 #[cfg(all(target_os = "linux", feature = "wasm-runtime"))]
-use super::{WASM_COMPILE_MEMORY_BYTES, wrap_with_bubblewrap, wrap_with_landlock};
+use super::{wrap_with_bubblewrap, wrap_with_landlock};
 
 /// Load the module, using the AOT cache and failing closed when no compiler is
 /// available.
