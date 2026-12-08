@@ -197,7 +197,7 @@ pub const fn landlock_in_force() -> bool {
 
 /// A Landlock ruleset built in the parent, for a child to install itself.
 ///
-/// [`SandboxHandle::prepare`] on Linux builds a ruleset like this one and then
+/// `SandboxHandle::prepare` on Linux builds a ruleset like this one and then
 /// *also* installs the shell seccomp table. That table is written for shells
 /// and rejects syscalls a WASM runtime needs, so a caller that wants path
 /// confinement without the syscall allowlist — the WASM compiler helper — uses

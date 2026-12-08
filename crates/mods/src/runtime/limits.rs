@@ -7,7 +7,7 @@ use crate::{DEFAULT_MEMORY_LIMIT, MIN_MEMORY_LIMIT, MODS_MEMORY_LIMIT_ENV};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ModLimits {
-    /// Wall-clock budget for one [`ModRuntime::fire`] call.
+    /// Wall-clock budget for one `ModRuntime::fire` call.
     ///
     /// The budget covers the whole chain: every matching JavaScript hook and,
     /// when a hook calls `next`, the downstream (inner) executor as well.
