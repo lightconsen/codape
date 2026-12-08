@@ -33,17 +33,17 @@ impl ReplLoop {
         });
 
         let options = self.build_submit_options();
-        let mut engine = self.session.engine.take().unwrap();
-        engine.set_fallback_model(self.model.fallback_model.clone());
+        let mut engine = self.host.session.engine.take().unwrap();
+        engine.set_fallback_model(self.host.model.fallback_model.clone());
         // The engine moves into the task below, so the handle is what Ctrl+C
         // can reach: without it the key abandoned the result while the work
         // carried on.
-        self.running_query = Some(engine.interrupt_handle());
+        self.host.running_query = Some(engine.interrupt_handle());
         let (tx, rx) = tokio::sync::oneshot::channel();
         let (elicit_tx, erx) = tokio::sync::mpsc::channel(4);
         let (tui_elicit_tx, terx) = tokio::sync::mpsc::channel(1);
         engine.set_elicitation_handler(Box::new(TuiElicitationHandler::new(tui_elicit_tx)));
-        if let Some(ref dispatcher) = self.agents.dispatcher {
+        if let Some(ref dispatcher) = self.host.agents.dispatcher {
             dispatcher.set_elicit_tx(Some(elicit_tx));
         }
         self.ui.query_start_time = Some(std::time::Instant::now());
@@ -70,7 +70,7 @@ impl ReplLoop {
         ui_state: &mut codape_ui::state::UiState,
         phase: &mut InteractivePhase,
     ) {
-        if let Some(bus) = self.permissions.confirmation_bus.as_ref() {
+        if let Some(bus) = self.host.permissions.confirmation_bus.as_ref() {
             let _ = bus.respond(&request.id, response).await;
         }
 
@@ -126,7 +126,7 @@ impl ReplLoop {
     ) {
         // Tell the engine to stop before letting go of its result: the turn is
         // abandoned *and* ended.
-        if let Some(handle) = self.running_query.take() {
+        if let Some(handle) = self.host.running_query.take() {
             handle.interrupt();
         }
         *thinking = false;
@@ -139,8 +139,8 @@ impl ReplLoop {
         let _ = query_done_rx;
         *elicit_rx = None;
         *tui_elicit_rx = None;
-        self.mcp.pending_elicitation = None;
-        self.mcp.pending_form = None;
+        self.host.mcp.pending_elicitation = None;
+        self.host.mcp.pending_form = None;
         clear_permission_overlay(ui_state);
         if let Some(last) = ui_state.messages.messages.iter_mut().rev().find(|msg| {
             msg.role == codape_ui::message_list::MessageRole::Assistant && msg.streaming
@@ -154,7 +154,7 @@ impl ReplLoop {
         // stream: left streaming, it keeps drawing dim, which reads as "still
         // arriving".
         finish_streamed_rows(ui_state);
-        if let Some(ref dispatcher) = self.agents.dispatcher {
+        if let Some(ref dispatcher) = self.host.agents.dispatcher {
             dispatcher.set_elicit_tx(None);
         }
     }
@@ -253,7 +253,7 @@ impl ReplLoop {
             return;
         }
         let ctx = self.build_context();
-        let result = self.commands.execute(cmd_name, &ctx, args);
+        let result = self.host.commands.execute(cmd_name, &ctx, args);
         self.sync_command_state(cmd_name, &result);
         if cmd_name == "theme"
             && result.state_changed
@@ -273,7 +273,7 @@ impl ReplLoop {
             }
         }
 
-        if cmd_name == "clear" && self.commands.find("clear").is_some() {
+        if cmd_name == "clear" && self.host.commands.find("clear").is_some() {
             // Whatever the registry said about the message count, the session
             // is cleared here, and the message says that rather than echoing
             // how empty it already was.
@@ -303,19 +303,21 @@ impl ReplLoop {
     /// archive must not freeze the frame that is drawing the spinner. The
     /// result arrives through the same channel a `!` command uses.
     pub(super) fn spawn_deferred_work(&mut self) {
-        let Some(deferred) = self.pending_deferred.take() else {
+        let Some(deferred) = self.host.pending_deferred.take() else {
             return;
         };
-        let cwd = self.cwd.clone();
+        let cwd = self.host.cwd.clone();
         let tx = self.shell_results.tx.clone();
         // `/hooks test` needs the installed executor, which the task cannot
         // borrow from the loop. Both are captured now, before the spawn.
         let hook_executor = self
+            .host
             .session
             .engine
             .as_ref()
             .map(codape_core::QueryEngine::hook_executor);
         let session_id = self
+            .host
             .session
             .engine
             .as_ref()
@@ -385,22 +387,23 @@ impl ReplLoop {
     /// into exactly that: only the interactive one cleared anything.
     pub(super) fn perform_session_clear(&mut self) -> String {
         let removed = self
+            .host
             .session
             .engine
             .as_ref()
             .map_or(0, |engine| engine.session().messages.len());
 
-        if let Some(ref mut engine) = self.session.engine {
+        if let Some(ref mut engine) = self.host.session.engine {
             let mut session = engine.session().clone();
             session.messages.clear();
             engine.set_session(session);
         }
         self.history.clear();
-        self.session.effects = SessionEffects::default();
+        self.host.session.effects = SessionEffects::default();
         // The todo list belongs to the conversation it was written for. A
         // cleared session that kept the old rows would show a plan nothing in
         // the transcript refers to.
-        if let Some(dispatcher) = self.agents.dispatcher.as_deref() {
+        if let Some(dispatcher) = self.host.agents.dispatcher.as_deref() {
             dispatcher.todo_store().clear();
         }
 
@@ -467,7 +470,7 @@ impl ReplLoop {
             let mut ctx = self.build_context();
             ctx.pipe_input = pipe_input;
 
-            let result = self.commands.execute(cmd_name, &ctx, &args);
+            let result = self.host.commands.execute(cmd_name, &ctx, &args);
             self.sync_command_state(cmd_name, &result);
             outputs.push(result.output.clone());
             pipe_input = Some(result.output);
@@ -503,7 +506,7 @@ impl ReplLoop {
                 self.refresh_mcp_prompt_commands();
             }
             let ctx = self.build_context();
-            let result = self.commands.execute(cmd_name, &ctx, &args);
+            let result = self.host.commands.execute(cmd_name, &ctx, &args);
             self.sync_command_state(cmd_name, &result);
             ui_state.messages.push(codape_ui::message_list::Message {
                 role: if result.scrollable {
@@ -541,7 +544,7 @@ impl ReplLoop {
     ///
     /// Returns `(messages_removed, files_restored, created_files_removed)`.
     pub(super) fn perform_rewind(&mut self, n: usize) -> Result<(usize, usize, usize), String> {
-        let Some(engine) = self.session.engine.as_mut() else {
+        let Some(engine) = self.host.session.engine.as_mut() else {
             return Err("No engine configured.".to_string());
         };
         let mut session = engine.session().clone();
@@ -576,10 +579,11 @@ impl ReplLoop {
             self.history.truncate(n);
         }
 
-        let (restored, removed_files) = self.checkpoint_store.as_ref().map_or((0, 0), |store| {
-            let report = store.restore(&undone_call_ids);
-            (report.restored.len(), report.removed.len())
-        });
+        let (restored, removed_files) =
+            self.host.checkpoint_store.as_ref().map_or((0, 0), |store| {
+                let report = store.restore(&undone_call_ids);
+                (report.restored.len(), report.removed.len())
+            });
         Ok((removed, restored, removed_files))
     }
 }

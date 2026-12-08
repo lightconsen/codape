@@ -22,7 +22,7 @@ impl super::ReplLoop {
     /// A failure to serve is logged by [`Self::start_artifact_serving`] and
     /// does not stop the turn.
     pub async fn run_headless(&mut self, prompt: &str) -> Result<String> {
-        if let Some(error) = self.setup_error.as_deref() {
+        if let Some(error) = self.host.setup_error.as_deref() {
             return Err(anyhow::anyhow!("{error}"));
         }
 
@@ -34,12 +34,12 @@ impl super::ReplLoop {
             tracing::info!("{notification}");
             eprintln!("{notification}");
         }
-        if let Some(monitors) = self.plugins.monitors.clone() {
+        if let Some(monitors) = self.host.plugins.monitors.clone() {
             match codape_session::plugin_monitors::PluginMonitorSupervisor::start(
                 &monitors,
-                std::path::Path::new(&self.cwd),
+                std::path::Path::new(&self.host.cwd),
             ) {
-                Ok(supervisor) => self.plugins.supervisor = Some(supervisor),
+                Ok(supervisor) => self.host.plugins.supervisor = Some(supervisor),
                 Err(error) => tracing::warn!(%error, "plugin monitors were not started"),
             }
         }
@@ -58,11 +58,11 @@ impl super::ReplLoop {
             let mut output = first.clone();
             let mut failure = None;
             let mut pending: std::collections::VecDeque<String> =
-                self.mods.submit_queue.take().into();
+                self.host.mods.submit_queue.take().into();
             let mut auto_turns = 0usize;
             let mut submitted = 0usize;
             loop {
-                pending.extend(self.mods.submit_queue.take());
+                pending.extend(self.host.mods.submit_queue.take());
                 let mut submissions = Vec::new();
                 for action in plan_mod_drain(&mut pending, auto_turns, submitted) {
                     match action {
@@ -109,7 +109,7 @@ impl super::ReplLoop {
         // tree back against the task and repair once if the review finds a
         // problem. A run that already failed stays failed: there is nothing
         // to review, and its error is the result.
-        if self.options.verify_on_finish && result.is_ok() {
+        if self.host.options.verify_on_finish && result.is_ok() {
             let answer = result.unwrap_or_default();
             match self.run_verification_pass(prompt).await {
                 Ok(report) => result = Ok(join_verification_report(&answer, &report)),
@@ -128,7 +128,7 @@ impl super::ReplLoop {
         // turn, so a session record is written here rather than from the
         // command that happened to end it. The engine latches, so the
         // interactive exit path and an interrupt cannot fire it a second time.
-        if let Some(engine) = self.session.engine.as_ref() {
+        if let Some(engine) = self.host.session.engine.as_ref() {
             let reason = if result.is_ok() { "completed" } else { "error" };
             engine.fire_session_end_hook(reason).await;
         }
@@ -137,7 +137,7 @@ impl super::ReplLoop {
         // sessions could not be resumed or found by `/resume`. Persist what
         // the turn produced; slash-command-only runs are covered too.
         self.persist_headless_session();
-        if let Some(mut supervisor) = self.plugins.supervisor.take() {
+        if let Some(mut supervisor) = self.host.plugins.supervisor.take() {
             supervisor.stop().await;
         }
         self.stop_artifact_serving().await;
@@ -215,7 +215,7 @@ impl super::ReplLoop {
         // (`diff.<driver>.textconv` can point anywhere); `-c
         // safe.directory=<cwd>` keeps the container-checkout read working
         // without the wildcard's blanket waiver.
-        let safe = format!("safe.directory={}", self.cwd);
+        let safe = format!("safe.directory={}", self.host.cwd);
         let runs: [(&str, Vec<&str>); 3] = [
             (
                 "git status --porcelain",
@@ -241,7 +241,7 @@ impl super::ReplLoop {
         for (label, args) in runs {
             let output = match codape_core::git_hardening::git_command()
                 .args(&args)
-                .current_dir(&self.cwd)
+                .current_dir(&self.host.cwd)
                 .output()
             {
                 Ok(output) => output,
@@ -276,10 +276,10 @@ impl super::ReplLoop {
 
     /// Write the transcript and index entry for a headless session.
     pub fn persist_headless_session(&self) {
-        if self.options.no_persistence {
+        if self.host.options.no_persistence {
             return;
         }
-        let Some(engine) = self.session.engine.as_ref() else {
+        let Some(engine) = self.host.session.engine.as_ref() else {
             return;
         };
         let session = engine.session();
@@ -288,20 +288,20 @@ impl super::ReplLoop {
         }
         let session_id = session.session_id.to_string();
         let store = codape_memory::transcript::TranscriptStore::new(
-            session_resume::transcript_dir(&self.cwd),
+            session_resume::transcript_dir(&self.host.cwd),
         );
         if let Err(error) = store.rewrite(&session_id, &session.messages) {
             tracing::warn!(%error, "headless transcript was not written");
             return;
         }
         session_resume::index_saved_session(
-            &self.cwd,
+            &self.host.cwd,
             &session_id,
             session.title.as_deref(),
             &session.messages,
         );
         session_resume::index_session_usage(
-            &self.cwd,
+            &self.host.cwd,
             &session_id,
             session.cost_usd,
             i64::try_from(
@@ -317,7 +317,7 @@ impl super::ReplLoop {
     /// Whether the session's transcript shows enough tool calls to be real
     /// work rather than a question.
     fn session_did_real_work(&self) -> bool {
-        match self.session.engine.as_ref() {
+        match self.host.session.engine.as_ref() {
             Some(engine) => session_tool_call_count(&engine.session().messages) >= 3,
             None => false,
         }
@@ -447,11 +447,11 @@ impl super::ReplLoop {
         if prompt.starts_with('/') {
             return result;
         }
-        if !Self::terminal_is_a_stall(self.last_terminal.as_ref()) {
-            self.last_terminal = None;
+        if !Self::terminal_is_a_stall(self.host.last_terminal.as_ref()) {
+            self.host.last_terminal = None;
             return result;
         }
-        self.last_terminal = None;
+        self.host.last_terminal = None;
         tracing::info!(
             "headless turn ended with no output after a productive run; re-submitting once"
         );
@@ -501,7 +501,7 @@ impl super::ReplLoop {
         let Ok(_) = &result else {
             return result;
         };
-        let needs_nudge = match self.session.engine.as_ref() {
+        let needs_nudge = match self.host.session.engine.as_ref() {
             Some(engine) => session_needs_test_nudge(&engine.session().messages),
             None => false,
         };
@@ -535,8 +535,8 @@ impl super::ReplLoop {
             // template for a turn. Running it and stopping would print the
             // expansion and never ask the model, which is the one thing the
             // file exists to do.
-            if let Some(expanded) = self.session.effects.pending_submit_prompt.take() {
-                if self.session.engine.is_none() {
+            if let Some(expanded) = self.host.session.effects.pending_submit_prompt.take() {
+                if self.host.session.engine.is_none() {
                     return Err(anyhow::anyhow!(
                         "No QueryEngine configured. Set ANTHROPIC_API_KEY or run `codape --api-key <key>`"
                     ));
@@ -552,7 +552,7 @@ impl super::ReplLoop {
             return Ok(String::from_utf8_lossy(&buffer).into_owned());
         }
 
-        if self.session.engine.is_none() {
+        if self.host.session.engine.is_none() {
             return Err(anyhow::anyhow!(
                 "No QueryEngine configured. Set ANTHROPIC_API_KEY or run `codape --api-key <key>`"
             ));
@@ -606,8 +606,9 @@ impl super::ReplLoop {
         session_id: &str,
     ) {
         // Collect first: recording needs `&mut self`, while the receiver
-        // borrows `self.session.event_rx`.
+        // borrows `self.host.session.event_rx`.
         let events: Vec<EngineEvent> = self
+            .host
             .session
             .event_rx
             .as_mut()
@@ -617,7 +618,7 @@ impl super::ReplLoop {
             self.record_engine_event_telemetry(&event);
             if let Some(sink) = protocol.as_mut()
                 && let Some(frame) =
-                    protocol_frame(&event, session_id, self.options.verbose_tool_input)
+                    protocol_frame(&event, session_id, self.host.options.verbose_tool_input)
                 && let Err(error) = sink.emit(&frame)
             {
                 tracing::warn!("could not write a protocol frame: {error}");

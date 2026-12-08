@@ -46,7 +46,7 @@ impl super::ReplLoop {
         // A configuration failure that happened during `apply_cli_config`
         // (`--betas` typo, `--from-pr` fetch, `--worktree`) must stop the
         // interactive path too, not only the headless one.
-        if let Some(error) = self.setup_error.as_deref() {
+        if let Some(error) = self.host.setup_error.as_deref() {
             return Err(anyhow::anyhow!("{error}"));
         }
 
@@ -87,23 +87,24 @@ impl super::ReplLoop {
         self.apply_startup_theme(&mut ui_state);
         // Plugin monitors are persistent watch scripts: arm them with the
         // session and let the supervisor stop them when the loop ends.
-        if let Some(monitors) = self.plugins.monitors.clone() {
+        if let Some(monitors) = self.host.plugins.monitors.clone() {
             match codape_session::plugin_monitors::PluginMonitorSupervisor::start(
                 &monitors,
-                std::path::Path::new(&self.cwd),
+                std::path::Path::new(&self.host.cwd),
             ) {
                 Ok(supervisor) => {
                     tracing::info!(count = supervisor.running(), "plugin monitors armed");
-                    self.plugins.supervisor = Some(supervisor);
+                    self.host.plugins.supervisor = Some(supervisor);
                 }
                 Err(error) => tracing::warn!(%error, "plugin monitors were not started"),
             }
         }
-        let mut confirmation_rx = if let Some(bus) = self.permissions.confirmation_bus.clone() {
-            if let Some(engine) = self.session.engine.as_mut() {
+        let mut confirmation_rx = if let Some(bus) = self.host.permissions.confirmation_bus.clone()
+        {
+            if let Some(engine) = self.host.session.engine.as_mut() {
                 engine.set_confirmation_bus(bus.clone());
             }
-            if let Some(manager) = self.agents.manager.as_ref() {
+            if let Some(manager) = self.host.agents.manager.as_ref() {
                 manager.lock().await.set_confirmation_bus(bus.clone());
             }
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<ConfirmationRequest>();
@@ -122,17 +123,19 @@ impl super::ReplLoop {
         // A fresh session leaves the transcript empty; the TUI then paints its
         // welcome page (wordmark, title, provider, model, directory) instead
         // of a banner message that would scroll away with the first turn.
-        if let Some(ref engine) = self.session.engine
+        if let Some(ref engine) = self.host.session.engine
             && !engine.session().messages.is_empty()
         {
-            let snapshot =
-                session_resume::load_snapshot(&self.cwd, &engine.session().session_id.to_string());
+            let snapshot = session_resume::load_snapshot(
+                &self.host.cwd,
+                &engine.session().session_id.to_string(),
+            );
             Self::restore_session_into_ui(
                 &mut ui_state,
                 &engine.session().messages,
                 snapshot.as_ref(),
             );
-            if self.options.resume_session.is_some() {
+            if self.host.options.resume_session.is_some() {
                 let mut note = format!(
                     "Resumed session: {}\nLoaded {} messages from transcript.",
                     engine.session().session_id,
@@ -207,7 +210,7 @@ impl super::ReplLoop {
             }
         });
 
-        let mut event_rx = self.session.event_rx.take();
+        let mut event_rx = self.host.session.event_rx.take();
         // Take the file-change receiver out of `self` before the loop: the
         // other `select!` branches borrow `self` mutably, so polling a
         // receiver through `self` for the whole loop would fight them. The
@@ -231,8 +234,8 @@ impl super::ReplLoop {
         // The sender lives in the session handler the manager already has.
         let (mcp_elicit_tx, mut mcp_elicit_rx) =
             tokio::sync::mpsc::channel::<TuiElicitationRequest>(4);
-        let mcp_elicitation_active = self.mcp.elicitation.is_some();
-        if let Some(ref handler) = self.mcp.elicitation {
+        let mcp_elicitation_active = self.host.mcp.elicitation.is_some();
+        if let Some(ref handler) = self.host.mcp.elicitation {
             handler.set_tui_sender(mcp_elicit_tx);
         }
         let mut queued_prompts = std::collections::VecDeque::<String>::new();
@@ -275,7 +278,7 @@ impl super::ReplLoop {
         let mut progress_active = false;
 
         let result = loop {
-            if !self.running {
+            if !self.host.running {
                 break Ok(());
             }
 
@@ -352,16 +355,16 @@ impl super::ReplLoop {
             if !thinking
                 && query_done_rx.is_none()
                 && live.pending_confirmation.is_none()
-                && self.mcp.pending_elicitation.is_none()
-                && self.session.engine.is_some()
+                && self.host.mcp.pending_elicitation.is_none()
+                && self.host.session.engine.is_some()
                 && !ui_state.overlays.is_active()
             {
                 if let Some(person_prompt) = queued_prompts.pop_front() {
                     // The person's message was added when they typed it; do
                     // not add a second copy here. Their prompt resets the
                     // loop guard.
-                    self.mods.auto_turns = 0;
-                    self.mods.prompts_this_turn = 0;
+                    self.host.mods.auto_turns = 0;
+                    self.host.mods.prompts_this_turn = 0;
                     self.start_tui_query(
                         person_prompt,
                         &mut ui_state,
@@ -374,12 +377,12 @@ impl super::ReplLoop {
                     continue;
                 }
 
-                mod_pending.extend(self.mods.submit_queue.take());
+                mod_pending.extend(self.host.mods.submit_queue.take());
                 if !mod_pending.is_empty() {
                     let actions = plan_mod_drain(
                         &mut mod_pending,
-                        self.mods.auto_turns,
-                        self.mods.prompts_this_turn,
+                        self.host.mods.auto_turns,
+                        self.host.mods.prompts_this_turn,
                     );
                     let mut submissions = Vec::new();
                     for action in actions {
@@ -404,13 +407,13 @@ impl super::ReplLoop {
                         for extra in submissions.into_iter().rev() {
                             mod_pending.push_front(extra);
                         }
-                        self.mods.auto_turns += 1;
-                        self.mods.prompts_this_turn += 1;
+                        self.host.mods.auto_turns += 1;
+                        self.host.mods.prompts_this_turn += 1;
                         ui_state.messages.push(Message {
                             role: MessageRole::System,
                             content: format!(
                                 "[mod] Auto-submitted turn {}/{} from a queued message",
-                                self.mods.auto_turns, MAX_AUTO_MOD_TURNS
+                                self.host.mods.auto_turns, MAX_AUTO_MOD_TURNS
                             )
                             .into(),
                             tool_name: None,
@@ -610,7 +613,7 @@ impl super::ReplLoop {
                                 MouseEventKind::Down(MouseButton::Left)
                                     if !ui_state.overlays.is_active()
                                         && live.pending_confirmation.is_none()
-                                        && self.mcp.pending_form.is_none() =>
+                                        && self.host.mcp.pending_form.is_none() =>
                                 {
                                     let target = terminal_ui
                                         .mod_ui_hit_regions()
@@ -765,19 +768,19 @@ impl super::ReplLoop {
                     // first reported a healthy tool turn as "no visible
                     // response".
                     && event_rx.as_ref().is_none_or(tokio::sync::mpsc::UnboundedReceiver::is_empty) => {
-                    self.session.engine = Some(engine);
+                    self.host.session.engine = Some(engine);
                     // The turn may have run `SessionStart` for the first time;
                     // its `watchPaths` are known now, so add them to the live
                     // watcher.
                     #[cfg(feature = "hot-reload")]
                     self.sync_hook_watch_paths();
-                    self.running_query = None;
+                    self.host.running_query = None;
                     query_done_rx = None;
                     elicit_rx = None;
                     tui_elicit_rx = None;
-                    self.mcp.pending_elicitation = None;
+                    self.host.mcp.pending_elicitation = None;
                     self.record_turn_telemetry(&result);
-                    self.mcp.pending_form = None;
+                    self.host.mcp.pending_form = None;
                     live.pending_confirmation = None;
                     thinking = false;
                     live.phase.reset();
@@ -908,7 +911,7 @@ impl super::ReplLoop {
             image: None,
                     });
                     if let Some(scheduler) =
-                        self.agents.dispatcher.as_ref().and_then(|d| d.cron_scheduler())
+                        self.host.agents.dispatcher.as_ref().and_then(|d| d.cron_scheduler())
                     {
                         scheduler.mark_fired(&job_id);
                     }
@@ -953,7 +956,7 @@ impl super::ReplLoop {
                         folded: false,
             image: None,
                     });
-                    self.mcp.pending_elicitation = Some(request.response_tx);
+                    self.host.mcp.pending_elicitation = Some(request.response_tx);
                 }
 
                 Some(request) = async {
@@ -963,7 +966,7 @@ impl super::ReplLoop {
                     live.phase.reset();
                     finish_streamed_rows(&mut ui_state);
                     ui_state.notifications.info(&request.prompt);
-                    self.mcp.pending_elicitation = Some(request.response_tx);
+                    self.host.mcp.pending_elicitation = Some(request.response_tx);
                 }
 
                 // A server is blocked inside its tool call until this is
@@ -1017,14 +1020,14 @@ impl super::ReplLoop {
                         });
                         let state = codape_session::mcp_elicitation::McpFormState::new(form);
                         ui_state.notifications.info(state.focus_hint());
-                        self.mcp.pending_form = Some(state);
+                        self.host.mcp.pending_form = Some(state);
                     } else {
-                        self.mcp.pending_form = None;
+                        self.host.mcp.pending_form = None;
                         ui_state
                             .notifications
                             .info("An MCP server is waiting for an answer");
                     }
-                    self.mcp.pending_elicitation = Some(request.response_tx);
+                    self.host.mcp.pending_elicitation = Some(request.response_tx);
                 }
 
                 // A watched file changed. This main loop drains the shared
@@ -1050,7 +1053,7 @@ impl super::ReplLoop {
         };
 
         // Cleanup
-        if let Some(ref handler) = self.mcp.elicitation {
+        if let Some(ref handler) = self.host.mcp.elicitation {
             // The event loop is going away; later server questions must not
             // wait on a channel nobody is reading.
             handler.clear_tui_sender();
@@ -1068,15 +1071,15 @@ impl super::ReplLoop {
             (_, Some(_)) => "interrupted",
             _ => "completed",
         };
-        if let Some(engine) = self.session.engine.as_ref() {
+        if let Some(engine) = self.host.session.engine.as_ref() {
             engine.fire_session_end_hook(end_reason).await;
         }
-        self.session.event_rx = event_rx;
+        self.host.session.event_rx = event_rx;
         self.stop_artifact_serving().await;
         // The dream watcher polls forever until told to stop; leaving it
         // running after the REPL exits kept a tokio task (and its 30 s LLM
         // loop) alive behind a dead session.
-        if let Some(shutdown) = self.memory.dream_shutdown.take() {
+        if let Some(shutdown) = self.host.memory.dream_shutdown.take() {
             let _ = shutdown.send(());
         }
 

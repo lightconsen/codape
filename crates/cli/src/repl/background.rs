@@ -30,16 +30,17 @@ impl super::ReplLoop {
             kind: QueryKind::MainAgent,
             user_prompt: String::new(), // filled at submit time
             // If override is set, it replaces the base prompt; otherwise None
-            custom_system_prompt: self.session.effects.override_system_prompt.clone(),
+            custom_system_prompt: self.host.session.effects.override_system_prompt.clone(),
             append_system_prompt: self.composed_append_prompt(),
             prompt_profile: self
+                .host
                 .session
                 .effects
                 .prompt_profiles
                 .last()
                 .copied()
                 .unwrap_or_default(),
-            allowed_tools: self.session.effects.allowed_tools_override.clone(),
+            allowed_tools: self.host.session.effects.allowed_tools_override.clone(),
             model_profile: ModelProfile::Main,
             inherit_session: true,
             stream: true,
@@ -55,27 +56,27 @@ impl super::ReplLoop {
     /// and tool whitelists are applied consistently with side/forked queries.
     pub fn build_submit_options(&mut self) -> SubmitOptions {
         let request = self.build_query_request_for_main_agent();
-        let mut options = if let Some(ref orchestrator) = self.session.orchestrator {
+        let mut options = if let Some(ref orchestrator) = self.host.session.orchestrator {
             orchestrator.build_submit_options(&request)
         } else {
             // Fallback when no orchestrator is available
             let mut opts = SubmitOptions::default();
-            if let Some(ref override_prompt) = self.session.effects.override_system_prompt {
+            if let Some(ref override_prompt) = self.host.session.effects.override_system_prompt {
                 // Override takes precedence over profile-based composition
                 opts.custom_system_prompt = Some(override_prompt.clone());
-            } else if !self.session.effects.prompt_profiles.is_empty() {
+            } else if !self.host.session.effects.prompt_profiles.is_empty() {
                 opts.custom_system_prompt = Some(prompts::compose_system_prompt_for_profiles(
-                    &self.session.effects.prompt_profiles,
+                    &self.host.session.effects.prompt_profiles,
                 ));
             }
             if let Some(prompt) = self.composed_append_prompt() {
                 opts.append_system_prompt = Some(prompt);
             }
-            if let Some(ref tools) = self.session.effects.allowed_tools_override {
+            if let Some(ref tools) = self.host.session.effects.allowed_tools_override {
                 opts.allowed_tools_override = Some(tools.clone());
-            } else if let Some(default_tools) =
-                prompts::default_allowed_tools_for_profiles(&self.session.effects.prompt_profiles)
-            {
+            } else if let Some(default_tools) = prompts::default_allowed_tools_for_profiles(
+                &self.host.session.effects.prompt_profiles,
+            ) {
                 opts.allowed_tools_override = Some(default_tools);
             }
             opts
@@ -87,7 +88,7 @@ impl super::ReplLoop {
         // a skill found at startup still reaches a turn submitted through the
         // orchestrator path. `render_skill_adverts` returns an empty string
         // when there is nothing to say, which leaves the prompt untouched.
-        let adverts = codape_plugins::skills::render_skill_adverts(&self.skills);
+        let adverts = codape_plugins::skills::render_skill_adverts(&self.host.skills);
         if !adverts.is_empty() {
             options.append_system_prompt = Some(match options.append_system_prompt.take() {
                 Some(existing) => format!("{existing}\n\n{adverts}"),
@@ -96,9 +97,10 @@ impl super::ReplLoop {
         }
 
         // REPL-specific: extra context from commands is not part of QueryRequest
-        if !self.session.effects.extra_context.is_empty() {
+        if !self.host.session.effects.extra_context.is_empty() {
             options.replay_user_messages = Some(
-                self.session
+                self.host
+                    .session
                     .effects
                     .extra_context
                     .iter()
@@ -110,12 +112,12 @@ impl super::ReplLoop {
         // An image belongs to the turn it was attached for. Draining here
         // means a retry after a failure does not silently send it twice, and
         // a later unrelated prompt does not carry a stale screenshot.
-        if !self.session.effects.pending_images.is_empty() {
-            options.attached_images = std::mem::take(&mut self.session.effects.pending_images);
+        if !self.host.session.effects.pending_images.is_empty() {
+            options.attached_images = std::mem::take(&mut self.host.session.effects.pending_images);
         }
 
         // Apply CLI flag overrides
-        if let Some(ref schema) = self.options.json_schema {
+        if let Some(ref schema) = self.host.options.json_schema {
             let schema_val: Result<serde_json::Value, _> =
                 serde_json::from_str::<serde_json::Value>(schema).or_else(|_| {
                     let contents = std::fs::read_to_string(schema)
@@ -125,12 +127,12 @@ impl super::ReplLoop {
             if let Ok(val) = schema_val {
                 options.json_schema = Some(val.clone());
                 // Configure the engine's structured output validator
-                if let Some(ref mut engine) = self.session.engine {
+                if let Some(ref mut engine) = self.host.session.engine {
                     engine.set_structured_output(val);
                 }
             }
         }
-        if let Some(budget_usd) = self.options.max_budget_usd
+        if let Some(budget_usd) = self.host.options.max_budget_usd
             && budget_usd > 0.0
         {
             // The ceiling is enforced in dollars, against the metered total
@@ -140,23 +142,23 @@ impl super::ReplLoop {
             // compact-on-exhaustion loop — could not stop the run at all.
             options.max_budget_usd = budget_usd;
         }
-        if let Some(turns) = self.options.max_turns {
+        if let Some(turns) = self.host.options.max_turns {
             options.max_turns = turns;
         }
-        if let Some((started, budget)) = self.options.time_budget
-            && let Some(ref mut engine) = self.session.engine
+        if let Some((started, budget)) = self.host.options.time_budget
+            && let Some(ref mut engine) = self.host.session.engine
         {
             engine.set_time_budget(started, budget);
         }
         // Hand the engine the same paths the end-of-run artifact guard checks,
         // so the model is reminded at the budget milestones instead of only
         // after the budget is spent.
-        if !self.options.require_artifacts.is_empty()
-            && let Some(ref mut engine) = self.session.engine
+        if !self.host.options.require_artifacts.is_empty()
+            && let Some(ref mut engine) = self.host.session.engine
         {
-            engine.set_required_artifacts(self.options.require_artifacts.clone());
+            engine.set_required_artifacts(self.host.options.require_artifacts.clone());
         }
-        options.include_partial_messages = self.options.include_partial_messages;
+        options.include_partial_messages = self.host.options.include_partial_messages;
         // In the interactive REPL, assistant clarification questions should stay in the
         // transcript as normal messages. The engine's fallback elicitation prompt writes to
         // stderr/stdin directly, which breaks the TUI and duplicates the normal next-turn flow.
@@ -166,7 +168,7 @@ impl super::ReplLoop {
         // sub-agent. This runs immediately before the turn is submitted, so a
         // delegation inside the turn reuses the parent's prefix as it was
         // when the turn began.
-        if let Some(ref engine) = self.session.engine {
+        if let Some(ref engine) = self.host.session.engine {
             let messages: Vec<serde_json::Value> = engine
                 .session()
                 .messages
@@ -174,6 +176,7 @@ impl super::ReplLoop {
                 .filter_map(|message| serde_json::to_value(message).ok())
                 .collect();
             let tool_names = self
+                .host
                 .agents
                 .dispatcher
                 .as_ref()
@@ -187,11 +190,11 @@ impl super::ReplLoop {
                 .unwrap_or_default();
             let snapshot = ParentContextSnapshot::new(
                 messages,
-                self.model.current.0.clone(),
+                self.host.model.current.0.clone(),
                 options.custom_system_prompt.clone().unwrap_or_default(),
                 tool_names,
             );
-            *self.agents.parent_snapshot.lock().unwrap() = Some(snapshot);
+            *self.host.agents.parent_snapshot.lock().unwrap() = Some(snapshot);
         }
 
         options
@@ -199,14 +202,14 @@ impl super::ReplLoop {
 
     /// Trigger background features after a successful turn.
     ///
-    /// Tasks are tracked in `self.background.tasks` with cancellation tokens.
-    /// Results are delivered asynchronously via `self.background.results_rx`.
+    /// Tasks are tracked in `self.host.background.tasks` with cancellation tokens.
+    /// Results are delivered asynchronously via `self.host.background.results_rx`.
     pub fn trigger_background_features(&mut self, _user_prompt: &str) {
-        let client = match &self.session.api_client {
+        let client = match &self.host.session.api_client {
             Some(c) => c.clone_box(),
             None => return,
         };
-        let tx = match &self.background.results_tx {
+        let tx = match &self.host.background.results_tx {
             Some(t) => t.clone(),
             None => return,
         };
@@ -259,7 +262,7 @@ impl super::ReplLoop {
         let task_id = id.to_string();
         let task_cancel = cancel_token.clone();
 
-        self.background.tasks.push(BackgroundTask {
+        self.host.background.tasks.push(BackgroundTask {
             id: task_id.clone(),
             kind,
             cancel_token,
@@ -294,11 +297,11 @@ impl super::ReplLoop {
 
     /// Cancel all running background tasks.
     pub fn cancel_background_tasks(&mut self) {
-        for task in &self.background.tasks {
+        for task in &self.host.background.tasks {
             task.cancel_token.cancel();
             tracing::info!("Cancelled background task: {} ({:?})", task.id, task.kind);
         }
-        self.background.tasks.clear();
+        self.host.background.tasks.clear();
     }
 
     /// Remove finished (cancelled or completed) background tasks from tracking.
@@ -314,7 +317,8 @@ impl super::ReplLoop {
     }
 
     pub fn cleanup_finished_background_tasks(&mut self) {
-        self.background
+        self.host
+            .background
             .tasks
             .retain(|t| !t.cancel_token.is_cancelled());
     }
@@ -322,7 +326,7 @@ impl super::ReplLoop {
     /// Poll for completed background task results and return them.
     pub fn poll_background_results(&mut self) -> Vec<BackgroundTaskResult> {
         let mut results = Vec::new();
-        if let Some(ref mut rx) = self.background.results_rx {
+        if let Some(ref mut rx) = self.host.background.results_rx {
             while let Ok(result) = rx.try_recv() {
                 results.push(result);
             }
@@ -332,7 +336,7 @@ impl super::ReplLoop {
 
     /// Run agent generation synchronously and return the result.
     pub async fn run_agent_generation(&self, description: &str) -> String {
-        let Some(ref client) = self.session.api_client else {
+        let Some(ref client) = self.host.session.api_client else {
             return "No API client configured.".into();
         };
         match codape_core::prompts::generate_agent(client.as_ref(), description).await {
@@ -353,7 +357,7 @@ impl super::ReplLoop {
     /// Compact the session context by truncating older messages.
     /// Keeps the first user message and the most recent 3 turns.
     pub fn compact_context(&mut self, ui_state: &mut codape_ui::state::UiState) -> String {
-        let Some(engine) = self.session.engine.as_mut() else {
+        let Some(engine) = self.host.session.engine.as_mut() else {
             return "No engine configured.".into();
         };
         let result = engine.compact_session_messages(3);
@@ -372,7 +376,7 @@ impl super::ReplLoop {
 
     /// Compact context in non-TUI mode.
     pub fn compact_context_non_tui(&mut self) -> String {
-        let Some(ref mut engine) = self.session.engine else {
+        let Some(ref mut engine) = self.host.session.engine else {
             return "No engine configured.".into();
         };
         let result = engine.compact_session_messages(3);
@@ -388,19 +392,19 @@ impl super::ReplLoop {
 
     /// Spawn a background task that updates session memory via ai_workflow.
     pub fn spawn_memory_update_task(&mut self) -> String {
-        let client = match &self.session.api_client {
+        let client = match &self.host.session.api_client {
             Some(c) => c.clone_box(),
             None => return "No API client configured.".into(),
         };
-        let tx = match &self.background.results_tx {
+        let tx = match &self.host.background.results_tx {
             Some(t) => t.clone(),
             None => return "Background task channel not available.".into(),
         };
-        let store = match &self.memory.session_store {
+        let store = match &self.host.memory.session_store {
             Some(s) => Arc::clone(s),
             None => return "Session memory store not available.".into(),
         };
-        let Some(session_id) = self.memory.session_id else {
+        let Some(session_id) = self.host.memory.session_id else {
             return "Session ID not available.".into();
         };
         let conversation = self
@@ -419,10 +423,10 @@ impl super::ReplLoop {
             .join("\n");
 
         self.cleanup_finished_background_tasks();
-        let task_id = format!("memory_update_{}", self.background.tasks.len());
+        let task_id = format!("memory_update_{}", self.host.background.tasks.len());
         let cancel_token = CancellationToken::new();
         let task_cancel = cancel_token.clone();
-        self.background.tasks.push(BackgroundTask {
+        self.host.background.tasks.push(BackgroundTask {
             id: task_id.clone(),
             kind: BackgroundFeatureKind::SessionMemoryUpdate,
             cancel_token,
@@ -457,15 +461,15 @@ impl super::ReplLoop {
 
     /// Spawn a background task that extracts long-term memories via ai_workflow.
     pub fn spawn_memory_extraction_task(&mut self) -> String {
-        let client = match &self.session.api_client {
+        let client = match &self.host.session.api_client {
             Some(c) => c.clone_box(),
             None => return "No API client configured.".into(),
         };
-        let tx = match &self.background.results_tx {
+        let tx = match &self.host.background.results_tx {
             Some(t) => t.clone(),
             None => return "Background task channel not available.".into(),
         };
-        let store = match &self.memory.long_term {
+        let store = match &self.host.memory.long_term {
             Some(s) => Arc::clone(s),
             None => return "Long-term memory store not available.".into(),
         };
@@ -479,10 +483,10 @@ impl super::ReplLoop {
             .join("\n");
 
         self.cleanup_finished_background_tasks();
-        let task_id = format!("memory_extraction_{}", self.background.tasks.len());
+        let task_id = format!("memory_extraction_{}", self.host.background.tasks.len());
         let cancel_token = CancellationToken::new();
         let task_cancel = cancel_token.clone();
-        self.background.tasks.push(BackgroundTask {
+        self.host.background.tasks.push(BackgroundTask {
             id: task_id.clone(),
             kind: BackgroundFeatureKind::MemoryExtraction,
             cancel_token,
@@ -527,11 +531,11 @@ impl super::ReplLoop {
         kind: BackgroundFeatureKind,
         user_prompt: String,
     ) -> String {
-        let client = match &self.session.api_client {
+        let client = match &self.host.session.api_client {
             Some(c) => c.clone_box(),
             None => return "No API client configured.".into(),
         };
-        let tx = match &self.background.results_tx {
+        let tx = match &self.host.background.results_tx {
             Some(t) => t.clone(),
             None => return "Background task channel not available.".into(),
         };
@@ -611,7 +615,7 @@ impl super::ReplLoop {
         let id = format!(
             "{}_{}",
             background_feature_label(kind),
-            self.background.tasks.len()
+            self.host.background.tasks.len()
         );
         self.spawn_background_task(&id, kind, client, request, tx);
         format!("Background task started: {id}")

@@ -54,9 +54,9 @@ impl super::ReplLoop {
 
         // Check for macro expansion. A macro expands into slash commands, so
         // it follows the same switch as the built-ins below.
-        if !self.options.no_slash_commands
-            && self.macro_registry.has(cmd_name)
-            && let Some(commands) = self.macro_registry.get(cmd_name)
+        if !self.host.options.no_slash_commands
+            && self.host.macro_registry.has(cmd_name)
+            && let Some(commands) = self.host.macro_registry.get(cmd_name)
         {
             let cmds: Vec<String> = commands.to_vec();
             for macro_cmd in cmds {
@@ -72,10 +72,10 @@ impl super::ReplLoop {
         // A session with slash commands turned off has none of these either:
         // the built-ins are still slash commands, and running one anyway made
         // `--no-slash-commands` a setting that only hid them from /help.
-        if !self.options.no_slash_commands {
+        if !self.host.options.no_slash_commands {
             match cmd_name {
                 "exit" | "quit" => {
-                    self.running = false;
+                    self.host.running = false;
                     writeln!(stdout, "Exiting...")?;
                     return Ok(());
                 }
@@ -90,7 +90,7 @@ impl super::ReplLoop {
                     // intercepts `/mcp` before the generic drain, so the work
                     // has to be carried out here or its report is lost.
                     if let Some(deferred) = result.deferred.clone() {
-                        self.pending_deferred = Some(deferred);
+                        self.host.pending_deferred = Some(deferred);
                     }
                     if let Some(report) = self.drain_pending_deferred().await {
                         result.output.push('\n');
@@ -253,7 +253,7 @@ impl super::ReplLoop {
                         writeln!(stdout, "Usage: /rename <new-title>")?;
                     } else {
                         let new_title = args.join(" ");
-                        if let Some(ref mut engine) = self.session.engine {
+                        if let Some(ref mut engine) = self.host.session.engine {
                             let mut session = engine.session().clone();
                             session.title = Some(new_title.clone());
                             engine.set_session(session);
@@ -285,7 +285,7 @@ impl super::ReplLoop {
                 }
                 "model" => {
                     if args.is_empty() {
-                        writeln!(stdout, "Current model: {}", self.model.current.0)?;
+                        writeln!(stdout, "Current model: {}", self.host.model.current.0)?;
                         writeln!(
                             stdout,
                             "Usage: /model <opus|sonnet|haiku|opus-4|sonnet-4|haiku-4|id>"
@@ -301,6 +301,7 @@ impl super::ReplLoop {
                     match args.first().map(|arg| arg.to_lowercase()) {
                         None => {
                             let current = self
+                                .host
                                 .model
                                 .reasoning_effort
                                 .map_or("off", |effort| effort.as_str());
@@ -329,14 +330,14 @@ impl super::ReplLoop {
                 }
                 "permissions" => {
                     if args.is_empty() {
-                        let mode = if let Some(ref engine) = self.session.engine {
+                        let mode = if let Some(ref engine) = self.host.session.engine {
                             engine
                                 .permission_checker()
                                 .lock()
                                 .map(|c| c.mode())
                                 .unwrap_or_default()
                         } else {
-                            self.permissions.mode.unwrap_or_default()
+                            self.host.permissions.mode.unwrap_or_default()
                         };
                         writeln!(stdout, "Current permission mode: {mode:?}")?;
                     } else {
@@ -358,18 +359,18 @@ impl super::ReplLoop {
                                 return Ok(());
                             }
                         };
-                        if let Some(ref engine) = self.session.engine
+                        if let Some(ref engine) = self.host.session.engine
                             && let Ok(mut checker) = engine.permission_checker().lock()
                         {
                             checker.set_mode(mode);
                         }
-                        self.permissions.mode = Some(mode);
+                        self.host.permissions.mode = Some(mode);
                         writeln!(stdout, "Permission mode set to: {mode:?}")?;
                     }
                     return Ok(());
                 }
                 "break-cache" => {
-                    if let Some(ref mut engine) = self.session.engine {
+                    if let Some(ref mut engine) = self.host.session.engine {
                         let mut session = engine.session().clone();
                         let previous = session.usage.cache_read_tokens;
                         session.usage.cache_read_tokens = 0;
@@ -423,7 +424,7 @@ impl super::ReplLoop {
         }
 
         let ctx = self.build_context();
-        let result = self.commands.execute(cmd_name, &ctx, &args);
+        let result = self.host.commands.execute(cmd_name, &ctx, &args);
         self.sync_command_state(cmd_name, &result);
         let mut output = self.with_backfill_report(cmd_name, &result.output);
         // The registry dispatch is synchronous; carry out anything it queued
@@ -440,7 +441,7 @@ impl super::ReplLoop {
 
     pub fn show_help(&self, stdout: &mut impl Write) -> std::io::Result<()> {
         writeln!(stdout, "Available commands:")?;
-        for cmd in self.commands.list() {
+        for cmd in self.host.commands.list() {
             writeln!(stdout, "  /{:<20} {}", cmd.name, cmd.description)?;
         }
         Ok(())
@@ -479,7 +480,7 @@ impl super::ReplLoop {
             let mut ctx = self.build_context();
             ctx.pipe_input = pipe_input.take();
 
-            let result = self.commands.execute(cmd_name, &ctx, &args);
+            let result = self.host.commands.execute(cmd_name, &ctx, &args);
             self.sync_command_state(cmd_name, &result);
             let output = self.with_backfill_report(cmd_name, &result.output);
 
@@ -517,6 +518,7 @@ impl super::ReplLoop {
         settings_path: &std::path::Path,
     ) -> String {
         let plugin_names: Vec<String> = self
+            .host
             .plugins
             .output_styles
             .iter()
@@ -534,7 +536,13 @@ impl super::ReplLoop {
         // A style name a plugin publishes is its own name; a built-in stores
         // the canonical spelling, so a person typing `/style EXPLANATORY`
         // persists `explanatory` and the next start resolves the same text.
-        let canonical = if self.plugins.output_styles.iter().any(|(s, _)| s == name) {
+        let canonical = if self
+            .host
+            .plugins
+            .output_styles
+            .iter()
+            .any(|(s, _)| s == name)
+        {
             name.to_string()
         } else if let Some(style) = crate::output_styles::built_in(name) {
             style.name.to_string()
@@ -551,7 +559,7 @@ impl super::ReplLoop {
         let Some(prompt) = self.output_style_prompt(&canonical) else {
             return format!("Output style '{canonical}' has no prompt text.");
         };
-        self.session.effects.output_style_text = Some(prompt);
+        self.host.session.effects.output_style_text = Some(prompt);
         let persisted = Self::persist_output_style_at(&canonical, settings_path);
         let built_in = crate::output_styles::built_in(&canonical).is_some();
         format!(
@@ -569,7 +577,7 @@ impl super::ReplLoop {
         const USAGE: &str = "Usage: /macro <list | define <name> <command[; command…]> | run <name> | delete <name>>";
         match args.first().map(String::as_str) {
             None | Some("list") => {
-                let names = self.macro_registry.list();
+                let names = self.host.macro_registry.list();
                 if names.is_empty() {
                     MacroCommandOutcome::Message(
                         "No macros defined. Use /macro define <name> <command>.".into(),
@@ -602,7 +610,7 @@ impl super::ReplLoop {
                     return MacroCommandOutcome::Message(USAGE.into());
                 }
                 let count = commands.len();
-                self.macro_registry.define(name, commands);
+                self.host.macro_registry.define(name, commands);
                 MacroCommandOutcome::Message(format!(
                     "Defined macro '{name}' with {count} command(s). Run it with /{name} or /macro run {name}."
                 ))
@@ -611,7 +619,11 @@ impl super::ReplLoop {
                 let Some(name) = args.get(1) else {
                     return MacroCommandOutcome::Message(USAGE.into());
                 };
-                if self.macro_registry.delete(name.trim_start_matches('/')) {
+                if self
+                    .host
+                    .macro_registry
+                    .delete(name.trim_start_matches('/'))
+                {
                     MacroCommandOutcome::Message(format!("Deleted macro '{name}'."))
                 } else {
                     MacroCommandOutcome::Message(format!("No macro named '{name}'."))
@@ -621,7 +633,8 @@ impl super::ReplLoop {
                 let Some(name) = args.get(1) else {
                     return MacroCommandOutcome::Message(USAGE.into());
                 };
-                self.macro_registry
+                self.host
+                    .macro_registry
                     .get(name.trim_start_matches('/'))
                     .map_or_else(
                         || MacroCommandOutcome::Message(format!("No macro named '{name}'.")),
@@ -635,7 +648,7 @@ impl super::ReplLoop {
     }
 
     pub fn handle_auto_dream_command(&mut self, args: &[String]) -> String {
-        let Some(dream) = &self.memory.auto_dream else {
+        let Some(dream) = &self.host.memory.auto_dream else {
             return "Auto-dream is not initialized.".into();
         };
 
@@ -665,21 +678,21 @@ impl super::ReplLoop {
                 let _ = dream.record_session();
 
                 // Spawn the watcher if API client is available
-                if let Some(api) = &self.session.api_client {
+                if let Some(api) = &self.host.session.api_client {
                     // A previous watcher, if any, is shut down first: the old
                     // sender was simply dropped (no send), leaving the old
                     // loop running — repeated /auto-dream enable stacked
                     // watchers, each polling and each firing its own LLM
                     // call.
-                    if let Some(previous) = self.memory.dream_shutdown.take() {
+                    if let Some(previous) = self.host.memory.dream_shutdown.take() {
                         let _ = previous.send(());
                     }
                     let dream = dream.clone();
                     let api = api.clone_box();
-                    let model = self.model.current.clone();
+                    let model = self.host.model.current.clone();
                     let _memory_dir = dream.memory_dir.clone();
                     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
-                    self.memory.dream_shutdown = Some(shutdown_tx);
+                    self.host.memory.dream_shutdown = Some(shutdown_tx);
 
                     tokio::spawn(async move {
                         let (tx, mut rx) = tokio::sync::mpsc::channel(10);
@@ -718,7 +731,7 @@ impl super::ReplLoop {
                     "Auto-dream requires an API client and memory store.".into()
                 }
             }
-            "disable" => self.memory.dream_shutdown.take().map_or_else(
+            "disable" => self.host.memory.dream_shutdown.take().map_or_else(
                 || "Auto-dream is not running.".into(),
                 |tx| {
                     let _ = tx.send(());
@@ -727,7 +740,7 @@ impl super::ReplLoop {
             ),
             "status" => {
                 let config = dream.config();
-                let running = self.memory.dream_shutdown.is_some();
+                let running = self.host.memory.dream_shutdown.is_some();
                 let threshold = dream.check_threshold();
                 let threshold_msg = match threshold {
                     DreamCheckResult::ShouldDream {
@@ -752,7 +765,7 @@ impl super::ReplLoop {
 
     /// Handle /team-memory command.
     pub fn handle_team_memory_command(&self, args: &[String]) -> String {
-        let Some(svc) = &self.memory.team_sync else {
+        let Some(svc) = &self.host.memory.team_sync else {
             return "Team memory sync is not initialized.".into();
         };
 
@@ -830,7 +843,7 @@ impl super::ReplLoop {
     /// Handle /workspace command — switch or show current workspace directory.
     pub fn handle_workspace_command(&mut self, args: &[String]) -> String {
         if args.is_empty() {
-            return format!("Current workspace: {}", self.cwd);
+            return format!("Current workspace: {}", self.host.cwd);
         }
         let path = &args[0];
         let expanded = if let Some(stripped) = path.strip_prefix('~') {
@@ -852,8 +865,8 @@ impl super::ReplLoop {
         let abs = target
             .canonicalize()
             .unwrap_or_else(|_| target.to_path_buf());
-        let old = std::mem::replace(&mut self.cwd, abs.to_string_lossy().to_string());
-        format!("Workspace switched: {old} → {}", self.cwd)
+        let old = std::mem::replace(&mut self.host.cwd, abs.to_string_lossy().to_string());
+        format!("Workspace switched: {old} → {}", self.host.cwd)
     }
 
     /// Handle /trust — report or change this workspace's trust decision.
@@ -871,7 +884,7 @@ impl super::ReplLoop {
     pub fn handle_trust_command_at(&self, args: &[String], config_dir: &std::path::Path) -> String {
         let record_path = codape_config::trust_record_path(config_dir);
         let mut record = codape_config::TrustRecord::load(&record_path);
-        let key = self.cwd.clone();
+        let key = self.host.cwd.clone();
 
         match args.first().map(String::as_str) {
             None => {
@@ -885,14 +898,14 @@ impl super::ReplLoop {
                     format!(
                         "Workspace {}: {standing}. Its settings grant nothing that needs a \
                          decision (no hooks, no allow rules, no MCP servers).",
-                        self.cwd
+                        self.host.cwd
                     )
                 } else {
                     format!(
                         "Workspace {}: {standing}. Its settings carry {}.\n\
                          Use /trust yes or /trust no to change it; this session keeps the \
                          decision it started with.",
-                        self.cwd,
+                        self.host.cwd,
                         request.summary()
                     )
                 }
@@ -903,7 +916,7 @@ impl super::ReplLoop {
                     Ok(()) => format!(
                         "Workspace {} is trusted. Restart to apply settings that were \
                          withheld at startup.",
-                        self.cwd
+                        self.host.cwd
                     ),
                     Err(error) => format!("Could not save the trust record: {error}"),
                 }
@@ -911,13 +924,13 @@ impl super::ReplLoop {
             Some("no" | "off" | "false" | "forget") => {
                 let changed = codape_config::forget(&mut record, &key);
                 if !changed {
-                    return format!("Workspace {} had no recorded decision.", self.cwd);
+                    return format!("Workspace {} had no recorded decision.", self.host.cwd);
                 }
                 match record.save(&record_path) {
                     Ok(()) => format!(
                         "Workspace {} is no longer trusted. Restart to stop applying its \
                          hooks, allow rules and MCP servers.",
-                        self.cwd
+                        self.host.cwd
                     ),
                     Err(error) => format!("Could not save the trust record: {error}"),
                 }
@@ -934,7 +947,9 @@ impl super::ReplLoop {
     pub fn workspace_trust_request(&self) -> codape_config::TrustRequest {
         let mut request = codape_config::TrustRequest::default();
         for name in ["settings.json", "settings.local.json"] {
-            let path = std::path::Path::new(&self.cwd).join(".codape").join(name);
+            let path = std::path::Path::new(&self.host.cwd)
+                .join(".codape")
+                .join(name);
             let Ok(content) = std::fs::read_to_string(&path) else {
                 continue;
             };
@@ -964,7 +979,7 @@ impl super::ReplLoop {
                 codape_config::config_home()
                     .join("keybindings.json")
                     .display(),
-                std::path::Path::new(&self.cwd)
+                std::path::Path::new(&self.host.cwd)
                     .join(".codape/keybindings.json")
                     .display()
             );
@@ -1009,7 +1024,7 @@ impl super::ReplLoop {
 
     /// Handle /recover command — restore session from crash recovery snapshot.
     pub fn handle_recover_command(&self) -> String {
-        let Some(state) = crate::recovery::load(&self.cwd) else {
+        let Some(state) = crate::recovery::load(&self.host.cwd) else {
             return "No recovery snapshot found.".into();
         };
         format!(
@@ -1036,7 +1051,7 @@ impl super::ReplLoop {
         if text.is_empty() {
             return "Use /feedback <message> to generate a title for your feedback.".into();
         }
-        let Some(ref client) = self.session.api_client else {
+        let Some(ref client) = self.host.session.api_client else {
             return "No API client available.".into();
         };
         match codape_core::prompts::generate_session_title(client.as_ref(), &text).await {
@@ -1051,7 +1066,7 @@ impl super::ReplLoop {
     /// `CODAPE_TELEPORT_URL` names one, and through the local share directory
     /// otherwise.
     pub async fn handle_teleport_command(&mut self, args: &[String]) -> String {
-        let mgr = match self.teleport_manager {
+        let mgr = match self.host.teleport_manager {
             Some(ref mgr) => mgr.clone(),
             None => return "Teleport manager not initialized.".into(),
         };
@@ -1062,7 +1077,12 @@ impl super::ReplLoop {
 
         match args[0].as_str() {
             "--share" => {
-                let Some(session) = self.session.engine.as_ref().map(|e| e.session().clone())
+                let Some(session) = self
+                    .host
+                    .session
+                    .engine
+                    .as_ref()
+                    .map(|e| e.session().clone())
                 else {
                     return "No active session to share.".into();
                 };
@@ -1087,9 +1107,9 @@ impl super::ReplLoop {
                 match mgr.join(token).await {
                     Ok(state) => {
                         let new_cwd = state.cwd.to_string_lossy().to_string();
-                        self.cwd.clone_from(&new_cwd);
+                        self.host.cwd.clone_from(&new_cwd);
                         let _ = std::env::set_current_dir(&new_cwd);
-                        if let Some(ref mut engine) = self.session.engine {
+                        if let Some(ref mut engine) = self.host.session.engine {
                             engine.set_session(state);
                         }
                         format!("Joined shared session. CWD: {new_cwd}")
@@ -1132,9 +1152,10 @@ impl super::ReplLoop {
                 }
 
                 // Save current session to current directory
-                if let Some(ref engine) = self.session.engine {
+                if let Some(ref engine) = self.host.session.engine {
                     let session = engine.session().clone();
-                    if let Err(e) = mgr.save_to_directory(&session, std::path::Path::new(&self.cwd))
+                    if let Err(e) =
+                        mgr.save_to_directory(&session, std::path::Path::new(&self.host.cwd))
                     {
                         return format!("Failed to save session: {e}");
                     }
@@ -1152,10 +1173,10 @@ impl super::ReplLoop {
                     .unwrap_or(target_dir)
                     .to_string_lossy()
                     .to_string();
-                self.cwd.clone_from(&new_cwd);
+                self.host.cwd.clone_from(&new_cwd);
                 let _ = std::env::set_current_dir(&new_cwd);
 
-                if let Some(ref mut engine) = self.session.engine {
+                if let Some(ref mut engine) = self.host.session.engine {
                     if let Some(state) = loaded {
                         engine.set_session(state);
                     } else {
@@ -1181,7 +1202,7 @@ impl super::ReplLoop {
     ///   single agent (or back at all of them). This is the production user of
     ///   the per-agent filter that used to be exercised only by tests.
     pub async fn handle_agents_command(&mut self, args: &[String]) -> String {
-        let Some(manager) = self.agents.manager.as_ref().map(Arc::clone) else {
+        let Some(manager) = self.host.agents.manager.as_ref().map(Arc::clone) else {
             return "Agent manager not initialized.".into();
         };
 
@@ -1270,7 +1291,7 @@ impl super::ReplLoop {
                 drop(manager);
                 match subscription {
                     Some(rx) => {
-                        self.agents.observable_rx = Some(rx);
+                        self.host.agents.observable_rx = Some(rx);
                         if target == "all" {
                             "Following observable events from all agents.".into()
                         } else {
@@ -1289,13 +1310,16 @@ impl super::ReplLoop {
                 // and unpinned would be a trap for a script.
                 let want = command == "pin";
                 let currently = self
+                    .host
                     .agents
                     .pinned_agents
                     .iter()
                     .any(|pinned| pinned == target);
                 if want != currently {
-                    let _ =
-                        crate::session_lists::toggle_pin(&mut self.agents.pinned_agents, target);
+                    let _ = crate::session_lists::toggle_pin(
+                        &mut self.host.agents.pinned_agents,
+                        target,
+                    );
                 }
                 if want {
                     format!("Pinned agent {target} to the top of the roster.")
@@ -1315,6 +1339,7 @@ impl super::ReplLoop {
     /// Connection state and server/conflict lists for the command context.
     pub fn mcp_state(&self) -> (bool, Vec<String>, Vec<String>) {
         let slot = self
+            .host
             .mcp
             .manager
             .read()
@@ -1331,7 +1356,7 @@ impl super::ReplLoop {
 
     pub fn build_context(&self) -> CommandContext {
         let (session_id, session_title, message_count, permission_mode) =
-            self.session.engine.as_ref().map_or_else(
+            self.host.session.engine.as_ref().map_or_else(
                 || {
                     (
                         "repl_session".to_string(),
@@ -1360,53 +1385,60 @@ impl super::ReplLoop {
             );
 
         let mut ctx = CommandContext::new(
-            self.cwd.clone(),
+            self.host.cwd.clone(),
             session_id,
             session_title,
-            self.model.current.clone(),
+            self.host.model.current.clone(),
         );
         ctx.message_count = message_count;
         ctx.permission_mode = permission_mode;
         ctx.vim_mode = self.ui.vim_mode_enabled;
         ctx.theme.clone_from(&self.ui.current_theme);
-        ctx.git_branch = current_git_branch(&self.cwd);
+        ctx.git_branch = current_git_branch(&self.host.cwd);
         ctx.version = env!("CARGO_PKG_VERSION").to_string();
         // Commands gate themselves by name (`is_feature_enabled`), so the
         // resolved flags have to reach the context. Leaving this empty made
         // every flag-gated command dead in production, even when the user
         // passed `--betas` or `CODAPE_FEATURE_FLAGS`.
-        ctx.feature_flags = self.options.feature_flags.as_map();
+        ctx.feature_flags = self.host.options.feature_flags.as_map();
         // These two fields were never assigned, so `/mcp`, `/status`,
         // `/doctor`, `/config` always said "disconnected" and `/hooks`
         // always said zero.
-        ctx.active_hooks = self.hooks.active;
-        ctx.active_hook_details.clone_from(&self.hook_details);
+        ctx.active_hooks = self.host.hooks.active;
+        ctx.active_hook_details.clone_from(&self.host.hook_details);
         let (mcp_connected, mcp_servers, mcp_conflicts) = self.mcp_state();
         ctx.mcp_connected = mcp_connected;
         ctx.mcp_servers = mcp_servers;
         ctx.mcp_conflicts = mcp_conflicts;
         let mut components: Vec<(String, String)> = Vec::new();
-        for (name, _) in &self.plugins.themes {
+        for (name, _) in &self.host.plugins.themes {
             components.push(("theme".into(), name.clone()));
         }
-        for (name, _) in &self.plugins.output_styles {
+        for (name, _) in &self.host.plugins.output_styles {
             components.push(("output-style".into(), name.clone()));
         }
-        for (name, _) in &self.plugins.lsp_servers {
+        for (name, _) in &self.host.plugins.lsp_servers {
             components.push(("lsp-server".into(), name.clone()));
         }
-        if let Some(monitors) = self.plugins.monitors.as_ref().and_then(|m| m.as_object()) {
+        if let Some(monitors) = self
+            .host
+            .plugins
+            .monitors
+            .as_ref()
+            .and_then(|m| m.as_object())
+        {
             for name in monitors.keys() {
                 components.push(("monitor".into(), name.clone()));
             }
         }
-        for (kind, names) in &self.plugins.other_components {
+        for (kind, names) in &self.host.plugins.other_components {
             for name in names {
                 components.push((kind.clone(), name.clone()));
             }
         }
         ctx.plugin_components = components;
         ctx.plugin_themes = self
+            .host
             .plugins
             .themes
             .iter()
@@ -1421,6 +1453,7 @@ impl super::ReplLoop {
         // `sync_todo_panel`; a command that read anything else could disagree
         // with what is on screen.
         ctx.todos = self
+            .host
             .agents
             .dispatcher
             .as_deref()
@@ -1459,7 +1492,7 @@ impl super::ReplLoop {
                 }
             })
             .collect();
-        ctx.api_key_set = self.session.api_client.is_some();
+        ctx.api_key_set = self.host.session.api_client.is_some();
         // The surface commands report what is presenting the session, and the
         // built-in presenter is the terminal. Its descriptor is built the way
         // the mod session builds it, so `/desktop` and `/mobile` cannot
@@ -1498,7 +1531,7 @@ impl super::ReplLoop {
             .ui
             .query_start_time
             .map_or(0, |t| t.elapsed().as_secs());
-        if let Some(ref engine) = self.session.engine {
+        if let Some(ref engine) = self.host.session.engine {
             ctx.cost_summary = engine.cost_summary();
             let usage = engine.total_usage();
             ctx.input_tokens = usage.input_tokens;

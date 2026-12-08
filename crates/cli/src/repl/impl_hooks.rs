@@ -12,10 +12,10 @@ impl ReplLoop {
     /// The pending value is taken before the await, so a hook that fails is
     /// not replayed on a later turn and a successful one fires exactly once.
     pub(super) async fn drain_pending_setup_hook(&mut self) {
-        let Some(command) = self.pending_setup.take() else {
+        let Some(command) = self.host.pending_setup.take() else {
             return;
         };
-        let Some(ref engine) = self.session.engine else {
+        let Some(ref engine) = self.host.session.engine else {
             return;
         };
         let mut context = std::collections::HashMap::new();
@@ -35,20 +35,20 @@ impl ReplLoop {
     /// printed: every display path already has the command's output in hand
     /// and appends this.
     pub(super) async fn drain_pending_deferred(&mut self) -> Option<String> {
-        match self.pending_deferred.take()? {
+        match self.host.pending_deferred.take()? {
             codape_commands::CommandDeferred::PluginInstall { source } => {
-                Some(Self::install_plugin_from(&self.cwd, &source).await)
+                Some(Self::install_plugin_from(&self.host.cwd, &source).await)
             }
             codape_commands::CommandDeferred::McpAdd {
                 name,
                 target,
                 remote,
-            } => Some(Self::mcp_add(&self.cwd, &name, &target, remote)),
+            } => Some(Self::mcp_add(&self.host.cwd, &name, &target, remote)),
             codape_commands::CommandDeferred::McpRemove { name } => {
-                Some(Self::mcp_remove(&self.cwd, &name))
+                Some(Self::mcp_remove(&self.host.cwd, &name))
             }
             codape_commands::CommandDeferred::McpTest { name } => {
-                Some(Self::mcp_test(&self.cwd, &name).await)
+                Some(Self::mcp_test(&self.host.cwd, &name).await)
             }
             codape_commands::CommandDeferred::HookFire { event } => {
                 Some(self.fire_test_hook(&event).await)
@@ -69,7 +69,7 @@ impl ReplLoop {
     /// outcomes, not counts, and an event with no hook and an event whose hook
     /// said nothing both come back empty.
     async fn fire_test_hook(&self, event: &str) -> String {
-        let Some(ref engine) = self.session.engine else {
+        let Some(ref engine) = self.host.session.engine else {
             return format!("No session engine, so the '{event}' hook cannot be fired.");
         };
         Self::fire_hook_for_test(

@@ -439,12 +439,12 @@ fn setup_is_queued_only_for_a_successful_init() {
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
 
     repl.sync_command_state("init", &CommandResult::success("Initialized project"));
-    assert_eq!(repl.pending_setup.as_deref(), Some("/init"));
+    assert_eq!(repl.host.pending_setup.as_deref(), Some("/init"));
 
-    repl.pending_setup = None;
+    repl.host.pending_setup = None;
     repl.sync_command_state("init", &CommandResult::error("permission denied"));
     assert!(
-        repl.pending_setup.is_none(),
+        repl.host.pending_setup.is_none(),
         "a failed /init must not queue the Setup hook"
     );
 }
@@ -455,7 +455,7 @@ fn setup_is_queued_only_for_a_successful_init() {
 fn a_non_init_command_does_not_queue_setup() {
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
     repl.sync_command_state("version", &CommandResult::success("Codape 0.1.0"));
-    assert!(repl.pending_setup.is_none());
+    assert!(repl.host.pending_setup.is_none());
 }
 
 /// The async drain fires the queued `Setup` hook exactly once and clears
@@ -469,7 +469,8 @@ async fn draining_setup_fires_the_hook_exactly_once_and_clears_it() {
     );
     let recorder = RecordingHookExecutor::default();
     let events = Arc::clone(&recorder.events);
-    repl.session
+    repl.host
+        .session
         .engine
         .as_mut()
         .expect("with_engine installs an engine")
@@ -479,7 +480,7 @@ async fn draining_setup_fires_the_hook_exactly_once_and_clears_it() {
     repl.drain_pending_setup_hook().await;
 
     assert!(
-        repl.pending_setup.is_none(),
+        repl.host.pending_setup.is_none(),
         "the drain must clear the flag"
     );
     {
@@ -513,7 +514,8 @@ fn command_context_carries_the_session_feature_flags() {
     // The command context used to be built with an empty map, so a command
     // that asked whether its flag was on always heard "no".
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
-    repl.options.feature_flags = codape_config::flags::FeatureFlags::parse("+voice_mode,+heapdump");
+    repl.host.options.feature_flags =
+        codape_config::flags::FeatureFlags::parse("+voice_mode,+heapdump");
     let ctx = repl.build_context();
     assert!(ctx.is_feature_enabled("voice_mode"));
     assert!(ctx.is_feature_enabled("heapdump"));
@@ -549,7 +551,7 @@ async fn macro_command_defines_lists_runs_and_deletes() {
         .await
         .unwrap();
     assert!(String::from_utf8_lossy(&out).contains("Deleted macro 'greet'"));
-    assert!(!repl.macro_registry.has("greet"));
+    assert!(!repl.host.macro_registry.has("greet"));
 }
 
 #[tokio::test]
@@ -558,10 +560,10 @@ async fn a_named_macro_can_run_a_builtin_command() {
     // whose segment was a built-in (here /exit) did nothing in headless
     // mode. It now goes through the full entry path.
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
-    repl.macro_registry.define("bye", vec!["/exit".into()]);
+    repl.host.macro_registry.define("bye", vec!["/exit".into()]);
     let mut out = Vec::new();
     repl.execute_command("/bye", &mut out).await.unwrap();
-    assert!(!repl.running, "the macro's built-in did not run");
+    assert!(!repl.host.running, "the macro's built-in did not run");
 }
 
 #[tokio::test]
@@ -590,7 +592,7 @@ async fn agents_command_lists_follows_and_reads_logs() {
         .unwrap();
     assert!(String::from_utf8_lossy(&out).contains("agent-42"));
     assert_eq!(
-        repl.agents.observable_rx.as_ref().unwrap().agent_id(),
+        repl.host.agents.observable_rx.as_ref().unwrap().agent_id(),
         Some("agent-42"),
         "the production subscription should be filtered to the followed agent"
     );
@@ -601,7 +603,8 @@ async fn agents_command_lists_follows_and_reads_logs() {
         .await
         .unwrap();
     assert!(
-        repl.agents
+        repl.host
+            .agents
             .observable_rx
             .as_ref()
             .unwrap()
@@ -644,7 +647,7 @@ async fn agents_command_lists_definitions_with_nothing_spawned() {
         "/tmp".into(),
         ModelId::sonnet(),
     );
-    let manager = repl.agents.manager.as_ref().expect("manager").clone();
+    let manager = repl.host.agents.manager.as_ref().expect("manager").clone();
     manager
         .lock()
         .await
@@ -682,6 +685,7 @@ async fn enter_plan_mode_tool_moves_the_session_s_own_mode() {
     repl.apply_cli_config();
 
     let checker = repl
+        .host
         .session
         .engine
         .as_ref()
@@ -689,7 +693,7 @@ async fn enter_plan_mode_tool_moves_the_session_s_own_mode() {
         .permission_checker();
     assert_eq!(checker.lock().unwrap().mode(), PermissionMode::Default);
 
-    let dispatcher = repl.agents.dispatcher.clone().expect("dispatcher");
+    let dispatcher = repl.host.agents.dispatcher.clone().expect("dispatcher");
     let entered = dispatcher
         .execute("call-1", "EnterPlanMode", &serde_json::json!({}))
         .await;
@@ -726,7 +730,7 @@ async fn a_todo_write_result_fills_the_todo_panel() {
     };
     let mut repl = ReplLoop::with_engine(Box::new(api), "/tmp".into(), ModelId::sonnet());
     repl.with_no_persistence(true);
-    let dispatcher = repl.agents.dispatcher.clone().expect("dispatcher");
+    let dispatcher = repl.host.agents.dispatcher.clone().expect("dispatcher");
     let outcome = dispatcher
         .execute(
             "call-1",
@@ -991,7 +995,7 @@ fn the_transcript_writer_appends_tails_and_rewrites_after_a_shrink() {
     repl.persist_transcript(session_id, &history(1));
 
     // Dropping the sink joins the writer, so the queue is on disk.
-    *repl.transcript.lock().unwrap() = None;
+    *repl.host.transcript.lock().unwrap() = None;
 
     let on_disk = texts(store.read_all(session_id).expect("transcript reads back"));
     assert_eq!(
@@ -1015,7 +1019,7 @@ fn persisting_an_unchanged_history_writes_nothing() {
     repl.persist_transcript("s", &messages);
     repl.persist_transcript("s", &messages);
     repl.persist_transcript("s", &messages);
-    *repl.transcript.lock().unwrap() = None;
+    *repl.host.transcript.lock().unwrap() = None;
 
     assert_eq!(store.read_all("s").expect("transcript reads back").len(), 2);
 }
@@ -1072,7 +1076,7 @@ fn the_trust_command_says_a_quiet_workspace_needs_no_decision() {
 #[test]
 fn command_context_reports_installed_hooks_and_mcp_state() {
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
-    repl.hooks.active = 2;
+    repl.host.hooks.active = 2;
     let ctx = repl.build_context();
     assert_eq!(ctx.active_hooks, 2, "the hook count was not reported");
     assert!(
@@ -1142,7 +1146,8 @@ async fn disabled_slash_commands_skip_builtins_and_macros() {
     // Production applies the flag through `apply_cli_config`, which is
     // also what clears the registry.
     repl.apply_cli_config();
-    repl.macro_registry
+    repl.host
+        .macro_registry
         .define("show-help", vec!["/help".into()]);
 
     let mut out = Vec::new();
@@ -1506,7 +1511,7 @@ fn parse_command_multiple_args() {
 #[test]
 fn repl_loop_new() {
     let loop_obj = ReplLoop::new("/src".into(), ModelId::sonnet());
-    assert!(!loop_obj.commands.is_empty());
+    assert!(!loop_obj.host.commands.is_empty());
 }
 
 #[test]
@@ -1650,7 +1655,7 @@ async fn the_stall_continuation_runs_once() {
     let mut loop_obj = ReplLoop::new("/src".into(), ModelId::sonnet());
     // No engine: the re-submission errors, and the error is what the caller
     // sees — the run does not silently swallow the stall.
-    loop_obj.last_terminal =
+    loop_obj.host.last_terminal =
         Some(codape_core::engine::TerminalReason::TokenLimitStop { produced: false });
     let result = loop_obj
         .continue_after_stall(
@@ -1663,11 +1668,11 @@ async fn the_stall_continuation_runs_once() {
         "the re-submission ran and surfaced: {result:?}"
     );
     assert!(
-        loop_obj.last_terminal.is_none(),
+        loop_obj.host.last_terminal.is_none(),
         "the recorded terminal is consumed by the continuation"
     );
     // A non-stall terminal leaves the result untouched.
-    loop_obj.last_terminal = Some(codape_core::engine::TerminalReason::Completed);
+    loop_obj.host.last_terminal = Some(codape_core::engine::TerminalReason::Completed);
     let untouched = Ok("done".to_string());
     let result = loop_obj
         .continue_after_stall(untouched, "do the task")
@@ -1689,7 +1694,7 @@ async fn headless_help() {
 async fn headless_output_contains_a_rendered_mod_ui_block() {
     let mut repl = ReplLoop::new("/src".into(), ModelId::sonnet());
     let (tx, rx) = mpsc::unbounded_channel();
-    repl.session.event_rx = Some(rx);
+    repl.host.session.event_rx = Some(rx);
     tx.send(EngineEvent::ModUi(vec![
         codape_core::ui_protocol::UiElement::Box {
             title: Some("Mods".to_string()),
@@ -1715,7 +1720,7 @@ async fn headless_output_contains_a_rendered_mod_ui_block() {
 async fn headless_output_contains_a_mod_notice() {
     let mut repl = ReplLoop::new("/src".into(), ModelId::sonnet());
     let (tx, rx) = mpsc::unbounded_channel();
-    repl.session.event_rx = Some(rx);
+    repl.host.session.event_rx = Some(rx);
     tx.send(EngineEvent::ModUi(vec![
         codape_core::ui_protocol::UiElement::Text {
             text: "the mod noticed something".to_string(),
@@ -1814,9 +1819,9 @@ fn apply_command_effects_from_profile() {
     let result = CommandResult::success("advisor mode")
         .with_prompt_profile(codape_core::query_profiles::PromptProfile::Advisor);
     loop_obj.apply_command_effects(&result);
-    assert_eq!(loop_obj.session.effects.prompt_profiles.len(), 1);
+    assert_eq!(loop_obj.host.session.effects.prompt_profiles.len(), 1);
     assert_eq!(
-        loop_obj.session.effects.prompt_profiles[0],
+        loop_obj.host.session.effects.prompt_profiles[0],
         codape_core::query_profiles::PromptProfile::Advisor
     );
 }
@@ -1824,7 +1829,7 @@ fn apply_command_effects_from_profile() {
 #[test]
 fn build_submit_options_includes_effects() {
     let mut loop_obj = ReplLoop::new("/src".into(), ModelId::sonnet());
-    loop_obj.session.effects.prompt_profiles = vec![
+    loop_obj.host.session.effects.prompt_profiles = vec![
         codape_core::query_profiles::PromptProfile::Advisor,
         codape_core::query_profiles::PromptProfile::Reviewer,
     ];
@@ -2005,7 +2010,8 @@ async fn tui_file_changed_handler_fires_one_reference_shaped_event_per_path() {
     );
     let recorder = RecordingHookExecutor::default();
     let events = Arc::clone(&recorder.events);
-    repl.session
+    repl.host
+        .session
         .engine
         .as_mut()
         .expect("with_engine installs an engine")
@@ -2784,7 +2790,7 @@ fn process_local_events_are_not_protocol_frames() {
 async fn stopping_a_running_query_asks_the_engine_and_closes_the_ui() {
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
     let handle = codape_core::engine::InterruptHandle::default();
-    repl.running_query = Some(handle.clone());
+    repl.host.running_query = Some(handle.clone());
 
     let mut ui_state = codape_ui::state::UiState::new();
     ui_state.messages.push(codape_ui::message_list::Message {
@@ -2813,7 +2819,7 @@ async fn stopping_a_running_query_asks_the_engine_and_closes_the_ui() {
 
     assert!(handle.is_interrupted(), "the engine was never told to stop");
     assert!(!thinking, "the UI still thinks a query is running");
-    assert!(repl.running_query.is_none());
+    assert!(repl.host.running_query.is_none());
     assert!(matches!(phase, InteractivePhase::Idle));
     let last = ui_state.messages.messages.last().unwrap();
     assert!(
@@ -2916,8 +2922,8 @@ async fn agent_tool_runs_a_real_subagent_with_parent_tools_and_cwd() {
         temp.path().to_string_lossy().into_owned(),
         ModelId::sonnet(),
     );
-    let dispatcher = repl.agents.dispatcher.take().unwrap();
-    let manager = repl.agents.manager.take().unwrap();
+    let dispatcher = repl.host.agents.dispatcher.take().unwrap();
+    let manager = repl.host.agents.manager.take().unwrap();
 
     let outcome = tokio::time::timeout(
         std::time::Duration::from_secs(10),
@@ -2957,7 +2963,7 @@ async fn agent_tool_runs_a_real_subagent_with_parent_tools_and_cwd() {
 
     let mut saw_started = false;
     let mut saw_completed = false;
-    while let Ok(event) = repl.session.event_rx.as_mut().unwrap().try_recv() {
+    while let Ok(event) = repl.host.session.event_rx.as_mut().unwrap().try_recv() {
         if let EngineEvent::AgentEvent { event, .. } = event {
             match event {
                 codape_core::types::AgentLifecycleEvent::Started => saw_started = true,
@@ -3014,10 +3020,10 @@ async fn worktree_mode_creates_a_worktree_and_runs_there() {
     // The base comes from the session's cwd, not the process's: this is
     // the `--directory /repo --worktree` case, and the test process is not
     // in the repo.
-    let before = repl.agents.dispatcher.as_ref().unwrap().cwd();
+    let before = repl.host.agents.dispatcher.as_ref().unwrap().cwd();
     repl.enter_worktree_mode();
 
-    let session = repl.session.engine.as_ref().unwrap().session().clone();
+    let session = repl.host.session.engine.as_ref().unwrap().session().clone();
     let active = session
         .active_worktree
         .expect("--worktree recorded no worktree");
@@ -3036,7 +3042,7 @@ async fn worktree_mode_creates_a_worktree_and_runs_there() {
         active.path.display()
     );
     assert_eq!(
-        repl.agents.dispatcher.as_ref().unwrap().cwd(),
+        repl.host.agents.dispatcher.as_ref().unwrap().cwd(),
         active.path,
         "the tools still run in the original checkout"
     );
@@ -3045,7 +3051,7 @@ async fn worktree_mode_creates_a_worktree_and_runs_there() {
         "the engine still tells the model to work in the original checkout"
     );
     assert_eq!(
-        repl.cwd,
+        repl.host.cwd,
         active.path.to_string_lossy(),
         "the loop's cwd was not moved"
     );
@@ -3068,7 +3074,7 @@ async fn apply_cli_config_gives_the_engine_the_transcript_directory() {
     repl.apply_cli_config();
     let expected = crate::session_resume::transcript_dir(&cwd);
     assert_eq!(
-        repl.session.engine.as_ref().unwrap().transcript_path(),
+        repl.host.session.engine.as_ref().unwrap().transcript_path(),
         Some(expected.as_path()),
         "the engine was not told where transcripts live"
     );
@@ -3076,7 +3082,8 @@ async fn apply_cli_config_gives_the_engine_the_transcript_directory() {
     repl.with_no_persistence(true);
     repl.apply_cli_config();
     assert!(
-        repl.session
+        repl.host
+            .session
             .engine
             .as_ref()
             .unwrap()
@@ -3107,11 +3114,11 @@ async fn apply_cli_config_turns_add_dir_into_a_sandbox_grant() {
 
     let canonical = std::fs::canonicalize(added.path()).unwrap();
     assert_eq!(
-        repl.extra_sandbox_roots.read().as_slice(),
+        repl.host.extra_sandbox_roots.read().as_slice(),
         std::slice::from_ref(&canonical),
         "the added directory is not in the shared root list"
     );
-    let dispatcher = repl.agents.dispatcher.as_ref().expect("dispatcher");
+    let dispatcher = repl.host.agents.dispatcher.as_ref().expect("dispatcher");
     assert_eq!(
         dispatcher.extra_sandbox_roots(),
         vec![canonical],
@@ -3132,17 +3139,17 @@ fn resolved_agent_sets_prompt_and_tools_unless_flags_win() {
         max_tokens: None,
     });
     assert_eq!(
-        repl.session.effects.override_system_prompt.as_deref(),
+        repl.host.session.effects.override_system_prompt.as_deref(),
         Some("You review code.")
     );
     assert_eq!(
-        repl.session.effects.allowed_tools_override,
+        repl.host.session.effects.allowed_tools_override,
         Some(vec!["Read".into(), "Grep".into()])
     );
 
     // Explicit CLI flags are more specific than the agent file.
-    repl.session.effects.override_system_prompt = Some("explicit prompt".into());
-    repl.session.effects.allowed_tools_override = Some(vec!["Bash".into()]);
+    repl.host.session.effects.override_system_prompt = Some("explicit prompt".into());
+    repl.host.session.effects.allowed_tools_override = Some(vec!["Bash".into()]);
     repl.apply_resolved_agent(ResolvedAgent {
         name: "reviewer".into(),
         system_prompt: "You review code.".into(),
@@ -3151,17 +3158,17 @@ fn resolved_agent_sets_prompt_and_tools_unless_flags_win() {
         max_tokens: None,
     });
     assert_eq!(
-        repl.session.effects.override_system_prompt.as_deref(),
+        repl.host.session.effects.override_system_prompt.as_deref(),
         Some("explicit prompt")
     );
     assert_eq!(
-        repl.session.effects.allowed_tools_override,
+        repl.host.session.effects.allowed_tools_override,
         Some(vec!["Bash".into()])
     );
 
     // An explicitly empty whitelist denies every tool; the agent file
     // must not silently re-grant its own list.
-    repl.session.effects.allowed_tools_override = Some(Vec::new());
+    repl.host.session.effects.allowed_tools_override = Some(Vec::new());
     repl.apply_resolved_agent(ResolvedAgent {
         name: "reviewer".into(),
         system_prompt: "You review code.".into(),
@@ -3170,7 +3177,7 @@ fn resolved_agent_sets_prompt_and_tools_unless_flags_win() {
         max_tokens: None,
     });
     assert_eq!(
-        repl.session.effects.allowed_tools_override,
+        repl.host.session.effects.allowed_tools_override,
         Some(Vec::new())
     );
 }
@@ -3192,17 +3199,17 @@ fn custom_agent(
 fn resolved_agent_model_and_max_tokens_apply_unless_cli_model_wins() {
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
     repl.apply_resolved_agent(custom_agent(Some("agent-model"), Some(2048)));
-    assert_eq!(repl.model.current.0, "agent-model");
-    assert_eq!(repl.model.max_tokens, 2048);
+    assert_eq!(repl.host.model.current.0, "agent-model");
+    assert_eq!(repl.host.model.max_tokens, 2048);
 
     // `--model` is more specific than the agent file.
     let cli_model = ModelId::sonnet();
     let mut explicit = ReplLoop::new("/tmp".into(), cli_model.clone());
     explicit.with_explicit_model_override(true);
     explicit.apply_resolved_agent(custom_agent(Some("agent-model"), Some(2048)));
-    assert_eq!(explicit.model.current, cli_model);
+    assert_eq!(explicit.host.model.current, cli_model);
     assert_eq!(
-        explicit.model.max_tokens, 2048,
+        explicit.host.model.max_tokens, 2048,
         "there is no CLI max-token override; the definition still applies"
     );
 }
@@ -3218,7 +3225,7 @@ async fn resolved_agent_settings_reach_the_session_engine() {
 
     repl.apply_resolved_agent(custom_agent(Some("agent-model"), Some(2048)));
 
-    let engine = repl.session.engine.as_ref().expect("engine is wired");
+    let engine = repl.host.session.engine.as_ref().expect("engine is wired");
     assert_eq!(engine.model().0, "agent-model");
     assert_eq!(engine.max_tokens(), 2048);
 }
@@ -3230,7 +3237,8 @@ async fn teammate_events_reach_the_session_event_channel() {
     let mut repl =
         ReplLoop::with_engine(Box::new(CountingApi::new()), cwd.clone(), ModelId::sonnet());
     let manager = Arc::clone(
-        repl.agents
+        repl.host
+            .agents
             .manager
             .as_ref()
             .expect("with_engine installs an agent manager"),
@@ -3256,7 +3264,7 @@ async fn teammate_events_reach_the_session_event_channel() {
     };
 
     let mut saw_idle = false;
-    while let Ok(event) = repl.session.event_rx.as_mut().unwrap().try_recv() {
+    while let Ok(event) = repl.host.session.event_rx.as_mut().unwrap().try_recv() {
         if let EngineEvent::AgentEvent {
             agent_id: seen,
             event: AgentLifecycleEvent::Idle { reason },
@@ -3314,14 +3322,20 @@ async fn build_submit_options_refreshes_the_parent_context_snapshot() {
         ModelId::sonnet(),
     );
 
-    let mut session = repl.session.engine.as_ref().unwrap().session().clone();
+    let mut session = repl.host.session.engine.as_ref().unwrap().session().clone();
     session.messages.push(Message::user("earlier turn"));
-    repl.session.engine.as_mut().unwrap().set_session(session);
+    repl.host
+        .session
+        .engine
+        .as_mut()
+        .unwrap()
+        .set_session(session);
 
-    let expected_model = repl.model.current.0.clone();
+    let expected_model = repl.host.model.current.0.clone();
     let options = repl.build_submit_options();
     let expected_prompt = options.custom_system_prompt.unwrap_or_default();
     let snapshot = repl
+        .host
         .agents
         .parent_snapshot
         .lock()
@@ -3388,7 +3402,7 @@ async fn the_workflow_tool_is_registered_and_runs_a_script_through_the_session()
         ModelId::sonnet(),
     );
     // Off by default: a workflow spawns agents.
-    let dispatcher = repl.agents.dispatcher.take().unwrap();
+    let dispatcher = repl.host.agents.dispatcher.take().unwrap();
     let tool = dispatcher.registry().get_tool_arc("Workflow").unwrap();
     let refused = tool
         .execute(
@@ -3419,11 +3433,11 @@ async fn artifact_tools_join_the_registry_and_serve_a_real_page() {
 
     repl.start_artifact_serving().await;
     assert!(
-        repl.artifacts.server.is_some(),
+        repl.host.artifacts.server.is_some(),
         "the artifact server did not start"
     );
 
-    let dispatcher = repl.agents.dispatcher.take().unwrap();
+    let dispatcher = repl.host.agents.dispatcher.take().unwrap();
     let registry = dispatcher.registry();
     for name in [
         "Artifact",
@@ -3471,7 +3485,7 @@ async fn artifact_tools_join_the_registry_and_serve_a_real_page() {
     let body = reqwest::get(&url).await.unwrap().text().await.unwrap();
     assert!(body.contains("hello"), "{body}");
 
-    if let Some(server) = repl.artifacts.server.take() {
+    if let Some(server) = repl.host.artifacts.server.take() {
         server.shutdown().await;
     }
 }
@@ -3486,6 +3500,7 @@ async fn headless_starts_artifacts_and_stops_the_server_when_the_turn_ends() {
     let store = tempfile::tempdir().unwrap();
     repl.with_artifact_store_root(store.path().to_path_buf());
     let dispatcher = repl
+        .host
         .agents
         .dispatcher
         .clone()
@@ -3509,7 +3524,7 @@ async fn headless_starts_artifacts_and_stops_the_server_when_the_turn_ends() {
 
     // The server is stopped on exit, and stopping again is harmless.
     assert!(
-        repl.artifacts.server.is_none(),
+        repl.host.artifacts.server.is_none(),
         "the artifact server outlived the headless turn"
     );
     repl.stop_artifact_serving().await;
@@ -3526,7 +3541,11 @@ fn cli_betas_update_the_session_flags_and_capabilities() {
 
     repl.apply_cli_config();
 
-    assert!(repl.setup_error.is_none(), "{:?}", repl.setup_error);
+    assert!(
+        repl.host.setup_error.is_none(),
+        "{:?}",
+        repl.host.setup_error
+    );
     assert!(repl.feature_flags().team_collaboration);
     assert!(!repl.feature_flags().web_browser_tool);
     assert!(repl.feature_flags().voice_mode);
@@ -3768,7 +3787,7 @@ async fn auto_dream_flag_gates_the_dream_manager() {
     );
     off.apply_cli_config();
     assert!(
-        off.memory.auto_dream.is_none(),
+        off.host.memory.auto_dream.is_none(),
         "auto_dream is off by default and must leave no manager behind"
     );
     assert_eq!(
@@ -3784,7 +3803,7 @@ async fn auto_dream_flag_gates_the_dream_manager() {
     on.with_betas(vec!["+auto_dream".into()]);
     on.apply_cli_config();
     assert!(
-        on.memory.auto_dream.is_some(),
+        on.host.memory.auto_dream.is_some(),
         "enabling auto_dream must keep the dream manager"
     );
 }
@@ -3801,7 +3820,8 @@ async fn coordinator_mode_flag_installs_a_coordinator_on_the_engine() {
     );
     off.apply_cli_config();
     assert!(
-        off.session
+        off.host
+            .session
             .engine
             .as_ref()
             .expect("engine")
@@ -3818,6 +3838,7 @@ async fn coordinator_mode_flag_installs_a_coordinator_on_the_engine() {
     on.with_betas(vec!["+coordinator_mode".into()]);
     on.apply_cli_config();
     let coordinator = on
+        .host
         .session
         .engine
         .as_ref()
@@ -3845,7 +3866,12 @@ async fn history_snip_flag_reaches_the_engine_compaction_config() {
     );
     off.apply_cli_config();
     assert!(
-        !off.session.engine.as_ref().expect("engine").history_snip(),
+        !off.host
+            .session
+            .engine
+            .as_ref()
+            .expect("engine")
+            .history_snip(),
         "snip preference is off by default"
     );
 
@@ -3857,7 +3883,12 @@ async fn history_snip_flag_reaches_the_engine_compaction_config() {
     on.with_betas(vec!["+history_snip".into()]);
     on.apply_cli_config();
     assert!(
-        on.session.engine.as_ref().expect("engine").history_snip(),
+        on.host
+            .session
+            .engine
+            .as_ref()
+            .expect("engine")
+            .history_snip(),
         "history_snip must reach the engine's compaction config"
     );
 }
@@ -3880,7 +3911,7 @@ async fn agent_triggers_flag_gates_agent_hooks() {
     off.with_hooks(Some(hooks.clone()));
     off.apply_cli_config();
     assert_eq!(
-        off.hooks.active, 1,
+        off.host.hooks.active, 1,
         "the agent hook must be dropped while the flag is off"
     );
 
@@ -3892,7 +3923,10 @@ async fn agent_triggers_flag_gates_agent_hooks() {
     on.with_hooks(Some(hooks));
     on.with_betas(vec!["+agent_triggers".into()]);
     on.apply_cli_config();
-    assert_eq!(on.hooks.active, 2, "both hooks install once the flag is on");
+    assert_eq!(
+        on.host.hooks.active, 2,
+        "both hooks install once the flag is on"
+    );
 }
 
 /// `--betas` arrives after the tool registry is shared. The Workflow tool
@@ -3905,6 +3939,7 @@ async fn workflow_tool_is_enabled_by_betas_after_registration() {
         ModelId::sonnet(),
     );
     let dispatcher = repl
+        .host
         .agents
         .dispatcher
         .clone()
@@ -3924,7 +3959,11 @@ async fn workflow_tool_is_enabled_by_betas_after_registration() {
     repl.with_betas(vec!["+workflow_scripts".into()]);
     repl.apply_cli_config();
 
-    assert!(repl.setup_error.is_none(), "{:?}", repl.setup_error);
+    assert!(
+        repl.host.setup_error.is_none(),
+        "{:?}",
+        repl.host.setup_error
+    );
     assert!(repl.feature_flags().workflow_scripts);
     assert!(
         tool.descriptor().is_enabled,
@@ -3984,12 +4023,13 @@ fn an_unknown_beta_is_a_setup_error_not_a_silent_drop() {
     repl.apply_cli_config();
 
     let error = repl
+        .host
         .setup_error
         .as_deref()
         .expect("an unknown beta must stop startup");
     assert!(error.contains("--betas"), "{error}");
     assert!(error.contains("definitely_not_a_flag"), "{error}");
-    assert!(!repl.running);
+    assert!(!repl.host.running);
 }
 
 #[test]
@@ -4000,7 +4040,8 @@ fn fetched_pr_context_is_added_to_the_session_context() {
     repl.apply_cli_config();
 
     assert!(
-        repl.session
+        repl.host
+            .session
             .effects
             .extra_context
             .iter()
@@ -4027,7 +4068,7 @@ async fn mcp_tools_join_the_registry_the_model_dispatches_through() {
 
     repl.with_mcp_manager(Arc::clone(&manager));
 
-    let dispatcher = repl.agents.dispatcher.take().unwrap();
+    let dispatcher = repl.host.agents.dispatcher.take().unwrap();
     let registry = dispatcher.registry();
     assert!(
         registry.get_tool_arc("mcp__mock__ping").is_some(),
@@ -4049,17 +4090,17 @@ fn system_prompt_builders_write_the_session_effects() {
     repl.with_system_prompt(Some("replace the prompt".into()));
     repl.with_append_system_prompt(Some("add this".into()));
     assert_eq!(
-        repl.session.effects.override_system_prompt.as_deref(),
+        repl.host.session.effects.override_system_prompt.as_deref(),
         Some("replace the prompt")
     );
     assert_eq!(
-        repl.session.effects.append_system_prompt.as_deref(),
+        repl.host.session.effects.append_system_prompt.as_deref(),
         Some("add this")
     );
 
     // Explicit option values can be cleared, too.
     repl.with_system_prompt(None);
-    assert!(repl.session.effects.override_system_prompt.is_none());
+    assert!(repl.host.session.effects.override_system_prompt.is_none());
 }
 
 /// The baseline team tools are replaced with ones that own a real
@@ -4072,7 +4113,7 @@ async fn team_tools_use_the_session_manager() {
         expected_contents: "unused",
     };
     let mut repl = ReplLoop::with_engine(Box::new(api), "/tmp".into(), ModelId::sonnet());
-    let dispatcher = repl.agents.dispatcher.take().unwrap();
+    let dispatcher = repl.host.agents.dispatcher.take().unwrap();
     let registry = dispatcher.registry();
     let ctx = codape_tools::ToolContext::new(
         codape_tools::ExecutionContext::Normal,
@@ -4119,7 +4160,7 @@ async fn mcp_resource_tools_are_wired_to_the_session_slot() {
         expected_contents: "unused",
     };
     let mut repl = ReplLoop::with_engine(Box::new(api), "/tmp".into(), ModelId::sonnet());
-    let dispatcher = repl.agents.dispatcher.take().unwrap();
+    let dispatcher = repl.host.agents.dispatcher.take().unwrap();
     let ctx = codape_tools::ToolContext::new(
         codape_tools::ExecutionContext::Normal,
         std::path::Path::new("/tmp"),
@@ -4193,15 +4234,16 @@ fn prompt_commands_are_registered_for_discovered_prompts() {
     repl.with_mcp_manager(manager);
 
     let command = repl
+        .host
         .commands
         .find("mcp__my_server__review_file")
         .expect("the sanitised prompt command is registered");
     assert_eq!(command.description, "Review a file");
 
     // A second refresh must not register the same command twice.
-    let before = repl.commands.len();
+    let before = repl.host.commands.len();
     repl.refresh_mcp_prompt_commands();
-    assert_eq!(repl.commands.len(), before);
+    assert_eq!(repl.host.commands.len(), before);
 }
 
 #[test]
@@ -4209,13 +4251,23 @@ fn refresh_registers_prompts_discovered_after_the_manager_was_attached() {
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
     let manager = Arc::new(codape_mcp::manager::McpManager::new());
     repl.with_mcp_manager(Arc::clone(&manager));
-    assert!(repl.commands.find("mcp__my_server__review_file").is_none());
+    assert!(
+        repl.host
+            .commands
+            .find("mcp__my_server__review_file")
+            .is_none()
+    );
 
     // A server that connects (or pushes prompts/list_changed) updates the
     // manager's registry; the next refresh exposes the command.
     manager.register_prompt(sample_prompt());
     repl.refresh_mcp_prompt_commands();
-    assert!(repl.commands.find("mcp__my_server__review_file").is_some());
+    assert!(
+        repl.host
+            .commands
+            .find("mcp__my_server__review_file")
+            .is_some()
+    );
 }
 
 #[test]
@@ -4405,8 +4457,10 @@ fn repl_with_isolated_state(cwd: &std::path::Path, state: &std::path::Path) -> R
     repl.command_history = CommandHistory::new(1000);
     repl.command_history
         .set_file_path(state.join("command_history.jsonl"));
-    repl.macro_registry = MacroRegistry::new();
-    repl.macro_registry.set_file_path(state.join("macros.json"));
+    repl.host.macro_registry = MacroRegistry::new();
+    repl.host
+        .macro_registry
+        .set_file_path(state.join("macros.json"));
     repl
 }
 
@@ -4601,6 +4655,7 @@ async fn a_destructive_command_asks_before_it_runs() {
     assert_eq!(
         harness
             .repl
+            .host
             .permissions
             .pending_destructive_cmd
             .as_ref()
@@ -4611,7 +4666,12 @@ async fn a_destructive_command_asks_before_it_runs() {
     // Answering no drops the work instead of running it later.
     harness.press(press(KeyCode::Char('n'))).await;
     assert!(
-        harness.repl.permissions.pending_destructive_cmd.is_none(),
+        harness
+            .repl
+            .host
+            .permissions
+            .pending_destructive_cmd
+            .is_none(),
         "a refused command stayed queued"
     );
     assert!(
@@ -4723,7 +4783,7 @@ async fn disabling_slash_commands_also_disables_the_builtin_exit() {
     harness.submit("/exit");
 
     assert!(
-        harness.repl.running,
+        harness.repl.host.running,
         "the built-in exit ran despite the flag: {}",
         harness.screen()
     );
@@ -4763,6 +4823,7 @@ async fn a_bare_model_opens_the_picker_and_effort_reads_back_what_was_set() {
     assert_eq!(
         harness
             .repl
+            .host
             .model
             .reasoning_effort
             .map(codape_core::api_client::ReasoningEffort::as_str),
@@ -4777,7 +4838,7 @@ async fn a_typed_prompt_during_a_turn_is_queued_and_says_so() {
     let mut harness = TuiHarness::new(tmp.path(), tmp.path());
     // The engine was moved into the running turn, so this is exactly the
     // shape the loop is in mid-answer.
-    harness.repl.session.engine = None;
+    harness.repl.host.session.engine = None;
     harness.thinking = true;
 
     harness.submit("and also check the tests");
@@ -4890,7 +4951,7 @@ async fn a_defined_macro_runs_its_commands_through_the_full_path() {
         "the macro was not defined: {}",
         harness.screen()
     );
-    assert!(harness.repl.macro_registry.has("greet"));
+    assert!(harness.repl.host.macro_registry.has("greet"));
 
     // Invoking the macro name goes through `execute_single_command`, so a
     // segment is allowed to be a built-in or a registry command and the
@@ -4925,7 +4986,7 @@ async fn compact_and_plan_answer_from_the_session_they_are_attached_to() {
     // do, then compact. The engine owns the messages; `/compact` has to
     // reach through to it rather than truncating the view.
     {
-        let engine = harness.repl.session.engine.as_mut().expect("engine");
+        let engine = harness.repl.host.session.engine.as_mut().expect("engine");
         let mut session = engine.session().clone();
         for index in 0..12 {
             session.messages.push(Message {
@@ -5034,7 +5095,7 @@ async fn copy_puts_the_session_text_on_the_clipboard() {
 
     let mut harness = TuiHarness::new(tmp.path(), tmp.path());
     {
-        let engine = harness.repl.session.engine.as_mut().expect("engine");
+        let engine = harness.repl.host.session.engine.as_mut().expect("engine");
         let mut session = engine.session().clone();
         session
             .messages
@@ -5811,7 +5872,7 @@ async fn the_rewind_list_numbers_the_engines_messages_not_the_drawn_ones() {
     let tmp = tempfile::tempdir().unwrap();
     let mut repl = repl_with_keys(tmp.path());
     {
-        let engine = repl.session.engine.as_mut().expect("engine");
+        let engine = repl.host.session.engine.as_mut().expect("engine");
         let mut session = engine.session().clone();
         session.messages = vec![
             codape_core::types::Message::user("first prompt"),
@@ -5865,7 +5926,7 @@ async fn the_rewind_list_numbers_the_engines_messages_not_the_drawn_ones() {
         press(KeyCode::Enter)
     );
     assert!(ui_state.overlays.top().is_none(), "the list stayed open");
-    let engine = repl.session.engine.as_ref().expect("engine");
+    let engine = repl.host.session.engine.as_ref().expect("engine");
     assert_eq!(engine.session().messages.len(), 2);
 }
 
@@ -5879,7 +5940,7 @@ async fn accepting_the_newest_rewind_row_removes_nothing() {
     let tmp = tempfile::tempdir().unwrap();
     let mut repl = repl_with_keys(tmp.path());
     {
-        let engine = repl.session.engine.as_mut().expect("engine");
+        let engine = repl.host.session.engine.as_mut().expect("engine");
         let mut session = engine.session().clone();
         session.messages = vec![
             codape_core::types::Message::user("first prompt"),
@@ -5907,7 +5968,7 @@ async fn accepting_the_newest_rewind_row_removes_nothing() {
         press(KeyCode::Enter)
     );
     assert!(ui_state.overlays.top().is_none(), "the list stayed open");
-    let engine = repl.session.engine.as_ref().expect("engine");
+    let engine = repl.host.session.engine.as_ref().expect("engine");
     assert_eq!(
         engine.session().messages.len(),
         2,
@@ -6046,7 +6107,7 @@ async fn an_attached_picture_reaches_the_transcript_and_the_turn() {
         media_type: "image/png".into(),
         data: "iVBORw0KGgo=".into(),
     };
-    repl.session.effects.pending_images.push(block);
+    repl.host.session.effects.pending_images.push(block);
 
     let mut ui_state = codape_ui::state::UiState::new();
     let mut thinking = false;
@@ -6079,7 +6140,7 @@ async fn an_attached_picture_reaches_the_transcript_and_the_turn() {
     // send the same screenshot twice. Drawing the row must not be what
     // emptied it: the transcript push happens before the turn is built.
     assert!(
-        repl.session.effects.pending_images.is_empty(),
+        repl.host.session.effects.pending_images.is_empty(),
         "the turn did not take the attached picture"
     );
 }
@@ -6151,6 +6212,7 @@ async fn a_bang_line_never_becomes_a_turn_and_a_bare_bang_is_a_usage_error() {
 /// means "ask" on every call.
 fn allow_the_shell_tool(repl: &ReplLoop) {
     let checker = repl
+        .host
         .session
         .engine
         .as_ref()
@@ -6227,6 +6289,7 @@ async fn a_bang_command_in_plan_mode_is_refused_not_run() {
     let tmp = tempfile::tempdir().unwrap();
     let mut repl = repl_with_keys(tmp.path());
     let checker = repl
+        .host
         .session
         .engine
         .as_ref()
@@ -6265,7 +6328,7 @@ async fn a_bang_command_in_plan_mode_is_refused_not_run() {
         "a plan-mode refusal was not reported: {:?}",
         ui_state.messages.messages
     );
-    assert!(repl.permissions.pending_shell_command.is_none());
+    assert!(repl.host.permissions.pending_shell_command.is_none());
 }
 
 #[tokio::test]
@@ -6345,7 +6408,7 @@ fn a_built_in_output_style_applies_even_with_no_plugins() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let settings = tmp.path().join("settings.json");
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
-    assert!(repl.plugins.output_styles.is_empty());
+    assert!(repl.host.plugins.output_styles.is_empty());
 
     let listing = repl.handle_output_style_command_at(&[], &settings);
     for name in ["default", "explanatory", "learning"] {
@@ -6355,6 +6418,7 @@ fn a_built_in_output_style_applies_even_with_no_plugins() {
     let applied = repl.handle_output_style_command_at(&["explanatory".to_string()], &settings);
     assert!(applied.contains("applied"), "{applied}");
     let prompt = repl
+        .host
         .session
         .effects
         .output_style_text
@@ -6368,10 +6432,10 @@ fn a_built_in_output_style_applies_even_with_no_plugins() {
     );
 
     // An unknown name lists what is available rather than applying.
-    repl.session.effects.output_style_text = None;
+    repl.host.session.effects.output_style_text = None;
     let unknown = repl.handle_output_style_command_at(&["nope".to_string()], &settings);
     assert!(unknown.contains("No output style named"), "{unknown}");
-    assert!(repl.session.effects.output_style_text.is_none());
+    assert!(repl.host.session.effects.output_style_text.is_none());
 }
 
 #[test]
@@ -6379,7 +6443,7 @@ fn a_plugin_style_shadows_the_built_in_of_the_same_name() {
     let tmp = tempfile::tempdir().expect("temp dir");
     let settings = tmp.path().join("settings.json");
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
-    repl.plugins.output_styles = vec![(
+    repl.host.plugins.output_styles = vec![(
         "default".to_string(),
         serde_json::json!({ "prompt": "plugin prompt" }),
     )];
@@ -6387,7 +6451,7 @@ fn a_plugin_style_shadows_the_built_in_of_the_same_name() {
     let applied = repl.handle_output_style_command_at(&["default".to_string()], &settings);
     assert!(applied.contains("applied"), "{applied}");
     assert_eq!(
-        repl.session.effects.output_style_text.as_deref(),
+        repl.host.session.effects.output_style_text.as_deref(),
         Some("plugin prompt"),
         "the built-in replaced the plugin's copy"
     );
@@ -6479,7 +6543,7 @@ fn a_startup_style_is_applied_as_the_appended_prompt() {
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
     repl.with_startup_output_style(Some("learning".to_string()));
     assert_eq!(
-        repl.session.effects.output_style_text.as_deref(),
+        repl.host.session.effects.output_style_text.as_deref(),
         crate::output_styles::built_in("learning").map(|style| style.prompt),
         "the persisted style did not reach the system prompt"
     );
@@ -6515,7 +6579,7 @@ fn a_style_and_an_append_flag_both_reach_the_request() {
 fn a_persisted_style_that_no_longer_resolves_is_dropped() {
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
     repl.with_startup_output_style(Some("a-plugin-that-was-uninstalled".to_string()));
-    assert!(repl.session.effects.output_style_text.is_none());
+    assert!(repl.host.session.effects.output_style_text.is_none());
 }
 
 /// Headless used to assign the operating note to the append slot *before*
@@ -6654,7 +6718,7 @@ async fn a_bang_command_that_needs_approval_waits_for_a_yes() {
         ui_state.overlays.top()
     );
     assert_eq!(
-        repl.permissions.pending_shell_command.as_deref(),
+        repl.host.permissions.pending_shell_command.as_deref(),
         Some("echo needs-approval")
     );
 
@@ -6673,7 +6737,7 @@ async fn a_bang_command_that_needs_approval_waits_for_a_yes() {
         &mut queued,
     )
     .await;
-    assert!(repl.permissions.pending_shell_command.is_none());
+    assert!(repl.host.permissions.pending_shell_command.is_none());
     let mut rx = repl.shell_results.rx.take().expect("shell receiver");
     let result = tokio::time::timeout(std::time::Duration::from_secs(20), rx.recv())
         .await

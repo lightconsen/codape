@@ -18,14 +18,16 @@ use codape_session::session_lifecycle::{
 
 impl super::ReplLoop {
     pub fn current_session_id(&self) -> Option<String> {
-        self.session
+        self.host
+            .session
             .engine
             .as_ref()
             .map(|engine| engine.session().session_id.to_string())
     }
 
     pub fn current_session_title(&self) -> Option<String> {
-        self.session
+        self.host
+            .session
             .engine
             .as_ref()
             .and_then(|engine| engine.session().title.clone())
@@ -42,11 +44,11 @@ impl super::ReplLoop {
         ),
         String,
     > {
-        let messages = session_resume::load_resume_messages(&self.cwd, session_id)
+        let messages = session_resume::load_resume_messages(&self.host.cwd, session_id)
             .map_err(|e| e.to_string())?;
-        let snapshot = session_resume::load_snapshot(&self.cwd, session_id);
+        let snapshot = session_resume::load_snapshot(&self.host.cwd, session_id);
 
-        if let Some(ref mut engine) = self.session.engine {
+        if let Some(ref mut engine) = self.host.session.engine {
             let mut session = engine.session().clone();
             if replace_session_id && let Ok(parsed) = uuid::Uuid::parse_str(session_id) {
                 session.session_id = parsed;
@@ -103,7 +105,7 @@ impl super::ReplLoop {
         let session_id = self
             .current_session_id()
             .unwrap_or_else(|| "unknown".to_string());
-        let store = codape_core::JobStore::new(&self.cwd);
+        let store = codape_core::JobStore::new(&self.host.cwd);
         let adopted = match codape_core::adopt_for_session(
             &store,
             codape_core::task::now_ms(),
@@ -123,29 +125,29 @@ impl super::ReplLoop {
     }
 
     pub fn persist_interactive_snapshot(&self, ui_state: &codape_ui::state::UiState) {
-        if self.options.no_persistence {
+        if self.host.options.no_persistence {
             return;
         }
-        let Some(engine) = self.session.engine.as_ref() else {
+        let Some(engine) = self.host.session.engine.as_ref() else {
             return;
         };
         let session = engine.session();
         let session_id = session.session_id.to_string();
         self.persist_transcript(&session_id, &session.messages);
         let snapshot = build_interactive_snapshot(ui_state, self.current_session_title());
-        if let Err(err) = session_resume::save_snapshot(&self.cwd, &session_id, &snapshot) {
+        if let Err(err) = session_resume::save_snapshot(&self.host.cwd, &session_id, &snapshot) {
             tracing::warn!("Failed to persist interactive snapshot for {session_id}: {err}");
         }
         // The SQLite index is a search accelerator over the transcript, not a
         // second source of truth: a failure only warns.
         session_resume::index_saved_session(
-            &self.cwd,
+            &self.host.cwd,
             &session_id,
             session.title.as_deref(),
             &session.messages,
         );
         session_resume::index_session_usage(
-            &self.cwd,
+            &self.host.cwd,
             &session_id,
             session.cost_usd,
             i64::try_from(
@@ -165,8 +167,9 @@ impl super::ReplLoop {
     /// (compaction, rewind, a different session) is sent as a rewrite: an
     /// append would leave behind a tail the session no longer has.
     pub fn persist_transcript(&self, session_id: &str, messages: &[Message]) {
-        let dir = session_resume::transcript_dir(&self.cwd);
+        let dir = session_resume::transcript_dir(&self.host.cwd);
         let mut slot = self
+            .host
             .transcript
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -217,14 +220,14 @@ impl super::ReplLoop {
     }
 
     pub fn clear_interactive_snapshot(&self, session_id: Option<&str>) {
-        if self.options.no_persistence {
+        if self.host.options.no_persistence {
             return;
         }
         let session_id = session_id
             .map(ToString::to_string)
             .or_else(|| self.current_session_id());
         if let Some(session_id) = session_id
-            && let Err(err) = session_resume::remove_snapshot(&self.cwd, &session_id)
+            && let Err(err) = session_resume::remove_snapshot(&self.host.cwd, &session_id)
         {
             tracing::warn!("Failed to remove interactive snapshot for {session_id}: {err}");
         }
@@ -232,7 +235,7 @@ impl super::ReplLoop {
         // removed. Dropping the sink joins the thread, so anything already
         // queued lands before `/clear` reports success — exactly what a person
         // asking to clear expects to be gone.
-        if let Ok(mut slot) = self.transcript.lock() {
+        if let Ok(mut slot) = self.host.transcript.lock() {
             *slot = None;
         }
     }
@@ -285,11 +288,11 @@ impl super::ReplLoop {
     ) -> std::result::Result<String, String> {
         match requested_session {
             Some(requested)
-                if !session_resume::transcript_dir(&self.cwd)
+                if !session_resume::transcript_dir(&self.host.cwd)
                     .join(format!("{requested}.jsonl"))
                     .exists() =>
             {
-                let matches = session_resume::search_sessions(&self.cwd, requested, 5);
+                let matches = session_resume::search_sessions(&self.host.cwd, requested, 5);
                 match matches.as_slice() {
                     [one] => Ok(one.session_id.clone()),
                     [] => Ok(requested.to_string()),
@@ -312,7 +315,7 @@ impl super::ReplLoop {
                 }
             }
             Some(requested) => Ok(requested.to_string()),
-            None => session_resume::latest_session_id(&self.cwd).ok_or_else(|| {
+            None => session_resume::latest_session_id(&self.host.cwd).ok_or_else(|| {
                 "No previous sessions found in .codape/transcripts for this workspace.".to_string()
             }),
         }
@@ -373,8 +376,8 @@ impl super::ReplLoop {
         }
 
         let macros_path = config_dir.join("macros.json");
-        self.macro_registry.set_file_path(macros_path);
-        if let Err(e) = self.macro_registry.load() {
+        self.host.macro_registry.set_file_path(macros_path);
+        if let Err(e) = self.host.macro_registry.load() {
             tracing::warn!("Failed to load macros: {e}");
         }
     }
@@ -411,7 +414,7 @@ impl super::ReplLoop {
     /// TUI calls this at start-up and again when a turn releases the engine.
     #[cfg(feature = "hot-reload")]
     pub fn sync_hook_watch_paths(&mut self) {
-        let Some(engine) = self.session.engine.as_ref() else {
+        let Some(engine) = self.host.session.engine.as_ref() else {
             return;
         };
         let paths: Vec<std::path::PathBuf> = engine
@@ -432,12 +435,12 @@ impl super::ReplLoop {
     /// the engine the turn is using.
     #[cfg(feature = "hot-reload")]
     pub async fn spawn_headless_file_watcher(&mut self) -> Option<HeadlessHookWatcher> {
-        let engine = self.session.engine.as_mut()?;
+        let engine = self.host.session.engine.as_mut()?;
         engine.ensure_session_started().await;
 
         let hooks = engine.hook_executor();
         let session_id = engine.session().session_id.to_string();
-        let mut paths = default_settings_paths(&self.cwd);
+        let mut paths = default_settings_paths(&self.host.cwd);
         paths.extend(
             engine
                 .watch_paths()

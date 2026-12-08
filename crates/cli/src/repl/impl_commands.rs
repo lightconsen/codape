@@ -10,32 +10,33 @@ impl ReplLoop {
     /// Apply effects from a CommandResult to session state.
     pub(super) fn apply_command_effects(&mut self, result: &CommandResult) {
         if let Some(profile) = result.prompt_profile
-            && !self.session.effects.prompt_profiles.contains(&profile)
+            && !self.host.session.effects.prompt_profiles.contains(&profile)
         {
-            self.session.effects.prompt_profiles.push(profile);
+            self.host.session.effects.prompt_profiles.push(profile);
         }
 
         if let Some(ref prompt) = result.override_system_prompt {
             // Override takes precedence: replace the base prompt entirely
-            self.session.effects.override_system_prompt = Some(prompt.clone());
+            self.host.session.effects.override_system_prompt = Some(prompt.clone());
         } else if let Some(ref prompt) = result.append_system_prompt {
-            if let Some(ref existing) = self.session.effects.append_system_prompt {
-                self.session.effects.append_system_prompt = Some(format!("{existing}\n{prompt}"));
+            if let Some(ref existing) = self.host.session.effects.append_system_prompt {
+                self.host.session.effects.append_system_prompt =
+                    Some(format!("{existing}\n{prompt}"));
             } else {
-                self.session.effects.append_system_prompt = Some(prompt.clone());
+                self.host.session.effects.append_system_prompt = Some(prompt.clone());
             }
         }
 
         if let Some(ref ctx) = result.extra_context {
-            self.session.effects.extra_context.push(ctx.clone());
+            self.host.session.effects.extra_context.push(ctx.clone());
         }
 
         if let Some(ref prompt) = result.submit_prompt {
-            self.session.effects.pending_submit_prompt = Some(prompt.clone());
+            self.host.session.effects.pending_submit_prompt = Some(prompt.clone());
         }
 
         if let Some(ref tools) = result.allowed_tools_override {
-            self.session.effects.allowed_tools_override = Some(tools.clone());
+            self.host.session.effects.allowed_tools_override = Some(tools.clone());
         }
     }
 
@@ -47,7 +48,7 @@ impl ReplLoop {
         // synchronously, while firing a hook is async, so record a successful
         // run here; the async entry points drain it into `HookEvent::Setup`.
         if cmd_name == "init" && !Self::command_result_is_error(result) {
-            self.pending_setup = Some(format!("/{cmd_name}"));
+            self.host.pending_setup = Some(format!("/{cmd_name}"));
         }
 
         // `/backfill-sessions` needs the index handle, which only the CLI
@@ -59,7 +60,7 @@ impl ReplLoop {
         // A command that needs the plugin manager or an async installer says
         // so in its result; the entry points carry it out.
         if let Some(deferred) = result.deferred.clone() {
-            self.pending_deferred = Some(deferred);
+            self.host.pending_deferred = Some(deferred);
         }
 
         if cmd_name == "vim" && result.state_changed {
@@ -85,15 +86,15 @@ impl ReplLoop {
     /// for the next status line. The report is what `/backfill-sessions`
     /// goes on to show.
     fn run_session_backfill(&mut self) {
-        let transcripts = session_resume::transcript_dir(&self.cwd);
-        let db = session_resume::sessions_db_path(&self.cwd);
+        let transcripts = session_resume::transcript_dir(&self.host.cwd);
+        let db = session_resume::sessions_db_path(&self.host.cwd);
         let report = codape_memory::session_index::SessionIndex::open(&db)
             .map_err(|error| error.to_string())
             .and_then(|index| {
-                codape_memory::session_backfill::backfill(&index, &self.cwd, &transcripts)
+                codape_memory::session_backfill::backfill(&index, &self.host.cwd, &transcripts)
                     .map_err(|error| error.to_string())
             });
-        self.last_backfill = Some(match report {
+        self.host.last_backfill = Some(match report {
             Ok(report) => format!(
                 "Indexed {} of {} transcript file(s) ({} skipped).",
                 report.indexed, report.transcripts, report.skipped
@@ -113,7 +114,7 @@ impl ReplLoop {
         if cmd_name != "backfill-sessions" {
             return output.to_string();
         }
-        match self.last_backfill.take() {
+        match self.host.last_backfill.take() {
             Some(report) => format!("{output}\n{report}"),
             None => output.to_string(),
         }
@@ -135,7 +136,10 @@ impl ReplLoop {
     /// added line apart from a removed one. A failure goes to the transcript
     /// instead of an empty coloured pane.
     pub(super) fn show_diff_pane(&self, ui_state: &mut codape_ui::state::UiState, args: &[String]) {
-        let result = self.commands.execute("diff", &self.build_context(), args);
+        let result = self
+            .host
+            .commands
+            .execute("diff", &self.build_context(), args);
         if Self::command_result_is_error(&result) {
             ui_state.notifications.err("Could not read a diff");
             ui_state.messages.push(codape_ui::message_list::Message {

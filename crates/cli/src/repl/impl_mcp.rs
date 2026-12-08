@@ -211,7 +211,7 @@ impl ReplLoop {
                 .info("No plugin source given; nothing was installed.");
             return;
         }
-        self.pending_deferred = Some(codape_commands::CommandDeferred::PluginInstall {
+        self.host.pending_deferred = Some(codape_commands::CommandDeferred::PluginInstall {
             source: source.to_string(),
         });
         ui_state
@@ -222,7 +222,7 @@ impl ReplLoop {
 
     /// What a plugin contributes, as the inspect row prints it.
     fn plugin_detail(&self, name: &str) -> String {
-        let Some(manager) = self.plugins.manager.as_ref() else {
+        let Some(manager) = self.host.plugins.manager.as_ref() else {
             return format!("No plugin manager in this session, so {name} has no details.");
         };
         let Some(handle) = manager.get_plugin(name) else {
