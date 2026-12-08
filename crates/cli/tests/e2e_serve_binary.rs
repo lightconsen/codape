@@ -56,6 +56,17 @@ fn free_port() -> u16 {
     listener.local_addr().expect("addr").port()
 }
 
+/// Serializes the spawned-server tests in this binary.
+///
+/// `free_port` releases its probe socket before the daemon binds the port, so
+/// two tests running at once can be handed the same number: the second
+/// client then connects to the *first* test's server and sees its session
+/// already at `sess_1` — `sessions_survive_a_restart_without_reusing_an_id`
+/// failed exactly that way on an instrumented CI run. Each test here is a
+/// few seconds of subprocess work, so serializing costs nothing a build
+/// would miss.
+static SERVE_PORT_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 async fn connect(port: u16) -> tokio_tungstenite::WebSocketStream<tokio::net::TcpStream> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
     loop {
@@ -88,6 +99,8 @@ async fn recv_text(ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpSt
 
 #[tokio::test]
 async fn serve_authenticates_and_answers_a_query() {
+    // See `SERVE_PORT_LOCK`: the port-probe race this guards against.
+    let _port_guard = SERVE_PORT_LOCK.lock().await;
     let (mut provider, base_url) = start_static_provider();
     let config_home = tempfile::tempdir().expect("config home");
     std::fs::write(
@@ -243,6 +256,8 @@ async fn authenticate(
 /// `sess_1` and silently take over the earlier session.
 #[tokio::test]
 async fn sessions_survive_a_restart_without_reusing_an_id() {
+    // See `SERVE_PORT_LOCK`: the port-probe race this guards against.
+    let _port_guard = SERVE_PORT_LOCK.lock().await;
     let (mut provider, base_url) = start_static_provider();
     let config_home = tempfile::tempdir().expect("config home");
     std::fs::write(
