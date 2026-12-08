@@ -1360,6 +1360,7 @@ dependencies = [
  "codape-tools",
  "codape-workflow",
  "futures",
+ "home",
  "libc",
  "notify",
  "serde_json",

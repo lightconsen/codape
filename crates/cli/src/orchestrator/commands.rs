@@ -588,8 +588,8 @@ impl StartupOrchestrator {
                 // resolves against these marketplaces.
                 let mut configured = plugin_host.marketplaces;
                 configured.extend(self.ctx.config.marketplaces.iter().cloned());
-                let marketplaces = Self::configured_marketplaces(&configured);
-                Self::register_marketplaces(&manager, &marketplaces);
+                let marketplaces = super::configured_marketplaces(&configured);
+                super::register_marketplaces(&manager, &marketplaces);
 
                 // A bare name is a marketplace listing; a URL, git remote, or
                 // existing directory is a source. `PluginSource` is the same

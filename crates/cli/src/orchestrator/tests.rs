@@ -1112,7 +1112,7 @@ async fn ready_phase_succeeds() {
 
 #[test]
 fn find_project_config_returns_none_for_empty_cwd() {
-    let result = StartupOrchestrator::find_project_config("/nonexistent");
+    let result = find_project_config("/nonexistent");
     assert!(result.is_none());
 }
 
@@ -1132,7 +1132,7 @@ fn find_project_config_never_returns_the_user_settings_file() {
     let user_file = home.join(".codape/settings.json");
     std::fs::write(&user_file, "{}").unwrap();
 
-    let found = StartupOrchestrator::find_project_config_bounded(
+    let found = codape_session::plugins::find_project_config_bounded(
         &repo.to_string_lossy(),
         &user_file,
         std::slice::from_ref(&home),
@@ -1146,7 +1146,7 @@ fn find_project_config_never_returns_the_user_settings_file() {
     let project_file = repo.join(".codape/settings.json");
     std::fs::create_dir_all(repo.join(".codape")).unwrap();
     std::fs::write(&project_file, "{}").unwrap();
-    let found = StartupOrchestrator::find_project_config_bounded(
+    let found = codape_session::plugins::find_project_config_bounded(
         &repo.to_string_lossy(),
         &user_file,
         &[home],
@@ -1789,7 +1789,7 @@ fn configured_marketplaces_include_settings_and_drop_duplicates() {
             url: "https://plugins.example".into(),
         },
     ];
-    let entries = StartupOrchestrator::configured_marketplaces(&configured);
+    let entries = configured_marketplaces(&configured);
     assert_eq!(
         entries
             .iter()

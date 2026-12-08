@@ -261,7 +261,7 @@ impl StartupOrchestrator {
             .settings_path
             .clone()
             .unwrap_or_else(|| codape_config::config_home().join("settings.json"));
-        ConfigService::new(user_path, Self::find_project_config(&self.ctx.input.cwd))
+        ConfigService::new(user_path, super::find_project_config(&self.ctx.input.cwd))
             .with_local_config_path(Self::local_config_path(&self.ctx.input.cwd))
     }
 

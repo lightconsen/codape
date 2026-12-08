@@ -273,7 +273,7 @@ impl ReplLoop {
         // path must work in a session started before any marketplace phase.
         let service = codape_config::settings::ConfigService::new(
             codape_config::config_home().join("settings.json"),
-            crate::orchestrator::StartupOrchestrator::find_project_config(cwd),
+            crate::orchestrator::find_project_config(cwd),
         )
         .with_local_config_path(std::path::Path::new(cwd).join(".codape/settings.local.json"));
         let host = service.load_plugin_host_config();
@@ -282,9 +282,8 @@ impl ReplLoop {
         {
             tracing::warn!(%error, "plugin userConfig was not applied before install");
         }
-        let marketplaces =
-            crate::orchestrator::StartupOrchestrator::configured_marketplaces(&host.marketplaces);
-        crate::orchestrator::StartupOrchestrator::register_marketplaces(&manager, &marketplaces);
+        let marketplaces = crate::orchestrator::configured_marketplaces(&host.marketplaces);
+        crate::orchestrator::register_marketplaces(&manager, &marketplaces);
 
         let detected = PluginSource::detect(source);
         let result = if detected.is_marketplace() {

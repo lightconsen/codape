@@ -766,13 +766,13 @@ impl super::ReplLoop {
     pub fn configured_marketplace_names(&self) -> Vec<(String, String)> {
         let service = codape_config::settings::ConfigService::new(
             codape_config::config_home().join("settings.json"),
-            crate::orchestrator::StartupOrchestrator::find_project_config(&self.host.cwd),
+            crate::orchestrator::find_project_config(&self.host.cwd),
         )
         .with_local_config_path(
             std::path::Path::new(&self.host.cwd).join(".codape/settings.local.json"),
         );
         let host = service.load_plugin_host_config();
-        crate::orchestrator::StartupOrchestrator::configured_marketplaces(&host.marketplaces)
+        crate::orchestrator::configured_marketplaces(&host.marketplaces)
     }
 
     /// Handle a key while a modal list owns the keyboard.

@@ -558,8 +558,7 @@ async fn write_frame(frame: &Value) -> std::io::Result<()> {
 /// configured still applies.
 fn load_settings(cwd: &Path) -> codape_config::Settings {
     let user_path = codape_config::config_home().join("settings.json");
-    let project =
-        crate::orchestrator::StartupOrchestrator::find_project_config(&cwd.to_string_lossy());
+    let project = crate::orchestrator::find_project_config(&cwd.to_string_lossy());
     let service = codape_config::ConfigService::new(user_path, project)
         .with_local_config_path(cwd.join(".codape/settings.local.json"));
     match service.resolve_with_workspace_trust(false) {

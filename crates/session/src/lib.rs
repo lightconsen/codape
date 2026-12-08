@@ -23,6 +23,7 @@ pub mod memory_tools;
 pub mod output_ceiling;
 pub mod plugin_monitors;
 pub mod plugin_prefs;
+pub mod plugins;
 pub mod provider;
 pub mod runtime_tools;
 pub mod session_lifecycle;
