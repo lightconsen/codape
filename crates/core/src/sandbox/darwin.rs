@@ -5,6 +5,7 @@
 //! killed by the kernel, which a harness reports as a signal rather than an
 //! out-of-memory; the watchdog is what names the cause.
 
+#[cfg(unix)]
 use super::{RlimitResource, memory_limit_resource};
 
 /// Apply `cur`/`max` to `resource`, returning the kernel's errno on rejection.

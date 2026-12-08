@@ -41,7 +41,9 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use thiserror::Error;
 mod credentials;
+#[cfg(unix)]
 mod darwin;
+#[cfg(target_os = "macos")]
 pub use darwin::apply_darwin_memory_limit;
 #[cfg(target_os = "macos")]
 use darwin::memory_watchdog::MemoryWatchdog;
