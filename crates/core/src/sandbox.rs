@@ -52,6 +52,7 @@ use darwin::{
     memory_watchdog_start_micros, try_setrlimit,
 };
 mod landlock;
+#[cfg(target_os = "macos")]
 mod macos;
 #[cfg(test)]
 use landlock::landlock_disabled_by_env;

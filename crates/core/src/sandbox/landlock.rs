@@ -288,7 +288,7 @@ pub fn landlock_restrict(ruleset_fd: std::os::fd::RawFd) -> std::io::Result<()> 
 /// writable delegated tree for containers and tests.
 #[cfg(target_os = "linux")]
 pub mod cgroup {
-    use super::SandboxError;
+    use crate::sandbox::SandboxError;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicU64, Ordering};
 
