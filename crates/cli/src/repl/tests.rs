@@ -781,21 +781,23 @@ fn tool_events_are_recorded_in_telemetry() {
 
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
     repl.with_telemetry_handle(Some(handle.clone()));
-    repl.record_engine_event_telemetry(&EngineEvent::ToolCallStart {
-        id: "call-1".into(),
-        name: "Read".into(),
-        summary: "read a file".into(),
-        input: None,
-    });
-    repl.record_engine_event_telemetry(&EngineEvent::ToolCallEnd {
-        id: "call-1".into(),
-        result: ToolResult {
-            tool_call_id: "call-1".into(),
-            output: "ok".into(),
-            is_error: false,
-            images: Vec::new(),
-        },
-    });
+    repl.host
+        .record_engine_event_telemetry(&EngineEvent::ToolCallStart {
+            id: "call-1".into(),
+            name: "Read".into(),
+            summary: "read a file".into(),
+            input: None,
+        });
+    repl.host
+        .record_engine_event_telemetry(&EngineEvent::ToolCallEnd {
+            id: "call-1".into(),
+            result: ToolResult {
+                tool_call_id: "call-1".into(),
+                output: "ok".into(),
+                is_error: false,
+                images: Vec::new(),
+            },
+        });
     handle.shutdown();
 
     let store = codape_telemetry::TelemetryStore::open(file.path()).unwrap();
@@ -1743,7 +1745,10 @@ async fn headless_output_contains_a_mod_notice() {
 #[test]
 fn headless_output_is_the_model_output_verbatim() {
     let output = "The answer is 4.".to_string();
-    let formatted = ReplLoop::headless_final_output(output.clone(), &TerminalReason::Completed);
+    let formatted = codape_session::host_structs::SessionHost::headless_final_output(
+        output.clone(),
+        &TerminalReason::Completed,
+    );
     assert_eq!(
         formatted, output,
         "a completed turn must return the model's bytes unchanged"
@@ -1759,8 +1764,10 @@ fn headless_output_never_reads_the_prompt_named_file() {
     // The formatter takes no prompt and touches no filesystem, so the only
     // thing it can return is the model's output.
     let model_output = "I summarized src/lib.rs without printing it.".to_string();
-    let formatted =
-        ReplLoop::headless_final_output(model_output.clone(), &TerminalReason::Completed);
+    let formatted = codape_session::host_structs::SessionHost::headless_final_output(
+        model_output.clone(),
+        &TerminalReason::Completed,
+    );
     assert_eq!(formatted, model_output);
     assert!(
         !formatted.contains("pub fn secret"),
@@ -1772,7 +1779,7 @@ fn headless_output_never_reads_the_prompt_named_file() {
 /// guessing why the run stopped.
 #[test]
 fn headless_output_annotates_abnormal_termination() {
-    let formatted = ReplLoop::headless_final_output(
+    let formatted = codape_session::host_structs::SessionHost::headless_final_output(
         "partial answer".to_string(),
         &TerminalReason::MaxTurnsReached,
     );
@@ -1784,7 +1791,7 @@ fn headless_output_annotates_abnormal_termination() {
 /// on, and the partial text still comes first.
 #[test]
 fn headless_output_says_when_an_answer_may_be_incomplete() {
-    let formatted = ReplLoop::headless_final_output(
+    let formatted = codape_session::host_structs::SessionHost::headless_final_output(
         "the first half".to_string(),
         &TerminalReason::IncompleteAnswer {
             message: "connection reset mid-body".to_string(),

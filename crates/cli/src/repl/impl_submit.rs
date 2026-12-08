@@ -309,7 +309,7 @@ impl ReplLoop {
         self.host.session.engine = Some(engine);
         self.host.session.event_rx = live_events;
 
-        self.record_turn_telemetry(&result);
+        self.host.record_turn_telemetry(&result);
         // The headless driver reads this after the turn: a stall terminal is
         // its cue to send the run back once, the artifact continuation's
         // sibling.
@@ -501,7 +501,9 @@ impl ReplLoop {
                     "The AI service is temporarily unavailable. Your conversation context is preserved. Please try again later.\n({message})"
                 )
             }
-            Ok(reason) => Self::headless_final_output(output, &reason),
+            Ok(reason) => {
+                codape_session::host_structs::SessionHost::headless_final_output(output, &reason)
+            }
             Err(e) => format!("Query failed: {e}"),
         }
     }

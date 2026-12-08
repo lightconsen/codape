@@ -56,7 +56,6 @@ mod impl_input;
 mod impl_mcp;
 mod impl_settings;
 mod impl_submit;
-mod impl_telemetry;
 mod impl_theme;
 mod impl_turn;
 pub(crate) mod pickers;

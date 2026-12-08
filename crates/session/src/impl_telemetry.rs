@@ -1,25 +1,26 @@
 //! What the loop reports about itself: engine and turn telemetry, the
 //! agent-event drain, and the closing line a headless run prints.
 //!
-//! Fourth slice of the `impl ReplLoop` split.
+//! Fourth slice of the `impl ReplLoop` split, now `impl SessionHost`.
 
-use super::{EngineEvent, ReplLoop, Result, TerminalReason};
+use crate::host_structs::SessionHost;
+use codape_core::engine::TerminalReason;
+use codape_core::types::EngineEvent;
 
-impl ReplLoop {
+impl SessionHost {
     /// Record a tool event for telemetry, when the session opted in.
-    pub(super) fn record_engine_event_telemetry(&mut self, event: &EngineEvent) {
-        let Some(handle) = self.host.telemetry.as_ref() else {
+    pub fn record_engine_event_telemetry(&mut self, event: &EngineEvent) {
+        let Some(handle) = self.telemetry.as_ref() else {
             return;
         };
         match event {
             EngineEvent::ToolCallStart { id, name, .. } => {
-                self.host
-                    .tools
+                self.tools
                     .starts
                     .insert(id.clone(), (name.clone(), std::time::Instant::now()));
             }
             EngineEvent::ToolCallEnd { id, result } => {
-                if let Some((tool_name, started)) = self.host.tools.starts.remove(id) {
+                if let Some((tool_name, started)) = self.tools.starts.remove(id) {
                     handle.record(codape_telemetry::TelemetryEvent::ToolUsed {
                         tool_name,
                         success: !result.is_error,
@@ -34,33 +35,33 @@ impl ReplLoop {
     }
 
     /// Record per-turn API usage and terminal errors.
-    pub(super) fn record_turn_telemetry(&mut self, result: &Result<TerminalReason, String>) {
-        let Some(ref handle) = self.host.telemetry else {
+    pub fn record_turn_telemetry(&mut self, result: &Result<TerminalReason, String>) {
+        let Some(ref handle) = self.telemetry else {
             return;
         };
-        if let Some(engine) = self.host.session.engine.as_ref() {
+        if let Some(engine) = self.session.engine.as_ref() {
             let usage = engine.total_usage();
             let tokens_in = usage
                 .input_tokens
-                .saturating_sub(self.host.tools.last_usage.input_tokens);
+                .saturating_sub(self.tools.last_usage.input_tokens);
             let tokens_out = usage
                 .output_tokens
-                .saturating_sub(self.host.tools.last_usage.output_tokens);
+                .saturating_sub(self.tools.last_usage.output_tokens);
             if tokens_in > 0 || tokens_out > 0 {
-                let provider = if self.host.model.current.0.starts_with("claude") {
+                let provider = if self.model.current.0.starts_with("claude") {
                     "anthropic"
                 } else {
                     "custom"
                 };
                 handle.record(codape_telemetry::TelemetryEvent::ApiCall {
                     provider: provider.to_string(),
-                    model: self.host.model.current.0.clone(),
+                    model: self.model.current.0.clone(),
                     tokens_in: u32::try_from(tokens_in).unwrap_or(u32::MAX),
                     tokens_out: u32::try_from(tokens_out).unwrap_or(u32::MAX),
                     timestamp: chrono::Utc::now(),
                 });
             }
-            self.host.tools.last_usage = usage;
+            self.tools.last_usage = usage;
         }
 
         let (error_type, message) = match result {
@@ -89,8 +90,8 @@ impl ReplLoop {
     /// for external observers (and what `subscribe_to_agent` is for). Keeping
     /// it drained prevents the broadcast buffer from growing and records
     /// sub-agent activity in debug logs.
-    pub(super) fn drain_agent_observable_events(&mut self) {
-        let Some(rx) = self.host.agents.observable_rx.as_mut() else {
+    pub fn drain_agent_observable_events(&mut self) {
+        let Some(rx) = self.agents.observable_rx.as_mut() else {
             return;
         };
         loop {
@@ -105,7 +106,7 @@ impl ReplLoop {
                     tracing::warn!(skipped, "sub-agent event stream lagged");
                 }
                 Err(tokio::sync::broadcast::error::TryRecvError::Closed) => {
-                    self.host.agents.observable_rx = None;
+                    self.agents.observable_rx = None;
                     break;
                 }
             }
@@ -119,7 +120,7 @@ impl ReplLoop {
     /// but nothing here reads a file named in the prompt or rewrites the
     /// model's bytes: a prompt that says "read src/lib.rs" must not turn into
     /// file content the model never emitted.
-    pub(super) fn headless_final_output(output: String, reason: &TerminalReason) -> String {
+    pub fn headless_final_output(output: String, reason: &TerminalReason) -> String {
         // A stream that died mid-answer gets a sentence a reader can act on
         // rather than a `Debug` dump: the text above it is theirs, and the
         // question they have is whether it is finished.

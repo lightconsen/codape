@@ -29,6 +29,7 @@ codape-commands = { path = "../commands" }
 codape-config = { path = "../config" }
 
 serde_json.workspace = true
+chrono.workspace = true
 anyhow.workspace = true
 tokio-util.workspace = true
 codape-workflow = { path = "../workflow" }

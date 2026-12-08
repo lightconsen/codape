@@ -615,7 +615,7 @@ impl super::ReplLoop {
             .map(|rx| std::iter::from_fn(|| rx.try_recv().ok()).collect())
             .unwrap_or_default();
         for event in events {
-            self.record_engine_event_telemetry(&event);
+            self.host.record_engine_event_telemetry(&event);
             if let Some(sink) = protocol.as_mut()
                 && let Some(frame) =
                     protocol_frame(&event, session_id, self.host.options.verbose_tool_input)
@@ -634,7 +634,7 @@ impl super::ReplLoop {
                 _ => {}
             }
         }
-        self.drain_agent_observable_events();
+        self.host.drain_agent_observable_events();
     }
 }
 

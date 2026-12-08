@@ -25,7 +25,7 @@ impl ReplLoop {
         use codape_ui::overlay::Overlay;
         use std::time::{Duration, Instant};
 
-        self.record_engine_event_telemetry(&engine_event);
+        self.host.record_engine_event_telemetry(&engine_event);
         match engine_event {
             EngineEvent::ThinkingDelta(delta) => {
                 // Reasoning is its own row, and it belongs above the answer it

@@ -679,7 +679,7 @@ impl super::ReplLoop {
                 }
 
                 () = tokio::time::sleep(Duration::from_millis(100)), if thinking => {
-                    self.drain_agent_observable_events();
+                    self.host.drain_agent_observable_events();
                 }
 
                 // A chord's first half with no second half arriving. The
@@ -779,7 +779,7 @@ impl super::ReplLoop {
                     elicit_rx = None;
                     tui_elicit_rx = None;
                     self.host.mcp.pending_elicitation = None;
-                    self.record_turn_telemetry(&result);
+                    self.host.record_turn_telemetry(&result);
                     self.host.mcp.pending_form = None;
                     live.pending_confirmation = None;
                     thinking = false;
