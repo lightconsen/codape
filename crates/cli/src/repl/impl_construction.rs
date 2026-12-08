@@ -325,8 +325,7 @@ impl ReplLoop {
         // factory is built.
         let subagent_roots = Arc::clone(&extra_sandbox_roots);
         agent_manager.set_tool_executor_factory(move |cwd, sandbox| {
-            let mut registry = ToolRegistry::new();
-            register_builtin_tools(&mut registry);
+            let mut registry = codape_session::runtime_tools::baseline_registry();
             if let Some(mcp) = mcp_for_subagents.read().unwrap().as_ref() {
                 mcp.register_tools_into(&registry);
             }

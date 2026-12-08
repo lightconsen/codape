@@ -26,6 +26,18 @@ use std::sync::Arc;
 /// one set and shares its `Arc`s with the sub-agent factory, so a session and
 /// its sub-agents read the same team roster and MCP state. Rebuilding them
 /// inside this function would quietly give the two different ones.
+/// The built-in tools, with no session handles installed.
+///
+/// For a served session that has no team, worktree or MCP-resource state to
+/// offer. It exists so the *sequence* of built-in registration stays in one
+/// place: a host that assembles its own registry is how a served session once
+/// ended up without the handles the REPL had.
+pub fn baseline_registry() -> ToolRegistry {
+    let mut registry = ToolRegistry::new();
+    codape_tools::register_builtin_tools(&mut registry);
+    registry
+}
+
 pub fn registry_with(handles: &RuntimeToolHandles) -> ToolRegistry {
     let mut registry = ToolRegistry::new();
     codape_tools::register_builtin_tools(&mut registry);

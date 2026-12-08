@@ -546,12 +546,11 @@ impl StartupOrchestrator {
     ///
     /// The session's dispatcher is built per query and is not reachable from
     /// plugin startup, so this mirrors the registration source both the REPL
-    /// and the served engine use: [`codape_tools::register_builtin_tools`].
+    /// and the served engine use: `codape_session::runtime_tools::baseline_registry`.
     /// MCP and other dynamic tools only exist after a session connects, so
     /// they are not part of the generated declaration.
     pub(super) fn builtin_tool_type_schemas() -> Vec<codape_plugins::declarations::ToolTypeSchema> {
-        let mut registry = codape_tools::ToolRegistry::new();
-        codape_tools::register_builtin_tools(&mut registry);
+        let registry = codape_session::runtime_tools::baseline_registry();
         registry
             .all_descriptors()
             .into_iter()

@@ -38,8 +38,7 @@ use codape_memory::{
 };
 use codape_tools::{
     AgentTool, ChromeClient, CronScheduler, ExecutionContext, RateLimiter, RegistryToolDispatcher,
-    SendMessageTool, TaskStore, ToolExecutor as ToolsExecutor, ToolRegistry,
-    register_builtin_tools,
+    SendMessageTool, TaskStore, ToolExecutor as ToolsExecutor,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
