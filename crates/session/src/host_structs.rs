@@ -27,6 +27,10 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use crate::runtime_tools::SessionEffects;
+use crate::session_lifecycle::TranscriptSink;
+use codape_commands::MacroRegistry;
+use codape_commands::registry::CommandRegistry;
+use codape_core::engine::TerminalReason;
 
 #[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
 /// In-flight tool calls, so the activity rows can report duration and labels.
@@ -359,4 +363,121 @@ pub struct MemoryState {
     /// `--no-session-persistence`, which arrives after the tools are
     /// registered, so the tools read it at call time.
     pub writable: Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The state a session keeps, whoever is presenting it.
+#[allow(missing_debug_implementations)] // plumbing that crosses a crate boundary, not API
+pub struct SessionHost {
+    /// Command registry.
+    pub commands: CommandRegistry,
+    /// Which model to call, how much it may emit, and whether it was chosen.
+    pub model: ModelSettings,
+    /// Telemetry handle when the session opted in.
+    ///
+    /// Used to record `tool_used`, `api_call` and `error` events; session
+    /// start/end are owned by the orchestrator.
+    pub telemetry: Option<codape_telemetry::TelemetryHandle>,
+    /// What the active plugins contributed: agents, themes, LSP servers and so on.
+    pub plugins: PluginState,
+    /// Skills discovered at startup, advertised to the model on every turn.
+    ///
+    /// Enabled skills only, resolved by source precedence. Empty when nothing
+    /// was found, in which case no block is added.
+    pub skills: Vec<codape_plugins::skills::Skill>,
+    /// Directories `--add-dir` granted.
+    ///
+    /// Shared with every sub-agent dispatcher built for this session, so a
+    /// delegation can work in an added directory exactly as the parent can.
+    /// Empty until `apply_cli_config` fills it.
+    pub extra_sandbox_roots: codape_tools::SharedSandboxRoots,
+    /// In-flight tool calls, so the activity rows can report duration and labels.
+    pub tools: ToolActivity,
+    /// Current working directory.
+    pub cwd: String,
+    /// Whether the loop should continue.
+    pub running: bool,
+    /// A setup failure that must stop the session before it runs.
+    ///
+    /// `--worktree` is the current producer: if the isolated checkout cannot
+    /// be created, running the prompt in the original checkout is exactly the
+    /// silent fallback the flag exists to prevent. Headless mode consults this
+    /// instead of relying on `running`, which only the interactive loop reads.
+    pub setup_error: Option<String>,
+    /// Why the last submitted turn ended, recorded for the headless driver:
+    /// a turn that stalled with no output is sent back once, the same way a
+    /// turn that left a required artifact behind is.
+    pub last_terminal: Option<TerminalReason>,
+    /// The engine and everything the CLI talks to it through.
+    pub session: SessionHandles,
+    /// Shell and agent work running off the turn's critical path.
+    pub background: BackgroundWork,
+    /// Session and long-term memory, and the consolidation service behind them.
+    pub memory: MemoryState,
+    /// A lifecycle hook queued by a synchronous command path.
+    ///
+    /// `/init` runs synchronously inside the registry, while firing a hook is
+    /// async. `sync_command_state` records a successful `/init` here and the
+    /// async entry points (`execute_command`, and `run_tui` after
+    /// `process_tui_input`) take and fire it exactly once.
+    pub pending_setup: Option<String>,
+    /// Work a synchronous command handed to this loop.
+    ///
+    /// `/plugin install` needs the plugin manager and an async installer, and
+    /// the command crate depends on neither. `sync_command_state` records the
+    /// request; the async entry points carry it out and append the outcome to
+    /// the command's own output.
+    pub pending_deferred: Option<codape_commands::CommandDeferred>,
+    /// What the last `/backfill-sessions` run did.
+    ///
+    /// The registry's dispatch is synchronous and does not know where the
+    /// index lives, so the report is written here after the write and read
+    /// back by the caller that displayed the command.
+    pub last_backfill: Option<String>,
+    /// The session's file checkpoint store.
+    ///
+    /// Edit tools snapshot through it before they write; `/rewind` restores
+    /// the files a truncated turn touched, not just the conversation.
+    pub checkpoint_store: Option<Arc<codape_core::checkpoints::CheckpointStore>>,
+    /// Macro registry for user-defined command sequences.
+    pub macro_registry: MacroRegistry,
+    /// Lifecycle hooks: what was configured, and how many the executor runs.
+    pub hooks: HookState,
+    /// One line per installed hook, in the order they run.
+    ///
+    /// Built when the registry is installed: the executor is behind a trait
+    /// object by then and cannot list itself, and `/hooks` has to name them.
+    pub hook_details: Vec<String>,
+    /// Mod runtime state: the UI handle, the submit queue and the loop guard.
+    pub mods: ModState,
+    /// Where the line-delimited protocol goes, when `--output-format
+    /// stream-json` was asked for.
+    ///
+    /// One writer, one consumer outside the process — not a bus. The writer is
+    /// boxed rather than pinned to `Stdout` so a test can read back what a turn
+    /// emitted.
+    pub protocol_sink: Option<codape_events::MessageSink<Box<dyn std::io::Write + Send + Sync>>>,
+    /// How tool calls are approved for this session.
+    pub permissions: SessionPermissions,
+    /// The tool dispatcher and the sub-agent handles built on top of it.
+    pub agents: AgentRuntime,
+    /// MCP servers, their prompts, and anything waiting on an answer.
+    pub mcp: McpState,
+    /// The artifact server, kept alive for the session, and where it writes.
+    pub artifacts: ArtifactPublishing,
+    /// The turn currently running in a task, so a key handler can stop it.
+    pub running_query: Option<codape_core::engine::InterruptHandle>,
+    /// Teleport manager for session sharing and directory switching.
+    pub teleport_manager: Option<codape_bridge::teleport::TeleportManager>,
+    /// Session-shaping flags from the command line, resolved into feature flags.
+    pub options: SessionOptions,
+    /// The interactive transcript's writer, started on the first persist.
+    ///
+    /// A mutex because the persist call sites take `&self`; nothing else
+    /// contends for it, and the lock is never held across an `.await`.
+    pub transcript: std::sync::Mutex<Option<TranscriptSink>>,
+    /// Shared enable bit of the already-registered Workflow tool.
+    ///
+    /// The registry is built before `--betas` is applied and cannot be
+    /// mutated afterwards, so the tool reads this bit on every call.
+    pub workflow_enabled: Arc<std::sync::atomic::AtomicBool>,
 }
