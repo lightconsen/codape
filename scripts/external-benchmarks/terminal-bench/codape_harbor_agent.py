@@ -524,8 +524,16 @@ class CodapeHarborAgent(BaseInstalledAgent):
         if not self._pricing:
             return None
         payload = json.dumps(self._pricing, indent=2, sort_keys=True)
+        # 0644, not 0600: the price table carries no secret, and the agent user
+        # must be able to read it at startup. The umask-077 default made it
+        # root-only, and `configure` runs before Harbor sets
+        # `environment.default_user`, so the chown below was a no-op for a task
+        # image that declares `USER agent` — cost tracking silently fell back
+        # to the unknown-price estimate ($3/M tokens, 40-75x this model's real
+        # rate) and a healthy run died to a budget it was nowhere near.
         command = (
-            f"umask 077 && printf '%s\\n' {shlex.quote(payload)} > {PRICING_PATH}"
+            f"printf '%s\\n' {shlex.quote(payload)} > {PRICING_PATH} && "
+            f"chmod 0644 {PRICING_PATH}"
         )
         if agent_user is not None and str(agent_user) != "0":
             owner = shlex.quote(str(agent_user))
