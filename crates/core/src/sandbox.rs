@@ -47,7 +47,7 @@ mod darwin;
 pub use darwin::apply_darwin_memory_limit;
 #[cfg(target_os = "macos")]
 use darwin::memory_watchdog::MemoryWatchdog;
-#[cfg(test)]
+#[cfg(all(test, unix))]
 #[allow(unused_imports)]
 use darwin::{
     attempt_memory_limit, memory_watchdog_over_limit, memory_watchdog_same_process,
