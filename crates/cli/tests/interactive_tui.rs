@@ -504,6 +504,30 @@ impl PtySession {
         }
     }
 
+    /// Wait until every needle is on screen, returning the last screen read.
+    ///
+    /// `wait_for_text` returns on the first match, which is a race when the
+    /// screen is still being redrawn: a caller that then asserts a second
+    /// string can snapshot a frame that has one and not the other. This waits
+    /// for all of them, so the snapshot is a settled frame.
+    fn wait_for_all_text(&self, needles: &[&str], timeout: Duration) -> String {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let screen = self.screen_text();
+            if needles.iter().all(|needle| screen.contains(needle)) {
+                return screen;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for all of {:?}\n--- screen ---\n{}\n--- raw ---\n{}",
+                needles,
+                screen,
+                self.raw_text()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+
     /// Wait for `needle`, returning `None` instead of panicking on timeout.
     fn try_wait_for_text(&self, needle: &str, timeout: Duration) -> Option<String> {
         let deadline = Instant::now() + timeout;
@@ -1714,7 +1738,7 @@ fn two_turn_transcript_is_preserved() {
     for _ in 0..20 {
         session.page_up();
     }
-    let screen = session.wait_for_text("hello", SCREEN_TIMEOUT);
+    let screen = session.wait_for_all_text(&["hello", "cargo test results"], SCREEN_TIMEOUT);
     assert!(
         screen.contains("hello"),
         "the first turn fell out of the redrawn transcript:\n{screen}"
