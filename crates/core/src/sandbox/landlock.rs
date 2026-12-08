@@ -240,7 +240,7 @@ pub fn landlock_ruleset(config: &SandboxConfig) -> Option<LandlockRuleset> {
         return None;
     }
     let plan = landlock_plan(config, abi);
-    match crate::sandbox::linux_impl::build_landlock_ruleset(&plan) {
+    match crate::sandbox::linux::linux_impl::build_landlock_ruleset(&plan) {
         Ok(fd) => Some(LandlockRuleset { fd }),
         Err(error) => {
             tracing::warn!(
@@ -264,7 +264,7 @@ pub fn landlock_ruleset(config: &SandboxConfig) -> Option<LandlockRuleset> {
 /// cannot be enforced.
 #[cfg(target_os = "linux")]
 pub fn landlock_restrict(ruleset_fd: std::os::fd::RawFd) -> std::io::Result<()> {
-    crate::sandbox::linux_impl::restrict_self(ruleset_fd)
+    crate::sandbox::linux::linux_impl::restrict_self(ruleset_fd)
 }
 
 // ─── Linux: cgroup v2 limits ────────────────────────────────────────────────
