@@ -182,7 +182,7 @@ pub(super) fn landlock_disabled_by_env(value: Option<&str>) -> bool {
 #[must_use]
 #[cfg(target_os = "linux")]
 pub fn landlock_in_force() -> bool {
-    !bubblewrap_in_force()
+    !crate::sandbox::bubblewrap_in_force()
         && landlock_available()
         && !landlock_disabled_by_env(std::env::var(LANDLOCK_ENV).ok().as_deref())
 }
@@ -240,7 +240,7 @@ pub fn landlock_ruleset(config: &SandboxConfig) -> Option<LandlockRuleset> {
         return None;
     }
     let plan = landlock_plan(config, abi);
-    match linux_impl::build_landlock_ruleset(&plan) {
+    match crate::sandbox::linux_impl::build_landlock_ruleset(&plan) {
         Ok(fd) => Some(LandlockRuleset { fd }),
         Err(error) => {
             tracing::warn!(
@@ -264,7 +264,7 @@ pub fn landlock_ruleset(config: &SandboxConfig) -> Option<LandlockRuleset> {
 /// cannot be enforced.
 #[cfg(target_os = "linux")]
 pub fn landlock_restrict(ruleset_fd: std::os::fd::RawFd) -> std::io::Result<()> {
-    linux_impl::restrict_self(ruleset_fd)
+    crate::sandbox::linux_impl::restrict_self(ruleset_fd)
 }
 
 // ─── Linux: cgroup v2 limits ────────────────────────────────────────────────
