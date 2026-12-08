@@ -36,7 +36,6 @@ use context::{
 };
 pub use settings_merge::effective_session_budget;
 use settings_merge::headless_permission_control_allowed;
-pub(crate) use settings_merge::plugin_manager_with_signing_key;
 pub(crate) use telemetry_guards::{TelemetrySessionGuard, TelemetryUploaderGuard};
 
 /// Phases of startup.

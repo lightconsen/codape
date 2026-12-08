@@ -331,7 +331,8 @@ impl ReplLoop {
             let (command, output) = match deferred {
                 codape_commands::CommandDeferred::PluginInstall { source } => (
                     format!("/plugin install {source}"),
-                    Self::install_plugin_from(&cwd, &source).await,
+                    codape_session::host_structs::SessionHost::install_plugin_from(&cwd, &source)
+                        .await,
                 ),
                 codape_commands::CommandDeferred::McpAdd {
                     name,
@@ -339,14 +340,17 @@ impl ReplLoop {
                     remote,
                 } => (
                     format!("/mcp add {name}"),
-                    Self::mcp_add(&cwd, &name, &target, remote),
+                    codape_session::host_structs::SessionHost::mcp_add(
+                        &cwd, &name, &target, remote,
+                    ),
                 ),
-                codape_commands::CommandDeferred::McpRemove { name } => {
-                    (format!("/mcp remove {name}"), Self::mcp_remove(&cwd, &name))
-                }
+                codape_commands::CommandDeferred::McpRemove { name } => (
+                    format!("/mcp remove {name}"),
+                    codape_session::host_structs::SessionHost::mcp_remove(&cwd, &name),
+                ),
                 codape_commands::CommandDeferred::McpTest { name } => (
                     format!("/mcp test {name}"),
-                    Self::mcp_test(&cwd, &name).await,
+                    codape_session::host_structs::SessionHost::mcp_test(&cwd, &name).await,
                 ),
                 codape_commands::CommandDeferred::HookFire { event } => {
                     // The engine cannot move into this task, but the executor

@@ -324,7 +324,8 @@ impl ReplLoop {
                 .warn("Voice mode is off. Enable the voice_mode feature flag.");
             return;
         }
-        let Some(command) = crate::voice_input::command_from_file(&Self::user_settings_path())
+        let Some(command) =
+            crate::voice_input::command_from_file(&codape_session::plugins::user_settings_path())
         else {
             ui_state.notifications.warn(
                 "No voice command. Set voice.command in settings.json to a \

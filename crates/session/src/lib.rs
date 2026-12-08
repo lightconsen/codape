@@ -15,6 +15,7 @@
 
 pub mod engine_factory;
 pub mod host_structs;
+pub mod impl_mcp;
 pub mod impl_telemetry;
 pub mod mcp_elicitation;
 pub mod mcp_reauth;

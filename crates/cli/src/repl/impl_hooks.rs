@@ -36,20 +36,29 @@ impl ReplLoop {
     /// and appends this.
     pub(super) async fn drain_pending_deferred(&mut self) -> Option<String> {
         match self.host.pending_deferred.take()? {
-            codape_commands::CommandDeferred::PluginInstall { source } => {
-                Some(Self::install_plugin_from(&self.host.cwd, &source).await)
-            }
+            codape_commands::CommandDeferred::PluginInstall { source } => Some(
+                codape_session::host_structs::SessionHost::install_plugin_from(
+                    &self.host.cwd,
+                    &source,
+                )
+                .await,
+            ),
             codape_commands::CommandDeferred::McpAdd {
                 name,
                 target,
                 remote,
-            } => Some(Self::mcp_add(&self.host.cwd, &name, &target, remote)),
-            codape_commands::CommandDeferred::McpRemove { name } => {
-                Some(Self::mcp_remove(&self.host.cwd, &name))
-            }
-            codape_commands::CommandDeferred::McpTest { name } => {
-                Some(Self::mcp_test(&self.host.cwd, &name).await)
-            }
+            } => Some(codape_session::host_structs::SessionHost::mcp_add(
+                &self.host.cwd,
+                &name,
+                &target,
+                remote,
+            )),
+            codape_commands::CommandDeferred::McpRemove { name } => Some(
+                codape_session::host_structs::SessionHost::mcp_remove(&self.host.cwd, &name),
+            ),
+            codape_commands::CommandDeferred::McpTest { name } => Some(
+                codape_session::host_structs::SessionHost::mcp_test(&self.host.cwd, &name).await,
+            ),
             codape_commands::CommandDeferred::HookFire { event } => {
                 Some(self.fire_test_hook(&event).await)
             }

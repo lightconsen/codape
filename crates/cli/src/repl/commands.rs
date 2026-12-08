@@ -507,7 +507,7 @@ impl super::ReplLoop {
     /// [`crate::output_styles`] are the fallback, which is what makes `/style`
     /// useful on an install with no plugins at all.
     pub fn handle_output_style_command(&mut self, args: &[String]) -> String {
-        self.handle_output_style_command_at(args, &Self::user_settings_path())
+        self.handle_output_style_command_at(args, &codape_session::plugins::user_settings_path())
     }
 
     /// `/style` against a given settings file. The seam exists so a test can

@@ -17,15 +17,15 @@ use codape_core::state::SessionState;
 use codape_core::tool_executor::ToolExecutor as _;
 use codape_core::types::ModelId;
 use codape_core::types::{EngineEvent, ToolCall};
+pub(crate) use codape_session::host_structs::{
+    AgentRuntime, ArtifactPublishing, BackgroundWork, HookState, McpState, MemoryState, ModState,
+    ModelSettings, PluginState, SessionHandles, SessionOptions, SessionPermissions, ToolActivity,
+};
 /// The session state the loop holds, now defined in `codape-session`.
 ///
 /// Re-exported at the `repl` path because the slice files reach them through
 /// `use super::*`, and because keeping the name here is what lets the host
 /// extraction proceed one struct at a time rather than all at once.
-pub(crate) use codape_session::host_structs::{
-    AgentRuntime, ArtifactPublishing, BackgroundWork, HookState, McpState, MemoryState, ModState,
-    ModelSettings, PluginState, SessionHandles, SessionOptions, SessionPermissions, ToolActivity,
-};
 use codape_session::{mcp_elicitation, memory_tools, output_ceiling, tool_sandbox};
 use mcp_elicitation::{SessionElicitationHandler, TuiElicitationRequest};
 
@@ -53,7 +53,7 @@ mod impl_construction;
 mod impl_events;
 mod impl_hooks;
 mod impl_input;
-mod impl_mcp;
+mod impl_mcp_ui;
 mod impl_settings;
 mod impl_submit;
 mod impl_theme;

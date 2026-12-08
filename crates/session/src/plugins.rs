@@ -124,3 +124,9 @@ pub fn plugin_manager_with_signing_key() -> PluginManager {
     }
     manager
 }
+
+/// The user's settings file — where a preference that belongs to this
+/// machine, rather than to the repository, is kept.
+pub fn user_settings_path() -> std::path::PathBuf {
+    codape_config::config_home().join("settings.json")
+}

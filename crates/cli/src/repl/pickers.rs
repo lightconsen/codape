@@ -48,7 +48,7 @@ impl super::ReplLoop {
     /// commands write the same file mid-session, and a menu showing a value
     /// `/theme` had since changed would make the row look stuck.
     pub fn settings_choices(&self) -> codape_ui::picker::Picker {
-        let settings = std::fs::read_to_string(Self::user_settings_path())
+        let settings = std::fs::read_to_string(codape_session::plugins::user_settings_path())
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .unwrap_or_else(|| serde_json::json!({}));
@@ -62,7 +62,7 @@ impl super::ReplLoop {
     /// not hold reads as empty, which is what `/settings <key>` reports rather
     /// than pretending the key is unset-but-known.
     pub fn describe_settings() -> Vec<(String, String)> {
-        let settings = std::fs::read_to_string(Self::user_settings_path())
+        let settings = std::fs::read_to_string(codape_session::plugins::user_settings_path())
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .unwrap_or_else(|| serde_json::json!({}));
@@ -111,7 +111,7 @@ impl super::ReplLoop {
                 .warn(format!("{key} takes one of: {}", choices.join(", ")));
             return;
         }
-        let path = Self::user_settings_path();
+        let path = codape_session::plugins::user_settings_path();
         let mut document = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -158,7 +158,7 @@ impl super::ReplLoop {
                 .warn(format!("No setting named {key}."));
             return;
         };
-        let path = Self::user_settings_path();
+        let path = codape_session::plugins::user_settings_path();
         let mut document = std::fs::read_to_string(&path)
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
@@ -281,7 +281,7 @@ impl super::ReplLoop {
         ui_state: &mut codape_ui::state::UiState,
         editor_pause: &std::sync::atomic::AtomicBool,
     ) {
-        let settings = std::fs::read_to_string(Self::user_settings_path())
+        let settings = std::fs::read_to_string(codape_session::plugins::user_settings_path())
             .ok()
             .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
             .unwrap_or_else(|| serde_json::json!({}));
@@ -469,7 +469,9 @@ impl super::ReplLoop {
     /// writes them, and a list that showed a switch's old state after being
     /// toggled would make the switch look broken.
     pub fn plugin_choices(&self) -> codape_ui::picker::Picker {
-        let prefs = codape_session::plugin_prefs::PluginPrefs::load(&Self::user_settings_path());
+        let prefs = codape_session::plugin_prefs::PluginPrefs::load(
+            &codape_session::plugins::user_settings_path(),
+        );
         let plugins: Vec<crate::session_lists::PluginRow> = self
             .host
             .plugins
@@ -708,12 +710,6 @@ impl super::ReplLoop {
                     .err(format!("Could not remove job {id}: {error}")),
             },
         }
-    }
-
-    /// The user's settings file — where a preference that belongs to this
-    /// machine, rather than to the repository, is kept.
-    pub fn user_settings_path() -> std::path::PathBuf {
-        codape_config::config_home().join("settings.json")
     }
 
     /// Record the output style `/style` just applied, as `output_style`.
