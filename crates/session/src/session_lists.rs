@@ -1,6 +1,6 @@
 //! The rows behind each modal list.
 //!
-//! [`codape_ui::picker::Picker`] owns the interaction — filtering, the
+//! [`codape_core::picker::Picker`] owns the interaction — filtering, the
 //! highlight, accept-or-refuse. This module owns what each list is *made of*,
 //! which is the part that needs the session: the agent roster, the rewind
 //! targets, the themes, the plugins, the marketplaces.
@@ -11,7 +11,7 @@
 //! here is a pure mapping from session facts to [`PickerItem`] rows, except
 //! the two that take a lock.
 
-use codape_ui::picker::{Picker, PickerItem};
+use codape_core::picker::{Picker, PickerItem};
 
 /// What an accepted row of the agent list means.
 ///

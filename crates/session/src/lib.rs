@@ -14,16 +14,28 @@
 //! [`docs/host.md`]: https://github.com/lightconsen/codape/blob/main/docs/host.md
 
 pub mod engine_factory;
+pub mod host_structs;
+pub mod impl_background;
+pub mod impl_headless;
+pub mod impl_hooks;
+pub mod impl_mcp;
+pub mod impl_session_state;
+pub mod impl_telemetry;
 pub mod mcp_elicitation;
 pub mod mcp_reauth;
 pub mod mcp_sampling;
 pub mod memory_tools;
 pub mod output_ceiling;
+pub mod plugin_monitors;
 pub mod plugin_prefs;
+pub mod plugins;
 pub mod provider;
 pub mod runtime_tools;
 pub mod session_lifecycle;
+pub mod session_lists;
+pub mod session_resume;
 pub mod tool_sandbox;
+pub mod wire;
 
 /// Serialises tests that mutate process-wide environment variables.
 ///

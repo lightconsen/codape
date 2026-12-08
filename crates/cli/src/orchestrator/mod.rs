@@ -36,7 +36,6 @@ use context::{
 };
 pub use settings_merge::effective_session_budget;
 use settings_merge::headless_permission_control_allowed;
-pub(crate) use settings_merge::plugin_manager_with_signing_key;
 pub(crate) use telemetry_guards::{TelemetrySessionGuard, TelemetryUploaderGuard};
 
 /// Phases of startup.
@@ -80,6 +79,10 @@ impl Default for StartupOrchestrator {
         Self::new()
     }
 }
+
+pub(crate) use codape_session::plugins::{
+    configured_marketplaces, find_project_config, register_marketplaces,
+};
 
 impl StartupOrchestrator {
     #[must_use]
@@ -351,7 +354,7 @@ impl StartupOrchestrator {
                             let _ = crate::recovery::remove(&cwd);
                             // `process::exit` runs no destructors, so plugin
                             // monitors are killed explicitly.
-                            crate::plugin_monitors::terminate_all_monitors();
+                            codape_session::plugin_monitors::terminate_all_monitors();
                             std::process::exit(0);
                         }
                         _ = sighup.recv() => {
@@ -466,80 +469,6 @@ impl StartupOrchestrator {
             // Interactive REPL
             self.run_repl(&self.ctx.input.cwd, model).await
         }
-    }
-
-    /// Marketplaces configured in settings plus the legacy environment pair.
-    ///
-    /// Later duplicates (by name or URL) are dropped so a settings entry wins
-    /// over the environment fallback rather than being registered twice.
-    pub(crate) fn configured_marketplaces(
-        configured: &[codape_config::MarketplaceSetting],
-    ) -> Vec<(String, String)> {
-        let mut entries: Vec<(String, String)> = configured
-            .iter()
-            .filter_map(|marketplace| {
-                let name = marketplace.name.trim();
-                let url = marketplace.url.trim();
-                (!name.is_empty() && !url.is_empty()).then(|| (name.to_string(), url.to_string()))
-            })
-            .collect();
-
-        if let Ok(url) = std::env::var("CODAPE_MARKETPLACE_URL") {
-            let url = url.trim().to_string();
-            if !url.is_empty() {
-                let name =
-                    std::env::var("CODAPE_MARKETPLACE_NAME").unwrap_or_else(|_| "default".into());
-                entries.push((name, url));
-            }
-        }
-
-        let mut seen_names = std::collections::HashSet::new();
-        let mut seen_urls = std::collections::HashSet::new();
-        entries.retain(|(name, url)| {
-            let new_name = seen_names.insert(name.clone());
-            let new_url = seen_urls.insert(url.clone());
-            new_name && new_url
-        });
-        entries
-    }
-
-    /// Register configured marketplaces on a plugin manager.
-    ///
-    /// A registration failure (for example an HTTP URL) is reported and
-    /// skipped; it must not stop an install that may still be a direct URL.
-    pub(crate) fn register_marketplaces(
-        manager: &codape_plugins::plugins::PluginManager,
-        marketplaces: &[(String, String)],
-    ) {
-        for (name, url) in marketplaces {
-            match manager.register_marketplace(name.clone(), url.clone()) {
-                Ok(()) => tracing::info!(marketplace = %name, "registered plugin marketplace"),
-                Err(error) => {
-                    tracing::warn!(marketplace = %name, %url, "marketplace not registered: {error}");
-                }
-            }
-        }
-    }
-
-    /// Find project config in CWD or nearest ancestor.
-    ///
-    /// The walk stops at the home directory. Without that, a session started
-    /// anywhere under `$HOME` — which is where most repositories live — found
-    /// `~/.codape/settings.json` as the nearest ancestor and treated the user's
-    /// own file as *project* config. The two files are loaded by different
-    /// paths, and the project one is migrated and written back on load, so
-    /// simply running `codape` rewrote `~/.codape/settings.json` with a
-    /// migration merge every time. The user file is the fallback for
-    /// [`config_home`](codape_config::config_home), never a project override.
-    pub(crate) fn find_project_config(cwd: &str) -> Option<std::path::PathBuf> {
-        // Both boundaries matter: `CLAUDE_CONFIG_DIR` may point outside the
-        // home directory, and the user's file may be under either one.
-        let user_file = codape_config::config_home().join("settings.json");
-        let boundaries = [
-            codape_config::config_home(),
-            home::home_dir().unwrap_or_default(),
-        ];
-        Self::find_project_config_bounded(cwd, &user_file, &boundaries)
     }
 }
 

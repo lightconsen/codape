@@ -60,7 +60,7 @@ impl super::ReplLoop {
         };
         // A multi-field MCP form owns the keyboard while
         // it is open: navigation, editing, submit, cancel.
-        if self.mcp.pending_form.is_some() && self.handle_mcp_form_key(&key, ui_state) {
+        if self.host.mcp.pending_form.is_some() && self.handle_mcp_form_key(&key, ui_state) {
             return TuiKeyFlow::Handled;
         }
         // Shift is the difference between the two meanings the letter has
@@ -127,8 +127,8 @@ impl super::ReplLoop {
             let busy = !ui_state.input.text.is_empty()
                 || *thinking
                 || live.pending_confirmation.is_some()
-                || self.mcp.pending_form.is_some()
-                || self.mcp.pending_elicitation.is_some();
+                || self.host.mcp.pending_form.is_some()
+                || self.host.mcp.pending_elicitation.is_some();
             if busy {
                 // The shell's rule: an empty prompt is EOF, anything else
                 // means the key belongs to the input buffer, not to quit.
@@ -364,7 +364,7 @@ impl super::ReplLoop {
                 // install key is a plugin source. Deciding here rather than
                 // giving each question its own overlay variant keeps the
                 // field's key handling in one place.
-                if key == crate::session_lists::PLUGIN_INSTALL_KEY {
+                if key == codape_session::session_lists::PLUGIN_INSTALL_KEY {
                     self.start_plugin_install(&text, ui_state);
                 } else {
                     self.save_roster_name(&key, &text, ui_state);
@@ -459,7 +459,7 @@ impl super::ReplLoop {
                 let effort = effort.as_deref().unwrap_or("off");
                 ui_state
                     .notifications
-                    .success(format!("{} · effort {effort}", self.model.current.0));
+                    .success(format!("{} · effort {effort}", self.host.model.current.0));
             } else if cancel {
                 ui_state.overlays.pop();
             }
@@ -476,16 +476,18 @@ impl super::ReplLoop {
             match self.shortcut(ShortcutContext::Confirmation, &key) {
                 Some(Shortcut::ConfirmYes) => {
                     ui_state.overlays.pop();
-                    if let Some((cmd, args)) = self.permissions.pending_destructive_cmd.take() {
+                    if let Some((cmd, args)) = self.host.permissions.pending_destructive_cmd.take()
+                    {
                         self.execute_and_display_command(&cmd, &args, ui_state);
-                    } else if let Some(command) = self.permissions.pending_shell_command.take() {
+                    } else if let Some(command) = self.host.permissions.pending_shell_command.take()
+                    {
                         self.spawn_shell_command(command, ui_state);
                     }
                 }
                 Some(Shortcut::ConfirmNo) => {
                     ui_state.overlays.pop();
-                    self.permissions.pending_destructive_cmd = None;
-                    if let Some(command) = self.permissions.pending_shell_command.take() {
+                    self.host.permissions.pending_destructive_cmd = None;
+                    if let Some(command) = self.host.permissions.pending_shell_command.take() {
                         ui_state.messages.push(codape_ui::message_list::Message {
                             role: codape_ui::message_list::MessageRole::System,
                             content: format!("Not run: {command}").into(),
@@ -693,7 +695,7 @@ impl super::ReplLoop {
                     // inside the synchronous dispatch;
                     // this is the async drain point for
                     // the TUI.
-                    self.drain_pending_setup_hook().await;
+                    self.host.drain_pending_setup_hook().await;
                     // `/plugin install` queues its install the same
                     // way; it runs off the draw thread.
                     self.spawn_deferred_work();
@@ -896,6 +898,7 @@ impl super::ReplLoop {
             }
             VimAction::Command => {
                 let cmds: Vec<String> = self
+                    .host
                     .commands
                     .list()
                     .iter()

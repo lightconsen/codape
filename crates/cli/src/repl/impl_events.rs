@@ -25,7 +25,7 @@ impl ReplLoop {
         use codape_ui::overlay::Overlay;
         use std::time::{Duration, Instant};
 
-        self.record_engine_event_telemetry(&engine_event);
+        self.host.record_engine_event_telemetry(&engine_event);
         match engine_event {
             EngineEvent::ThinkingDelta(delta) => {
                 // Reasoning is its own row, and it belongs above the answer it
@@ -97,7 +97,7 @@ impl ReplLoop {
                 // also carries the summary. Holding it here keeps
                 // the two events from producing duplicate rows
                 // while still letting this event drive the label.
-                self.tools.use_summaries.insert(id, summary);
+                self.host.tools.use_summaries.insert(id, summary);
             }
             EngineEvent::ToolCallStart {
                 id,
@@ -105,8 +105,8 @@ impl ReplLoop {
                 summary,
                 input,
             } => {
-                let summary = self.tools.use_summaries.remove(&id).unwrap_or(summary);
-                self.tools.names.insert(id.clone(), name.clone());
+                let summary = self.host.tools.use_summaries.remove(&id).unwrap_or(summary);
+                self.host.tools.names.insert(id.clone(), name.clone());
                 // The footer and the plan panel say what kind of work this
                 // is; the transcript and the activity log keep the sentence,
                 // which is where the detail belongs. `summary` is still the
@@ -131,8 +131,9 @@ impl ReplLoop {
             EngineEvent::ToolCallEnd { id, result } => {
                 // A call blocked before its start event never
                 // consumed its label; drop it here.
-                self.tools.use_summaries.remove(&id);
+                self.host.tools.use_summaries.remove(&id);
                 let tool_name = self
+                    .host
                     .tools
                     .names
                     .remove(&id)
@@ -188,7 +189,7 @@ impl ReplLoop {
                     folded: false,
                     image: None,
                 });
-                sync_todo_panel(ui_state, self.agents.dispatcher.as_deref());
+                sync_todo_panel(ui_state, self.host.agents.dispatcher.as_deref());
                 self.persist_interactive_snapshot(ui_state);
             }
             EngineEvent::PermissionRequest { tool, args, .. } => {
@@ -320,11 +321,12 @@ impl ReplLoop {
                 // its next job into a rewrite. The engine handed the list
                 // over with the event; reading it from the engine keeps one
                 // copy of the rule.
-                if !self.options.no_persistence
-                    && let Some(engine) = self.session.engine.as_ref()
+                if !self.host.options.no_persistence
+                    && let Some(engine) = self.host.session.engine.as_ref()
                 {
                     let session = engine.session();
-                    self.persist_transcript(&session.session_id.to_string(), &session.messages);
+                    self.host
+                        .persist_transcript(&session.session_id.to_string(), &session.messages);
                 }
             }
             _ => {}
@@ -361,7 +363,7 @@ impl ReplLoop {
             Shortcut::ModelPicker
                 if !ui_state.overlays.is_active()
                     && live.pending_confirmation.is_none()
-                    && self.mcp.pending_form.is_none() =>
+                    && self.host.mcp.pending_form.is_none() =>
             {
                 self.open_model_picker(ui_state);
                 Some(TuiKeyFlow::Handled)
@@ -369,7 +371,7 @@ impl ReplLoop {
             Shortcut::EffortSlider
                 if !ui_state.overlays.is_active()
                     && live.pending_confirmation.is_none()
-                    && self.mcp.pending_form.is_none() =>
+                    && self.host.mcp.pending_form.is_none() =>
             {
                 self.open_effort_slider(ui_state);
                 Some(TuiKeyFlow::Handled)
@@ -380,8 +382,8 @@ impl ReplLoop {
             Shortcut::VoiceInput
                 if !ui_state.overlays.is_active()
                     && live.pending_confirmation.is_none()
-                    && self.mcp.pending_form.is_none()
-                    && self.mcp.pending_elicitation.is_none() =>
+                    && self.host.mcp.pending_form.is_none()
+                    && self.host.mcp.pending_elicitation.is_none() =>
             {
                 self.start_voice_transcription(ui_state);
                 Some(TuiKeyFlow::Handled)
@@ -395,8 +397,8 @@ impl ReplLoop {
             Shortcut::ExternalEditor
                 if !ui_state.overlays.is_active()
                     && live.pending_confirmation.is_none()
-                    && self.mcp.pending_form.is_none()
-                    && self.mcp.pending_elicitation.is_none() =>
+                    && self.host.mcp.pending_form.is_none()
+                    && self.host.mcp.pending_elicitation.is_none() =>
             {
                 Some(TuiKeyFlow::ExternalEditor)
             }
@@ -452,7 +454,7 @@ impl ReplLoop {
                     // this path submits the same way Enter does, so it drains
                     // what the synchronous dispatch queued. The Vim submit
                     // arm below does the same for the same reason.
-                    self.drain_pending_setup_hook().await;
+                    self.host.drain_pending_setup_hook().await;
                     self.spawn_deferred_work();
                 }
                 Some(TuiKeyFlow::Handled)
@@ -463,8 +465,8 @@ impl ReplLoop {
             Shortcut::SettingsMenu
                 if !ui_state.overlays.is_active()
                     && live.pending_confirmation.is_none()
-                    && self.mcp.pending_form.is_none()
-                    && self.mcp.pending_elicitation.is_none() =>
+                    && self.host.mcp.pending_form.is_none()
+                    && self.host.mcp.pending_elicitation.is_none() =>
             {
                 let picker = self.settings_choices();
                 if ui_state.overlays.has_modal() {
@@ -494,8 +496,8 @@ impl ReplLoop {
             | Shortcut::JobsPanel
                 if !ui_state.overlays.is_active()
                     && live.pending_confirmation.is_none()
-                    && self.mcp.pending_form.is_none()
-                    && self.mcp.pending_elicitation.is_none() =>
+                    && self.host.mcp.pending_form.is_none()
+                    && self.host.mcp.pending_elicitation.is_none() =>
             {
                 match shortcut {
                     Shortcut::AgentsView => {
@@ -548,7 +550,7 @@ impl ReplLoop {
             }
             Shortcut::CyclePermissionMode => {
                 ui_state.permission_bar.cycle_mode();
-                if let Some(ref mut engine) = self.session.engine {
+                if let Some(ref mut engine) = self.host.session.engine {
                     let checker = engine.permission_checker();
                     if let Ok(mut c) = checker.lock() {
                         c.set_mode(ui_state.permission_bar.mode);
@@ -634,8 +636,8 @@ impl ReplLoop {
             Shortcut::ToggleTodos
                 if !ui_state.overlays.is_active()
                     && live.pending_confirmation.is_none()
-                    && self.mcp.pending_form.is_none()
-                    && self.mcp.pending_elicitation.is_none() =>
+                    && self.host.mcp.pending_form.is_none()
+                    && self.host.mcp.pending_elicitation.is_none() =>
             {
                 ui_state.todos_visible = !ui_state.todos_visible;
                 Some(TuiKeyFlow::Handled)
@@ -657,8 +659,8 @@ impl ReplLoop {
             | Shortcut::SelectionLast
                 if !ui_state.overlays.is_active()
                     && live.pending_confirmation.is_none()
-                    && self.mcp.pending_form.is_none()
-                    && self.mcp.pending_elicitation.is_none() =>
+                    && self.host.mcp.pending_form.is_none()
+                    && self.host.mcp.pending_elicitation.is_none() =>
             {
                 extend_transcript_selection(ui_state, shortcut);
                 Some(TuiKeyFlow::Handled)
@@ -666,13 +668,13 @@ impl ReplLoop {
             Shortcut::ImagePaste
                 if !ui_state.overlays.is_active()
                     && live.pending_confirmation.is_none()
-                    && self.mcp.pending_form.is_none()
-                    && self.mcp.pending_elicitation.is_none() =>
+                    && self.host.mcp.pending_form.is_none()
+                    && self.host.mcp.pending_elicitation.is_none() =>
             {
                 match crate::image_input::read_clipboard_image() {
                     Ok(image) => {
                         let media_type = image.media_type.clone();
-                        self.session.effects.pending_images.push(image);
+                        self.host.session.effects.pending_images.push(image);
                         ui_state
                             .notifications
                             .success(format!("Image attached on the next prompt ({media_type})"));

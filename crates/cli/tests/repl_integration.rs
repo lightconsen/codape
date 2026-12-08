@@ -55,7 +55,7 @@ async fn headless_turn_persists_a_resumable_transcript() {
 
     repl.run_headless("hello").await.unwrap();
 
-    let dir = codape_cli::session_resume::transcript_dir(&cwd);
+    let dir = codape_session::session_resume::transcript_dir(&cwd);
     let entries: Vec<_> = std::fs::read_dir(&dir)
         .expect("the transcript directory should exist")
         .filter_map(Result::ok)
@@ -87,7 +87,7 @@ async fn a_headless_session_persists_after_every_turn() {
 
     repl.run_headless("first prompt").await.unwrap();
 
-    let dir = codape_cli::session_resume::transcript_dir(&cwd);
+    let dir = codape_session::session_resume::transcript_dir(&cwd);
     let transcript = |dir: &std::path::Path| {
         let entry = std::fs::read_dir(dir)
             .expect("transcript directory")

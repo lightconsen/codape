@@ -7,7 +7,7 @@ use super::{ModelId, QueryEngine, ReplLoop, output_ceiling};
 
 impl ReplLoop {
     pub(super) fn open_model_picker(&self, ui_state: &mut codape_ui::state::UiState) {
-        let current = self.model.current.0.clone();
+        let current = self.host.model.current.0.clone();
         let mut models = vec![ModelId::opus().0, ModelId::sonnet().0, ModelId::haiku().0];
         if !models.contains(&current) {
             models.insert(0, current.clone());
@@ -15,7 +15,8 @@ impl ReplLoop {
         let picker = codape_ui::overlay::ModelPicker::new(
             models,
             &current,
-            self.model
+            self.host
+                .model
                 .reasoning_effort
                 .map(|effort| effort.as_str().to_string()),
         );
@@ -61,16 +62,19 @@ impl ReplLoop {
             return;
         };
         let id = id.to_string();
-        let value = crate::session_lists::clean_name(text);
+        let value = codape_session::session_lists::clean_name(text);
         match kind {
             "rename" => {
                 if let Some(name) = &value {
-                    self.agents.agent_names.insert(id.clone(), name.clone());
+                    self.host
+                        .agents
+                        .agent_names
+                        .insert(id.clone(), name.clone());
                     ui_state
                         .notifications
                         .success(format!("Agent {id} is now called {name}."));
                 } else {
-                    self.agents.agent_names.remove(&id);
+                    self.host.agents.agent_names.remove(&id);
                     ui_state
                         .notifications
                         .info(format!("Agent {id} goes by its id again."));
@@ -78,12 +82,15 @@ impl ReplLoop {
             }
             "group" => {
                 if let Some(group) = &value {
-                    self.agents.agent_groups.insert(id.clone(), group.clone());
+                    self.host
+                        .agents
+                        .agent_groups
+                        .insert(id.clone(), group.clone());
                     ui_state
                         .notifications
                         .success(format!("Agent {id} is in group {group}."));
                 } else {
-                    self.agents.agent_groups.remove(&id);
+                    self.host.agents.agent_groups.remove(&id);
                     ui_state
                         .notifications
                         .info(format!("Agent {id} is in no group."));
@@ -101,7 +108,8 @@ impl ReplLoop {
     /// the level they are on.
     pub(super) fn open_effort_slider(&self, ui_state: &mut codape_ui::state::UiState) {
         let slider = codape_ui::overlay::EffortSlider::new(
-            self.model
+            self.host
+                .model
                 .reasoning_effort
                 .map(|effort| effort.as_str().to_string()),
         );
@@ -118,8 +126,8 @@ impl ReplLoop {
     /// what the picker's "off" entry means.
     pub(super) fn apply_reasoning_effort(&mut self, effort: Option<&str>) {
         let parsed = effort.and_then(codape_core::api_client::ReasoningEffort::parse);
-        self.model.reasoning_effort = parsed;
-        if let Some(ref mut engine) = self.session.engine {
+        self.host.model.reasoning_effort = parsed;
+        if let Some(ref mut engine) = self.host.session.engine {
             engine.set_reasoning_effort(parsed);
         }
     }
@@ -137,6 +145,7 @@ impl ReplLoop {
         match args.first().map(|arg| arg.to_lowercase()) {
             None => {
                 let current = self
+                    .host
                     .model
                     .reasoning_effort
                     .map_or_else(|| "off".to_string(), |effort| effort.as_str().to_string());
@@ -181,20 +190,20 @@ impl ReplLoop {
     /// default reserve accounts for, and it is why this is opt-in rather than
     /// the default.
     pub(super) fn apply_output_ceiling(&mut self) {
-        if self.model.max_tokens_from_agent {
+        if self.host.model.max_tokens_from_agent {
             return;
         }
         // The engine already knows its window through the resolver the CLI
         // installed, which also covers settings and experiment values. A
         // `ReplLoop` built without an engine only has the environment and the
         // built-in table, which is the next best thing.
-        let window = match self.session.engine {
+        let window = match self.host.session.engine {
             Some(ref engine) => engine.context_window(),
-            None => output_ceiling::window_for(&self.model.current),
+            None => output_ceiling::window_for(&self.host.model.current),
         };
         let ceiling = output_ceiling::resolve_ceiling(QueryEngine::DEFAULT_MAX_TOKENS, window);
-        self.model.max_tokens = ceiling;
-        if let Some(ref mut engine) = self.session.engine {
+        self.host.model.max_tokens = ceiling;
+        if let Some(ref mut engine) = self.host.session.engine {
             engine.set_max_tokens(ceiling);
         }
     }
@@ -206,7 +215,7 @@ impl ReplLoop {
     /// caller configured the session explicitly, and using the process cwd
     /// created the worktree from the wrong repository.
     pub(super) fn enter_worktree_mode(&mut self) {
-        let base = std::path::PathBuf::from(&self.cwd);
+        let base = std::path::PathBuf::from(&self.host.cwd);
         self.enter_worktree_mode_for(&base);
     }
 
@@ -241,13 +250,13 @@ impl ReplLoop {
                 // Headless mode does not read `running`; `run_headless` checks
                 // this instead, so a failed `--worktree` cannot fall back to
                 // the original checkout in `-p` mode.
-                self.setup_error = Some(message);
-                self.running = false;
+                self.host.setup_error = Some(message);
+                self.host.running = false;
                 return;
             }
         };
 
-        if let Some(ref mut engine) = self.session.engine {
+        if let Some(ref mut engine) = self.host.session.engine {
             let mut session = engine.session().clone();
             session.active_worktree = Some(codape_core::state::WorktreeState {
                 path: created.path.clone(),
@@ -263,10 +272,10 @@ impl ReplLoop {
 
         // The tools have to run there too, or the session is isolated in name
         // only.
-        if let Some(ref dispatcher) = self.agents.dispatcher {
+        if let Some(ref dispatcher) = self.host.agents.dispatcher {
             dispatcher.set_cwd(created.path.clone());
         }
-        self.cwd = created.path.to_string_lossy().to_string();
+        self.host.cwd = created.path.to_string_lossy().to_string();
         tracing::info!(
             worktree = %created.path.display(),
             branch = %created.branch,

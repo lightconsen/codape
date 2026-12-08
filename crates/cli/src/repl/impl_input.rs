@@ -9,38 +9,43 @@ use super::*;
 impl ReplLoop {
     /// Sync REPL state into the TUI statusline.
     pub(super) fn sync_statusline(&self, statusline: &mut codape_ui::statusline::Statusline) {
-        statusline.model.clone_from(&self.model.current.0);
+        statusline.model.clone_from(&self.host.model.current.0);
         statusline
             .format
             .clone_from(&self.ui.settings_statusline_format);
-        statusline.session_title = if self.session.effects.title_generated {
+        statusline.session_title = if self.host.session.effects.title_generated {
             "Active".into()
         } else {
             "New Session".into()
         };
-        statusline.git_branch = commands::current_git_branch(&self.cwd);
+        statusline.git_branch = commands::current_git_branch(&self.host.cwd);
         statusline.provider.clone_from(&self.ui.provider_label);
-        statusline.cwd = commands::display_cwd(&self.cwd);
+        statusline.cwd = commands::display_cwd(&self.host.cwd);
         // The two numbers here used to be invented: `self.history` is the list
         // of prompts the user typed, not a token count, and the cost was a
         // literal 0.0. Both read from the engine now, which is the only place
         // the provider's own numbers reach. With no engine yet — before the
         // first turn — there is nothing to report and zero is the truth.
-        let (tokens, cost) = self.session.engine.as_ref().map_or((0, None), |engine| {
-            let tracker = engine.cost_tracker();
-            let usage = tracker.session_usage();
-            (
-                usage.prompt_tokens().saturating_add(usage.output_tokens),
-                tracker.known_total_cost(),
-            )
-        });
+        let (tokens, cost) = self
+            .host
+            .session
+            .engine
+            .as_ref()
+            .map_or((0, None), |engine| {
+                let tracker = engine.cost_tracker();
+                let usage = tracker.session_usage();
+                (
+                    usage.prompt_tokens().saturating_add(usage.output_tokens),
+                    tracker.known_total_cost(),
+                )
+            });
         statusline.total_tokens = tokens;
         statusline.cost_usd = cost;
     }
 
     /// Sync current permission mode into the TUI permission bar.
     pub(super) fn sync_permission_bar(&self, bar: &mut codape_ui::permission_bar::PermissionBar) {
-        if let Some(ref engine) = self.session.engine {
+        if let Some(ref engine) = self.host.session.engine {
             let checker = engine.permission_checker();
             if let Ok(c) = checker.lock() {
                 bar.mode = c.mode();
@@ -55,6 +60,7 @@ impl ReplLoop {
         if ui_state.input.text.starts_with('/') {
             let query = ui_state.input.text.trim_start_matches('/');
             let cmds: Vec<String> = self
+                .host
                 .commands
                 .list()
                 .iter()
@@ -106,7 +112,7 @@ impl ReplLoop {
             }
             return;
         };
-        let files = live.project_files(&self.cwd);
+        let files = live.project_files(&self.host.cwd);
         let matches = crate::file_mentions::complete(query, &files);
         if is_mention_palette {
             ui_state.overlays.pop();
@@ -135,7 +141,7 @@ impl ReplLoop {
     ) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
 
-        if self.mcp.pending_form.is_none() {
+        if self.host.mcp.pending_form.is_none() {
             return false;
         }
 
@@ -143,8 +149,8 @@ impl ReplLoop {
             KeyCode::Esc | KeyCode::Char('c')
                 if key.code == KeyCode::Esc || key.modifiers.contains(KeyModifiers::CONTROL) =>
             {
-                self.mcp.pending_form = None;
-                if let Some(tx) = self.mcp.pending_elicitation.take() {
+                self.host.mcp.pending_form = None;
+                if let Some(tx) = self.host.mcp.pending_elicitation.take() {
                     let _ = tx.send(serde_json::json!({ "cancelled": true }));
                 }
                 ui_state.messages.push(codape_ui::message_list::Message {
@@ -157,22 +163,22 @@ impl ReplLoop {
                 });
             }
             KeyCode::Tab | KeyCode::Down => {
-                if let Some(form) = self.mcp.pending_form.as_mut() {
+                if let Some(form) = self.host.mcp.pending_form.as_mut() {
                     form.move_focus(1);
                     ui_state.notifications.info(form.focus_hint());
                 }
             }
             KeyCode::BackTab | KeyCode::Up => {
-                if let Some(form) = self.mcp.pending_form.as_mut() {
+                if let Some(form) = self.host.mcp.pending_form.as_mut() {
                     form.move_focus(-1);
                     ui_state.notifications.info(form.focus_hint());
                 }
             }
             KeyCode::Enter => {
-                let mut form = self.mcp.pending_form.take().expect("form is open");
+                let mut form = self.host.mcp.pending_form.take().expect("form is open");
                 match form.submit() {
                     Ok(content) => {
-                        if let Some(tx) = self.mcp.pending_elicitation.take() {
+                        if let Some(tx) = self.host.mcp.pending_elicitation.take() {
                             let _ = tx.send(serde_json::json!({ "content": content }));
                         }
                         ui_state.messages.push(codape_ui::message_list::Message {
@@ -195,17 +201,17 @@ impl ReplLoop {
                             folded: false,
                             image: None,
                         });
-                        self.mcp.pending_form = Some(form);
+                        self.host.mcp.pending_form = Some(form);
                     }
                 }
             }
             KeyCode::Backspace => {
-                if let Some(form) = self.mcp.pending_form.as_mut() {
+                if let Some(form) = self.host.mcp.pending_form.as_mut() {
                     form.backspace();
                 }
             }
             KeyCode::Delete => {
-                if let Some(form) = self.mcp.pending_form.as_mut() {
+                if let Some(form) = self.host.mcp.pending_form.as_mut() {
                     form.clear_field();
                 }
             }
@@ -213,7 +219,7 @@ impl ReplLoop {
                 if !key.modifiers.contains(KeyModifiers::CONTROL)
                     && !key.modifiers.contains(KeyModifiers::ALT) =>
             {
-                if let Some(form) = self.mcp.pending_form.as_mut() {
+                if let Some(form) = self.host.mcp.pending_form.as_mut() {
                     form.insert_char(c);
                 }
             }
@@ -258,6 +264,7 @@ impl ReplLoop {
         });
 
         let checker = self
+            .host
             .session
             .engine
             .as_ref()
@@ -290,7 +297,7 @@ impl ReplLoop {
                 });
                 return;
             }
-            self.permissions.pending_shell_command = Some(command.clone());
+            self.host.permissions.pending_shell_command = Some(command.clone());
             ui_state
                 .overlays
                 .push(codape_ui::overlay::Overlay::Confirm {
@@ -311,13 +318,14 @@ impl ReplLoop {
         // The same gate `/voice` applies, for the same reason: the flag is how
         // a machine that must not listen says so, and a key that bypassed it
         // would make the flag advisory.
-        if !self.options.feature_flags.voice_mode {
+        if !self.host.options.feature_flags.voice_mode {
             ui_state
                 .notifications
                 .warn("Voice mode is off. Enable the voice_mode feature flag.");
             return;
         }
-        let Some(command) = crate::voice_input::command_from_file(&Self::user_settings_path())
+        let Some(command) =
+            crate::voice_input::command_from_file(&codape_session::plugins::user_settings_path())
         else {
             ui_state.notifications.warn(
                 "No voice command. Set voice.command in settings.json to a \
@@ -341,7 +349,7 @@ impl ReplLoop {
             .info("Listening... (transcribing in the background)");
 
         let tx = self.voice_runs.tx.clone();
-        let cwd = self.cwd.clone();
+        let cwd = self.host.cwd.clone();
         tokio::spawn(async move {
             let outcome = run_voice_command(&cwd, &command).await;
             // A closed receiver means the TUI is gone; nothing left to tell.
@@ -392,7 +400,7 @@ impl ReplLoop {
         command: String,
         ui_state: &mut codape_ui::state::UiState,
     ) {
-        let Some(dispatcher) = self.agents.dispatcher.clone() else {
+        let Some(dispatcher) = self.host.agents.dispatcher.clone() else {
             ui_state.messages.push(codape_ui::message_list::Message {
                 role: codape_ui::message_list::MessageRole::System,
                 content: "No tool dispatcher is configured for this session.".into(),
@@ -510,12 +518,12 @@ impl ReplLoop {
 
         // A multi-field form is edited by the key handler, not by submitting
         // the main input line.
-        if self.mcp.pending_form.is_some() {
+        if self.host.mcp.pending_form.is_some() {
             return;
         }
 
         // If there's a pending elicitation, treat this input as the answer.
-        if let Some(tx) = self.mcp.pending_elicitation.take() {
+        if let Some(tx) = self.host.mcp.pending_elicitation.take() {
             self.history.push(text.to_string());
             ui_state.messages.push(codape_ui::message_list::Message {
                 role: codape_ui::message_list::MessageRole::User,
@@ -561,13 +569,18 @@ impl ReplLoop {
         // turn text and the person is told why.
         let mut expanded = text.to_string();
         if !text.starts_with('/') {
-            let expansion = crate::file_mentions::expand(text, std::path::Path::new(&self.cwd));
+            let expansion =
+                crate::file_mentions::expand(text, std::path::Path::new(&self.host.cwd));
             if expansion.changed_anything() {
                 expanded = expansion.text;
             }
             if !expansion.images.is_empty() {
                 let count = expansion.images.len();
-                self.session.effects.pending_images.extend(expansion.images);
+                self.host
+                    .session
+                    .effects
+                    .pending_images
+                    .extend(expansion.images);
                 ui_state.messages.push(codape_ui::message_list::Message {
                     role: codape_ui::message_list::MessageRole::System,
                     content: match count {
@@ -594,7 +607,7 @@ impl ReplLoop {
             // The pictures this prompt carries belong to it, so they are drawn
             // under the line that attached them. Read, not drained: the turn
             // still has to send the bytes.
-            Self::push_attached_images(ui_state, &self.session.effects.pending_images);
+            Self::push_attached_images(ui_state, &self.host.session.effects.pending_images);
         }
 
         if text.starts_with('/') {
@@ -621,10 +634,10 @@ impl ReplLoop {
             // commands disabled none of these run either: they are still slash
             // commands, and executing them anyway made the flag only hide
             // them from `/help` (the non-TUI path already skipped them).
-            if !self.options.no_slash_commands {
+            if !self.host.options.no_slash_commands {
                 match cmd_name {
                     "exit" | "quit" => {
-                        self.running = false;
+                        self.host.running = false;
                         return;
                     }
                     "tokens" => {
@@ -638,7 +651,7 @@ impl ReplLoop {
                         // path is not async, so it hands the work to the same
                         // off-thread channel `/plugin install` uses.
                         if let Some(deferred) = result.deferred.clone() {
-                            self.pending_deferred = Some(deferred);
+                            self.host.pending_deferred = Some(deferred);
                             self.spawn_deferred_work();
                         }
                         ui_state.messages.push(codape_ui::message_list::Message {
@@ -683,7 +696,7 @@ impl ReplLoop {
                     }
                     "vim" => {
                         let ctx = self.build_context();
-                        let result = self.commands.execute("vim", &ctx, &args);
+                        let result = self.host.commands.execute("vim", &ctx, &args);
                         let toggled = self.sync_command_state("vim", &result);
                         if toggled {
                             ui_state.notifications.info(&result.output);
@@ -700,7 +713,9 @@ impl ReplLoop {
                     }
                     "plan" => {
                         let registry_output =
-                            self.commands.execute("plan", &self.build_context(), &args);
+                            self.host
+                                .commands
+                                .execute("plan", &self.build_context(), &args);
                         let body = ui_state.plan.render_detail();
                         show_detail_overlay(ui_state, "Current Plan", body);
                         if !registry_output.output.is_empty() {
@@ -793,7 +808,7 @@ impl ReplLoop {
                         let path = if raw_path.is_absolute() {
                             raw_path
                         } else {
-                            std::path::Path::new(&self.cwd).join(raw_path)
+                            std::path::Path::new(&self.host.cwd).join(raw_path)
                         };
                         match std::fs::read_to_string(&path) {
                             Ok(content) => {
@@ -872,9 +887,9 @@ impl ReplLoop {
 
             // Check for macro expansion first. A macro expands into slash
             // commands, so it is subject to the same switch.
-            if !self.options.no_slash_commands
-                && self.macro_registry.has(cmd_name)
-                && let Some(commands) = self.macro_registry.get(cmd_name)
+            if !self.host.options.no_slash_commands
+                && self.host.macro_registry.has(cmd_name)
+                && let Some(commands) = self.host.macro_registry.get(cmd_name)
             {
                 let cmds: Vec<String> = commands.to_vec();
                 for macro_cmd in cmds {
@@ -890,10 +905,10 @@ impl ReplLoop {
             }
 
             // Check for destructive command confirmation
-            if let Some(cmd) = self.commands.find(cmd_name)
+            if let Some(cmd) = self.host.commands.find(cmd_name)
                 && cmd.destructive
             {
-                self.permissions.pending_destructive_cmd = Some((cmd_name.to_string(), args));
+                self.host.permissions.pending_destructive_cmd = Some((cmd_name.to_string(), args));
                 ui_state
                     .overlays
                     .push(codape_ui::overlay::Overlay::Confirm {
@@ -914,7 +929,7 @@ impl ReplLoop {
             // over here, where the engine is reachable. A turn already running
             // takes precedence: the expansion is queued like a typed prompt,
             // and the idle boundary picks it up when the current turn ends.
-            if let Some(prompt) = self.session.effects.pending_submit_prompt.take() {
+            if let Some(prompt) = self.host.session.effects.pending_submit_prompt.take() {
                 ui_state.messages.push(codape_ui::message_list::Message {
                     role: codape_ui::message_list::MessageRole::User,
                     content: prompt.clone().into(),
@@ -923,13 +938,13 @@ impl ReplLoop {
                     folded: false,
                     image: None,
                 });
-                if self.session.engine.is_some()
+                if self.host.session.engine.is_some()
                     && !*thinking
                     && query_done_rx.is_none()
                     && !ui_state.overlays.is_active()
                 {
-                    self.mods.auto_turns = 0;
-                    self.mods.prompts_this_turn = 0;
+                    self.host.mods.auto_turns = 0;
+                    self.host.mods.prompts_this_turn = 0;
                     self.start_tui_query(
                         prompt,
                         ui_state,
@@ -943,10 +958,10 @@ impl ReplLoop {
                     queued_prompts.push_back(prompt);
                 }
             }
-        } else if self.session.engine.is_some() {
+        } else if self.host.session.engine.is_some() {
             // A person submitted a prompt: the auto-turn chain starts over.
-            self.mods.auto_turns = 0;
-            self.mods.prompts_this_turn = 0;
+            self.host.mods.auto_turns = 0;
+            self.host.mods.prompts_this_turn = 0;
             self.start_tui_query(
                 expanded,
                 ui_state,
@@ -959,8 +974,8 @@ impl ReplLoop {
         } else if *thinking || query_done_rx.is_some() {
             // A person submitted a prompt, even though it waits for the
             // running turn; it resets the loop guard when it is started.
-            self.mods.auto_turns = 0;
-            self.mods.prompts_this_turn = 0;
+            self.host.mods.auto_turns = 0;
+            self.host.mods.prompts_this_turn = 0;
             queued_prompts.push_back(expanded);
             ui_state.messages.push(codape_ui::message_list::Message {
                 role: codape_ui::message_list::MessageRole::System,

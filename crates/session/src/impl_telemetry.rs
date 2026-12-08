@@ -1,13 +1,15 @@
 //! What the loop reports about itself: engine and turn telemetry, the
 //! agent-event drain, and the closing line a headless run prints.
 //!
-//! Fourth slice of the `impl ReplLoop` split.
+//! Fourth slice of the `impl ReplLoop` split, now `impl SessionHost`.
 
-use super::{EngineEvent, ReplLoop, Result, TerminalReason};
+use crate::host_structs::SessionHost;
+use codape_core::engine::TerminalReason;
+use codape_core::types::EngineEvent;
 
-impl ReplLoop {
+impl SessionHost {
     /// Record a tool event for telemetry, when the session opted in.
-    pub(super) fn record_engine_event_telemetry(&mut self, event: &EngineEvent) {
+    pub fn record_engine_event_telemetry(&mut self, event: &EngineEvent) {
         let Some(handle) = self.telemetry.as_ref() else {
             return;
         };
@@ -33,7 +35,7 @@ impl ReplLoop {
     }
 
     /// Record per-turn API usage and terminal errors.
-    pub(super) fn record_turn_telemetry(&mut self, result: &Result<TerminalReason, String>) {
+    pub fn record_turn_telemetry(&mut self, result: &Result<TerminalReason, String>) {
         let Some(ref handle) = self.telemetry else {
             return;
         };
@@ -88,7 +90,7 @@ impl ReplLoop {
     /// for external observers (and what `subscribe_to_agent` is for). Keeping
     /// it drained prevents the broadcast buffer from growing and records
     /// sub-agent activity in debug logs.
-    pub(super) fn drain_agent_observable_events(&mut self) {
+    pub fn drain_agent_observable_events(&mut self) {
         let Some(rx) = self.agents.observable_rx.as_mut() else {
             return;
         };
@@ -118,7 +120,7 @@ impl ReplLoop {
     /// but nothing here reads a file named in the prompt or rewrites the
     /// model's bytes: a prompt that says "read src/lib.rs" must not turn into
     /// file content the model never emitted.
-    pub(super) fn headless_final_output(output: String, reason: &TerminalReason) -> String {
+    pub fn headless_final_output(output: String, reason: &TerminalReason) -> String {
         // A stream that died mid-answer gets a sentence a reader can act on
         // rather than a `Debug` dump: the text above it is theirs, and the
         // question they have is whether it is finished.

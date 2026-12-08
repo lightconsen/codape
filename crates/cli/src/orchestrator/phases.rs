@@ -107,7 +107,7 @@ impl StartupOrchestrator {
             .unwrap_or_else(|| config_dir.join("settings.json"));
 
         // Find project config in CWD or ancestors
-        let project_path = Self::find_project_config(&self.ctx.input.cwd);
+        let project_path = super::find_project_config(&self.ctx.input.cwd);
 
         // The managed-settings file carrier (enterprise). Defaults to
         // <config_dir>/managed_settings.json; deployments can point it at an
@@ -546,12 +546,11 @@ impl StartupOrchestrator {
     ///
     /// The session's dispatcher is built per query and is not reachable from
     /// plugin startup, so this mirrors the registration source both the REPL
-    /// and the served engine use: [`codape_tools::register_builtin_tools`].
+    /// and the served engine use: `codape_session::runtime_tools::baseline_registry`.
     /// MCP and other dynamic tools only exist after a session connects, so
     /// they are not part of the generated declaration.
     pub(super) fn builtin_tool_type_schemas() -> Vec<codape_plugins::declarations::ToolTypeSchema> {
-        let mut registry = codape_tools::ToolRegistry::new();
-        codape_tools::register_builtin_tools(&mut registry);
+        let registry = codape_session::runtime_tools::baseline_registry();
         registry
             .all_descriptors()
             .into_iter()
@@ -805,8 +804,8 @@ impl StartupOrchestrator {
             Self::plugin_auto_install_enabled(),
         );
 
-        let marketplaces = Self::configured_marketplaces(&self.ctx.config.marketplaces);
-        Self::register_marketplaces(&manager, &marketplaces);
+        let marketplaces = super::configured_marketplaces(&self.ctx.config.marketplaces);
+        super::register_marketplaces(&manager, &marketplaces);
 
         let install_dir = std::path::Path::new(&self.ctx.input.cwd).join(".codape/plugins");
         match reconciler.reconcile(&manager, Some(&install_dir)).await {
@@ -1060,30 +1059,5 @@ impl StartupOrchestrator {
     /// settings belong to the directory the session was started in.
     pub(super) fn local_config_path(cwd: &str) -> std::path::PathBuf {
         std::path::Path::new(cwd).join(".codape/settings.local.json")
-    }
-
-    /// [`Self::find_project_config`] with the user's file and the stop
-    /// boundaries passed in, so the rule can be tested without touching a real
-    /// config home or the process environment.
-    pub(super) fn find_project_config_bounded(
-        cwd: &str,
-        user_file: &std::path::Path,
-        boundaries: &[std::path::PathBuf],
-    ) -> Option<std::path::PathBuf> {
-        let mut current = std::path::Path::new(cwd);
-        loop {
-            let candidate = current.join(".codape/settings.json");
-            if candidate.exists() && candidate != user_file {
-                return Some(candidate);
-            }
-            if boundaries.contains(&current.to_path_buf()) {
-                break;
-            }
-            match current.parent() {
-                Some(parent) => current = parent,
-                None => break,
-            }
-        }
-        None
     }
 }

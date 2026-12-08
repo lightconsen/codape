@@ -3,6 +3,7 @@
 //! First slice of the `impl ReplLoop` split — the methods that are only called
 //! while a session is being assembled.
 
+use super::SessionHost;
 use super::*;
 
 impl ReplLoop {
@@ -13,152 +14,154 @@ impl ReplLoop {
         let mut commands = CommandRegistry::new();
         codape_commands::registry::register_all_commands(&mut commands);
         Self {
-            commands,
-            model: ModelSettings {
-                current: model,
-                fallback_model: None,
-                max_tokens: QueryEngine::DEFAULT_MAX_TOKENS,
-                max_tokens_from_agent: false,
-                reasoning_effort: None,
-                explicit_model_override: false,
+            host: codape_session::host_structs::SessionHost {
+                commands,
+                model: ModelSettings {
+                    current: model,
+                    fallback_model: None,
+                    max_tokens: QueryEngine::DEFAULT_MAX_TOKENS,
+                    max_tokens_from_agent: false,
+                    reasoning_effort: None,
+                    explicit_model_override: false,
+                },
+                telemetry: None,
+                skills: Vec::new(),
+                extra_sandbox_roots: Arc::new(parking_lot::RwLock::new(Vec::new())),
+                plugins: PluginState {
+                    agents: Vec::new(),
+                    workflows: None,
+                    themes: Vec::new(),
+                    output_styles: Vec::new(),
+                    monitors: None,
+                    supervisor: None,
+                    lsp_servers: Vec::new(),
+                    lsp_defaults: Arc::new(std::sync::RwLock::new(None)),
+                    other_components: Vec::new(),
+                    manager: None,
+                },
+                tools: ToolActivity {
+                    starts: std::collections::HashMap::new(),
+                    use_summaries: std::collections::HashMap::new(),
+                    names: std::collections::HashMap::new(),
+                    last_usage: codape_core::types::UsageSummary::default(),
+                },
+                cwd,
+                running: true,
+                setup_error: None,
+                last_terminal: None,
+                session: SessionHandles {
+                    engine: None,
+                    event_rx: None,
+                    effects: SessionEffects::default(),
+                    api_client: None,
+                    orchestrator: None,
+                },
+                background: BackgroundWork {
+                    tasks: Vec::new(),
+                    results_tx: None,
+                    results_rx: None,
+                },
+                memory: MemoryState {
+                    session_store: None,
+                    long_term: None,
+                    session_id: None,
+                    auto_dream: None,
+                    dream_shutdown: None,
+                    team_sync: None,
+                    writable: Arc::new(std::sync::atomic::AtomicBool::new(true)),
+                },
+                workflow_enabled: Arc::new(std::sync::atomic::AtomicBool::new(
+                    codape_config::flags::FeatureFlags::from_env().workflow_scripts,
+                )),
+                macro_registry: MacroRegistry::new(),
+                hooks: HookState {
+                    settings: None,
+                    layers: None,
+                    active: 0,
+                },
+                hook_details: Vec::new(),
+                mods: ModState {
+                    submit_queue: codape_mods::ModSubmitQueue::default(),
+                    auto_turns: 0,
+                    prompts_this_turn: 0,
+                },
+                checkpoint_store: None,
+                protocol_sink: None,
+                permissions: SessionPermissions {
+                    headless_control: false,
+                    pending_destructive_cmd: None,
+                    pending_shell_command: None,
+                    confirmation_bus: None,
+                    skip: false,
+                    mode: None,
+                    rules: None,
+                    rules_installed: false,
+                },
+                agents: AgentRuntime {
+                    _primary_executor: None,
+                    dispatcher: None,
+                    manager: None,
+                    parent_snapshot: Arc::new(std::sync::Mutex::new(None)),
+                    observable_rx: None,
+                    pinned_agents: Vec::new(),
+                    agent_names: std::collections::HashMap::new(),
+                    agent_groups: std::collections::HashMap::new(),
+                },
+                mcp: McpState {
+                    manager: Arc::new(std::sync::RwLock::new(None)),
+                    prompt_commands: std::collections::HashSet::new(),
+                    elicitation: None,
+                    pending_elicitation: None,
+                    pending_form: None,
+                },
+                artifacts: ArtifactPublishing {
+                    server: None,
+                    store_root: None,
+                },
+                running_query: None,
+                teleport_manager: Some(codape_bridge::teleport::TeleportManager::from_env()),
+                #[cfg(feature = "hot-reload")]
+                #[cfg(feature = "hot-reload")]
+                pending_setup: None,
+                pending_deferred: None,
+                last_backfill: None,
+                options: SessionOptions {
+                    no_persistence: false,
+                    no_slash_commands: false,
+                    json_schema: None,
+                    max_budget_usd: None,
+                    max_turns: None,
+                    time_budget: None,
+                    require_artifacts: Vec::new(),
+                    verify_on_finish: false,
+                    verbose_tool_input: false,
+                    replay_user_messages: false,
+                    include_partial_messages: false,
+                    betas: Vec::new(),
+                    feature_flags: codape_config::flags::FeatureFlags::from_env(),
+                    capabilities: codape_config::flags::FeatureFlags::from_env().capabilities(),
+                    context_window_settings: codape_core::types::ContextWindowOverrides::default(),
+                    pr_context: None,
+                    chrome_enabled: true,
+                    agent: None,
+                    worktree: false,
+                    fork_session: None,
+                    from_pr: None,
+                    session_name: None,
+                    add_dir: Vec::new(),
+                    input_format: "text".into(),
+                    tmux_enabled: false,
+                    debug_file: None,
+                    resume_session: None,
+                },
+                transcript: std::sync::Mutex::new(None),
             },
-            telemetry: None,
-            skills: Vec::new(),
-            extra_sandbox_roots: Arc::new(parking_lot::RwLock::new(Vec::new())),
-            plugins: PluginState {
-                agents: Vec::new(),
-                workflows: None,
-                themes: Vec::new(),
-                output_styles: Vec::new(),
-                monitors: None,
-                supervisor: None,
-                lsp_servers: Vec::new(),
-                lsp_defaults: Arc::new(std::sync::RwLock::new(None)),
-                other_components: Vec::new(),
-                manager: None,
-            },
-            tools: ToolActivity {
-                starts: std::collections::HashMap::new(),
-                use_summaries: std::collections::HashMap::new(),
-                names: std::collections::HashMap::new(),
-                last_usage: codape_core::types::UsageSummary::default(),
-            },
-            cwd,
-            running: true,
-            setup_error: None,
-            last_terminal: None,
             history: Vec::new(),
-            session: SessionHandles {
-                engine: None,
-                event_rx: None,
-                effects: SessionEffects::default(),
-                api_client: None,
-                orchestrator: None,
-            },
-            background: BackgroundWork {
-                tasks: Vec::new(),
-                results_tx: None,
-                results_rx: None,
-            },
-            memory: MemoryState {
-                session_store: None,
-                long_term: None,
-                session_id: None,
-                auto_dream: None,
-                dream_shutdown: None,
-                team_sync: None,
-                writable: Arc::new(std::sync::atomic::AtomicBool::new(true)),
-            },
-            workflow_enabled: Arc::new(std::sync::atomic::AtomicBool::new(
-                codape_config::flags::FeatureFlags::from_env().workflow_scripts,
-            )),
             command_history: CommandHistory::new(1000),
-            macro_registry: MacroRegistry::new(),
-            hooks: HookState {
-                settings: None,
-                layers: None,
-                active: 0,
-            },
-            hook_details: Vec::new(),
-            mods: ModState {
-                submit_queue: codape_mods::ModSubmitQueue::default(),
-                auto_turns: 0,
-                prompts_this_turn: 0,
-            },
             mod_ui: ModUiState::default(),
-            checkpoint_store: None,
-            protocol_sink: None,
-            permissions: SessionPermissions {
-                headless_control: false,
-                pending_destructive_cmd: None,
-                pending_shell_command: None,
-                confirmation_bus: None,
-                skip: false,
-                mode: None,
-                rules: None,
-                rules_installed: false,
-            },
-            agents: AgentRuntime {
-                _primary_executor: None,
-                dispatcher: None,
-                manager: None,
-                parent_snapshot: Arc::new(std::sync::Mutex::new(None)),
-                observable_rx: None,
-                pinned_agents: Vec::new(),
-                agent_names: std::collections::HashMap::new(),
-                agent_groups: std::collections::HashMap::new(),
-            },
-            mcp: McpState {
-                manager: Arc::new(std::sync::RwLock::new(None)),
-                prompt_commands: std::collections::HashSet::new(),
-                elicitation: None,
-                pending_elicitation: None,
-                pending_form: None,
-            },
-            artifacts: ArtifactPublishing {
-                server: None,
-                store_root: None,
-            },
-            running_query: None,
             cron_rx: None,
-            teleport_manager: Some(codape_bridge::teleport::TeleportManager::from_env()),
-            #[cfg(feature = "hot-reload")]
             config_watcher: None,
-            #[cfg(feature = "hot-reload")]
             config_changed_rx: None,
-            pending_setup: None,
-            pending_deferred: None,
-            last_backfill: None,
-            options: SessionOptions {
-                no_persistence: false,
-                no_slash_commands: false,
-                json_schema: None,
-                max_budget_usd: None,
-                max_turns: None,
-                time_budget: None,
-                require_artifacts: Vec::new(),
-                verify_on_finish: false,
-                verbose_tool_input: false,
-                replay_user_messages: false,
-                include_partial_messages: false,
-                betas: Vec::new(),
-                feature_flags: codape_config::flags::FeatureFlags::from_env(),
-                capabilities: codape_config::flags::FeatureFlags::from_env().capabilities(),
-                context_window_settings: codape_core::types::ContextWindowOverrides::default(),
-                pr_context: None,
-                chrome_enabled: true,
-                agent: None,
-                worktree: false,
-                fork_session: None,
-                from_pr: None,
-                session_name: None,
-                add_dir: Vec::new(),
-                input_format: "text".into(),
-                tmux_enabled: false,
-                debug_file: None,
-                resume_session: None,
-            },
-            transcript: std::sync::Mutex::new(None),
             ui: UiPreferences {
                 query_start_time: None,
                 vim_mode_enabled: false,
@@ -182,7 +185,7 @@ impl ReplLoop {
         &mut self,
         overrides: codape_core::types::ContextWindowOverrides,
     ) {
-        self.options.context_window_settings = overrides;
+        self.host.options.context_window_settings = overrides;
     }
 
     /// Create a new REPL loop wired to a QueryEngine (14.1).
@@ -322,8 +325,7 @@ impl ReplLoop {
         // factory is built.
         let subagent_roots = Arc::clone(&extra_sandbox_roots);
         agent_manager.set_tool_executor_factory(move |cwd, sandbox| {
-            let mut registry = ToolRegistry::new();
-            register_builtin_tools(&mut registry);
+            let mut registry = codape_session::runtime_tools::baseline_registry();
             if let Some(mcp) = mcp_for_subagents.read().unwrap().as_ref() {
                 mcp.register_tools_into(&registry);
             }
@@ -421,7 +423,7 @@ impl ReplLoop {
         // per call rather than being handed a table up front.
         let registry = Arc::new(registry);
         codape_tools::install_rule_exemptions(engine.permission_engine_mut(), &registry);
-        Self::install_permission_classes(engine.permission_checker(), &registry);
+        SessionHost::install_permission_classes(engine.permission_checker(), &registry);
         let inner_executor = Arc::new(ToolsExecutor::new(tool_sandbox::execution_config()));
         let mut dispatcher = RegistryToolDispatcher::new(
             registry,
@@ -533,153 +535,155 @@ impl ReplLoop {
         let (bg_tx, bg_rx) = mpsc::unbounded_channel::<BackgroundTaskResult>();
 
         #[cfg(feature = "hot-reload")]
-        let (config_watcher, config_changed_rx) = Self::init_config_watcher(&cwd);
+        let (config_watcher, config_changed_rx) = SessionHost::init_config_watcher(&cwd);
 
         Self {
-            commands,
-            model: ModelSettings {
-                current: model,
-                fallback_model: None,
-                max_tokens: QueryEngine::DEFAULT_MAX_TOKENS,
-                max_tokens_from_agent: false,
-                reasoning_effort: None,
-                explicit_model_override: false,
+            host: codape_session::host_structs::SessionHost {
+                commands,
+                model: ModelSettings {
+                    current: model,
+                    fallback_model: None,
+                    max_tokens: QueryEngine::DEFAULT_MAX_TOKENS,
+                    max_tokens_from_agent: false,
+                    reasoning_effort: None,
+                    explicit_model_override: false,
+                },
+                telemetry: None,
+                skills: Vec::new(),
+                extra_sandbox_roots,
+                plugins: PluginState {
+                    agents: Vec::new(),
+                    workflows: Some(workflow_scripts),
+                    themes: Vec::new(),
+                    output_styles: Vec::new(),
+                    monitors: None,
+                    supervisor: None,
+                    lsp_servers: Vec::new(),
+                    lsp_defaults,
+                    other_components: Vec::new(),
+                    manager: None,
+                },
+                tools: ToolActivity {
+                    starts: std::collections::HashMap::new(),
+                    use_summaries: std::collections::HashMap::new(),
+                    names: std::collections::HashMap::new(),
+                    last_usage: codape_core::types::UsageSummary::default(),
+                },
+                cwd,
+                running: true,
+                setup_error: None,
+                last_terminal: None,
+                session: SessionHandles {
+                    engine: Some(engine),
+                    event_rx: Some(event_rx),
+                    effects: SessionEffects::default(),
+                    api_client: Some(api_client),
+                    orchestrator: Some(orchestrator),
+                },
+                background: BackgroundWork {
+                    tasks: Vec::new(),
+                    results_tx: Some(bg_tx),
+                    results_rx: Some(bg_rx),
+                },
+                memory: MemoryState {
+                    session_store: Some(session_memory_store),
+                    long_term: Some(long_term_store),
+                    session_id: Some(session_id),
+                    auto_dream: Some(auto_dream),
+                    dream_shutdown: None,
+                    team_sync: Some(team_memory_service),
+                    writable: memory_writable,
+                },
+                workflow_enabled,
+                macro_registry: MacroRegistry::new(),
+                hooks: HookState {
+                    settings: None,
+                    layers: None,
+                    active: 0,
+                },
+                hook_details: Vec::new(),
+                mods: ModState {
+                    submit_queue: codape_mods::ModSubmitQueue::default(),
+                    auto_turns: 0,
+                    prompts_this_turn: 0,
+                },
+                checkpoint_store,
+                protocol_sink: None,
+                permissions: SessionPermissions {
+                    headless_control: false,
+                    pending_destructive_cmd: None,
+                    pending_shell_command: None,
+                    confirmation_bus: Some(confirmation_bus),
+                    skip: false,
+                    mode: None,
+                    rules: None,
+                    rules_installed: false,
+                },
+                agents: AgentRuntime {
+                    _primary_executor: Some(primary_executor),
+                    dispatcher: Some(dispatcher),
+                    manager: Some(agent_manager),
+                    parent_snapshot: Arc::clone(&parent_context_snapshot),
+                    observable_rx: agent_observable_rx,
+                    pinned_agents: Vec::new(),
+                    agent_names: std::collections::HashMap::new(),
+                    agent_groups: std::collections::HashMap::new(),
+                },
+                mcp: McpState {
+                    manager: mcp_slot,
+                    prompt_commands: std::collections::HashSet::new(),
+                    elicitation: None,
+                    pending_elicitation: None,
+                    pending_form: None,
+                },
+                artifacts: ArtifactPublishing {
+                    server: None,
+                    store_root: None,
+                },
+                running_query: None,
+                teleport_manager: Some(codape_bridge::teleport::TeleportManager::from_env()),
+                #[cfg(feature = "hot-reload")]
+                #[cfg(feature = "hot-reload")]
+                pending_setup: None,
+                pending_deferred: None,
+                last_backfill: None,
+                options: SessionOptions {
+                    no_persistence: false,
+                    no_slash_commands: false,
+                    json_schema: None,
+                    max_budget_usd: None,
+                    max_turns: None,
+                    time_budget: None,
+                    require_artifacts: Vec::new(),
+                    verify_on_finish: false,
+                    verbose_tool_input: false,
+                    replay_user_messages: false,
+                    include_partial_messages: false,
+                    betas: Vec::new(),
+                    feature_flags: codape_config::flags::FeatureFlags::from_env(),
+                    capabilities: codape_config::flags::FeatureFlags::from_env().capabilities(),
+                    context_window_settings: codape_core::types::ContextWindowOverrides::default(),
+                    pr_context: None,
+                    chrome_enabled: true,
+                    agent: None,
+                    worktree: false,
+                    fork_session: None,
+                    from_pr: None,
+                    session_name: None,
+                    add_dir: Vec::new(),
+                    input_format: "text".into(),
+                    tmux_enabled: false,
+                    debug_file: None,
+                    resume_session: None,
+                },
+                transcript: std::sync::Mutex::new(None),
             },
-            telemetry: None,
-            skills: Vec::new(),
-            extra_sandbox_roots,
-            plugins: PluginState {
-                agents: Vec::new(),
-                workflows: Some(workflow_scripts),
-                themes: Vec::new(),
-                output_styles: Vec::new(),
-                monitors: None,
-                supervisor: None,
-                lsp_servers: Vec::new(),
-                lsp_defaults,
-                other_components: Vec::new(),
-                manager: None,
-            },
-            tools: ToolActivity {
-                starts: std::collections::HashMap::new(),
-                use_summaries: std::collections::HashMap::new(),
-                names: std::collections::HashMap::new(),
-                last_usage: codape_core::types::UsageSummary::default(),
-            },
-            cwd,
-            running: true,
-            setup_error: None,
-            last_terminal: None,
             history: Vec::new(),
-            session: SessionHandles {
-                engine: Some(engine),
-                event_rx: Some(event_rx),
-                effects: SessionEffects::default(),
-                api_client: Some(api_client),
-                orchestrator: Some(orchestrator),
-            },
-            background: BackgroundWork {
-                tasks: Vec::new(),
-                results_tx: Some(bg_tx),
-                results_rx: Some(bg_rx),
-            },
-            memory: MemoryState {
-                session_store: Some(session_memory_store),
-                long_term: Some(long_term_store),
-                session_id: Some(session_id),
-                auto_dream: Some(auto_dream),
-                dream_shutdown: None,
-                team_sync: Some(team_memory_service),
-                writable: memory_writable,
-            },
-            workflow_enabled,
             command_history: CommandHistory::new(1000),
-            macro_registry: MacroRegistry::new(),
-            hooks: HookState {
-                settings: None,
-                layers: None,
-                active: 0,
-            },
-            hook_details: Vec::new(),
-            mods: ModState {
-                submit_queue: codape_mods::ModSubmitQueue::default(),
-                auto_turns: 0,
-                prompts_this_turn: 0,
-            },
             mod_ui: ModUiState::default(),
-            checkpoint_store,
-            protocol_sink: None,
-            permissions: SessionPermissions {
-                headless_control: false,
-                pending_destructive_cmd: None,
-                pending_shell_command: None,
-                confirmation_bus: Some(confirmation_bus),
-                skip: false,
-                mode: None,
-                rules: None,
-                rules_installed: false,
-            },
-            agents: AgentRuntime {
-                _primary_executor: Some(primary_executor),
-                dispatcher: Some(dispatcher),
-                manager: Some(agent_manager),
-                parent_snapshot: Arc::clone(&parent_context_snapshot),
-                observable_rx: agent_observable_rx,
-                pinned_agents: Vec::new(),
-                agent_names: std::collections::HashMap::new(),
-                agent_groups: std::collections::HashMap::new(),
-            },
-            mcp: McpState {
-                manager: mcp_slot,
-                prompt_commands: std::collections::HashSet::new(),
-                elicitation: None,
-                pending_elicitation: None,
-                pending_form: None,
-            },
-            artifacts: ArtifactPublishing {
-                server: None,
-                store_root: None,
-            },
-            running_query: None,
             cron_rx: Some(cron_rx),
-            teleport_manager: Some(codape_bridge::teleport::TeleportManager::from_env()),
-            #[cfg(feature = "hot-reload")]
             config_watcher,
-            #[cfg(feature = "hot-reload")]
             config_changed_rx,
-            pending_setup: None,
-            pending_deferred: None,
-            last_backfill: None,
-            options: SessionOptions {
-                no_persistence: false,
-                no_slash_commands: false,
-                json_schema: None,
-                max_budget_usd: None,
-                max_turns: None,
-                time_budget: None,
-                require_artifacts: Vec::new(),
-                verify_on_finish: false,
-                verbose_tool_input: false,
-                replay_user_messages: false,
-                include_partial_messages: false,
-                betas: Vec::new(),
-                feature_flags: codape_config::flags::FeatureFlags::from_env(),
-                capabilities: codape_config::flags::FeatureFlags::from_env().capabilities(),
-                context_window_settings: codape_core::types::ContextWindowOverrides::default(),
-                pr_context: None,
-                chrome_enabled: true,
-                agent: None,
-                worktree: false,
-                fork_session: None,
-                from_pr: None,
-                session_name: None,
-                add_dir: Vec::new(),
-                input_format: "text".into(),
-                tmux_enabled: false,
-                debug_file: None,
-                resume_session: None,
-            },
-            transcript: std::sync::Mutex::new(None),
             ui: UiPreferences {
                 query_start_time: None,
                 vim_mode_enabled: false,
@@ -710,15 +714,16 @@ impl ReplLoop {
     pub async fn start_artifact_serving(&mut self) {
         // Starting twice would leak the first listener and register the tool
         // family twice; callers can ask unconditionally.
-        if self.artifacts.server.is_some() {
+        if self.host.artifacts.server.is_some() {
             return;
         }
-        let Some(dispatcher) = self.agents.dispatcher.as_ref() else {
+        let Some(dispatcher) = self.host.agents.dispatcher.as_ref() else {
             return;
         };
 
         let store = codape_artifacts::ArtifactStore::open(
-            self.artifacts
+            self.host
+                .artifacts
                 .store_root
                 .clone()
                 .unwrap_or_else(codape_artifacts::store::default_root),
@@ -743,7 +748,8 @@ impl ReplLoop {
         let service = Arc::new(codape_artifacts::ArtifactService::new(
             store,
             server.origin(),
-            self.memory
+            self.host
+                .memory
                 .session_id
                 .map_or_else(|| "local".to_string(), |id| id.to_string()),
         ));
@@ -753,7 +759,7 @@ impl ReplLoop {
         }
         tracing::info!(origin = server.origin(), "artifacts are served locally");
 
-        self.artifacts.server = Some(server);
+        self.host.artifacts.server = Some(server);
     }
 
     /// Stop the local artifact server, if one is running.
@@ -761,14 +767,14 @@ impl ReplLoop {
     /// The server owns a background task, so it is shut down explicitly rather
     /// than left to whether the caller still holds the [`ReplLoop`].
     pub async fn stop_artifact_serving(&mut self) {
-        if let Some(server) = self.artifacts.server.take() {
+        if let Some(server) = self.host.artifacts.server.take() {
             server.shutdown().await;
         }
     }
 
     /// Publish artifacts somewhere other than the default location.
     pub fn with_artifact_store_root(&mut self, root: std::path::PathBuf) {
-        self.artifacts.store_root = Some(root);
+        self.host.artifacts.store_root = Some(root);
     }
 
     /// Wire the MCP manager into this REPL loop.
@@ -781,10 +787,10 @@ impl ReplLoop {
     ///
     /// Panics if the MCP slot's lock is poisoned.
     pub fn with_mcp_manager(&mut self, mcp_manager: Arc<codape_mcp::manager::McpManager>) {
-        if let Some(ref dispatcher) = self.agents.dispatcher {
+        if let Some(ref dispatcher) = self.host.agents.dispatcher {
             mcp_manager.register_tools_into(dispatcher.registry());
         }
-        *self.mcp.manager.write().expect("MCP slot poisoned") = Some(mcp_manager);
+        *self.host.mcp.manager.write().expect("MCP slot poisoned") = Some(mcp_manager);
         // The manager has already run `start_all` (and therefore discovery) by
         // the time the session attaches it, so the first registration is free.
         self.refresh_mcp_prompt_commands();
@@ -806,10 +812,11 @@ impl ReplLoop {
     pub(super) fn refresh_mcp_prompt_commands(&mut self) {
         // `--disable-slash-commands` clears the registry; registering prompt
         // commands here anyway would resurrect them behind the flag's back.
-        if self.options.no_slash_commands {
+        if self.host.options.no_slash_commands {
             return;
         }
         let Some(manager) = self
+            .host
             .mcp
             .manager
             .read()
@@ -822,13 +829,13 @@ impl ReplLoop {
 
         for entry in manager.list_prompts() {
             let command_name = prompt_command_name(&entry.server, &entry.prompt.name);
-            if self.mcp.prompt_commands.contains(&command_name) {
+            if self.host.mcp.prompt_commands.contains(&command_name) {
                 continue;
             }
-            if self.commands.find(&command_name).is_some() {
+            if self.host.commands.find(&command_name).is_some() {
                 // Somebody else already owns this name; leave it alone but do
                 // not try to register it on every refresh.
-                self.mcp.prompt_commands.insert(command_name);
+                self.host.mcp.prompt_commands.insert(command_name);
                 continue;
             }
 
@@ -837,7 +844,7 @@ impl ReplLoop {
             });
             let name_static: &'static str = Box::leak(command_name.clone().into_boxed_str());
             let description_static: &'static str = Box::leak(description.into_boxed_str());
-            let slot = Arc::clone(&self.mcp.manager);
+            let slot = Arc::clone(&self.host.mcp.manager);
             let server = entry.server.clone();
             let prompt_name = entry.prompt.name.clone();
             let declared = entry.prompt.arguments.clone();
@@ -845,7 +852,7 @@ impl ReplLoop {
                 execute_mcp_prompt_command(&slot, &server, &prompt_name, &declared, args)
             });
 
-            self.commands.register(SlashCommand::local(
+            self.host.commands.register(SlashCommand::local(
                 name_static,
                 description_static,
                 true,
@@ -853,7 +860,7 @@ impl ReplLoop {
                 true,
                 handler,
             ));
-            self.mcp.prompt_commands.insert(command_name);
+            self.host.mcp.prompt_commands.insert(command_name);
         }
     }
 
@@ -868,7 +875,7 @@ impl ReplLoop {
     /// hand its own work on rather than swallow it.
     pub(super) fn run_mcp_command(&self, args: &[String]) -> CommandResult {
         let ctx = self.build_context();
-        let mut result = self.commands.execute("mcp", &ctx, args);
+        let mut result = self.host.commands.execute("mcp", &ctx, args);
         let listing = self.mcp_prompt_listing();
         if !listing.is_empty() {
             if !result.output.is_empty() {
@@ -882,6 +889,7 @@ impl ReplLoop {
     /// Render discovered prompts grouped by server for `/mcp`.
     fn mcp_prompt_listing(&self) -> String {
         let Some(manager) = self
+            .host
             .mcp
             .manager
             .read()
@@ -937,7 +945,7 @@ impl ReplLoop {
     /// The manager was handed the inbound translation layer during startup;
     /// this is the other end, which `run_tui` attaches to the event loop.
     pub fn with_mcp_elicitation_handler(&mut self, handler: Arc<SessionElicitationHandler>) {
-        self.mcp.elicitation = Some(handler);
+        self.host.mcp.elicitation = Some(handler);
     }
 
     /// Wire a plugin manager into this REPL loop.
@@ -951,12 +959,12 @@ impl ReplLoop {
         // Register plugin commands as /{plugin}/{command} slash commands
         codape_plugins::command_bridge::PluginCommandBridge::register_commands(
             &plugin_manager,
-            &mut self.commands,
+            &mut self.host.commands,
         );
 
         // If we have a primary tool executor and an engine, layer plugin fallback
-        if let Some(ref dispatcher) = self.agents.dispatcher
-            && let Some(ref mut engine) = self.session.engine
+        if let Some(ref dispatcher) = self.host.agents.dispatcher
+            && let Some(ref mut engine) = self.host.session.engine
         {
             let primary: Arc<dyn codape_core::tool_executor::ToolExecutor + Send + Sync> =
                 dispatcher.clone();
@@ -970,6 +978,6 @@ impl ReplLoop {
             engine.set_tool_executor(Box::new(fallback));
         }
 
-        self.plugins.manager = Some(plugin_manager);
+        self.host.plugins.manager = Some(plugin_manager);
     }
 }

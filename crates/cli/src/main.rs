@@ -17,7 +17,7 @@ async fn main() -> Result<()> {
     // The host starts itself as the monitor guardian and holds the other end
     // of its stdin. EOF means the host is gone (including SIGKILL), and the
     // guardian kills what the host recorded. Hidden like the compiler above.
-    if let Some(code) = codape_cli::plugin_monitors::maybe_run_guardian() {
+    if let Some(code) = codape_session::plugin_monitors::maybe_run_guardian() {
         std::process::exit(code);
     }
 

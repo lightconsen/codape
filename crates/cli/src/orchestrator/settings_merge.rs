@@ -1,5 +1,7 @@
 //! Settings merge policy: tighten-only rules, deep merge, and key enumeration.
 
+pub use codape_session::plugins::plugin_manager_with_signing_key;
+
 use codape_config::Settings;
 #[cfg(feature = "enterprise")]
 use codape_config::{
@@ -10,27 +12,6 @@ use codape_config::{
 /// is rendered as `unknown` rather than as an object with no properties.
 pub(super) fn schema_is_present(schema: &serde_json::Value) -> bool {
     schema.as_object().is_some_and(|object| !object.is_empty())
-}
-
-/// Build a plugin manager, taking the signing key from the environment.
-///
-/// The key is the trust anchor for plugin signatures, so it comes from the
-/// process environment — a source a repository cannot write — rather than from
-/// anything a plugin package carries.
-pub fn plugin_manager_with_signing_key() -> codape_plugins::plugins::PluginManager {
-    let mut manager = codape_plugins::plugins::PluginManager::new();
-    if manager.set_public_key_from_env() {
-        tracing::info!(
-            "plugin signature verification enabled from {}",
-            codape_plugins::plugins::PLUGIN_PUBLIC_KEY_ENV
-        );
-    } else {
-        tracing::debug!(
-            "no {} set — plugin signatures are not checked and installs are marked unverified",
-            codape_plugins::plugins::PLUGIN_PUBLIC_KEY_ENV
-        );
-    }
-    manager
 }
 
 /// Whether a headless run may enable the stdin tool-approval channel.

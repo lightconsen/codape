@@ -14,7 +14,7 @@ impl ReplLoop {
     /// see a rename's two paths together.
     #[cfg(feature = "hot-reload")]
     pub(super) async fn fire_file_changed_hook(&self, batch: &FileChangeBatch) {
-        let Some(ref engine) = self.session.engine else {
+        let Some(ref engine) = self.host.session.engine else {
             return;
         };
         let hooks = engine.hook_executor();
@@ -65,7 +65,7 @@ impl ReplLoop {
         // Plugin themes are part of the session's registry, so `/theme` can
         // select them like a built-in. Registering after the files lets a
         // plugin override a file of the same name.
-        for (name, value) in &self.plugins.themes {
+        for (name, value) in &self.host.plugins.themes {
             if let Err(error) = manager.register_json(name, value) {
                 tracing::warn!(theme = %name, %error, "plugin theme was not registered");
             }

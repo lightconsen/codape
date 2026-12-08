@@ -1,7 +1,6 @@
 //! Session assembly: REPL configuration, interactive and headless runners, resume.
 
 use crate::daemon;
-use crate::session_resume;
 use anyhow::{Result, bail};
 #[cfg(feature = "enterprise")]
 use codape_config::{
@@ -1000,7 +999,7 @@ impl StartupOrchestrator {
         model: ModelId,
     ) -> Result<()> {
         let resolved_session_id = if session_id.eq_ignore_ascii_case("latest") {
-            session_resume::latest_session_id(cwd).ok_or_else(|| {
+            codape_session::session_resume::latest_session_id(cwd).ok_or_else(|| {
                 anyhow::anyhow!("No transcript found to resume in .codape/transcripts")
             })?
         } else {
@@ -1064,11 +1063,11 @@ impl StartupOrchestrator {
         cwd: &str,
         session_id: &str,
     ) -> Result<Vec<codape_core::types::Message>> {
-        session_resume::load_resume_messages(cwd, session_id)
+        codape_session::session_resume::load_resume_messages(cwd, session_id)
     }
 
     /// Find the most recent session ID from the transcripts directory.
     pub(super) fn find_latest_session(&self) -> Option<String> {
-        session_resume::latest_session_id(&self.ctx.input.cwd)
+        codape_session::session_resume::latest_session_id(&self.ctx.input.cwd)
     }
 }

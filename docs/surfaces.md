@@ -121,6 +121,29 @@ editor needs an implementation this repository does not have.
 No change is needed in the engine, `crates/mods`, or the element schema. The
 element tree is the shared contract; the surface decides how it looks.
 
+## Where the session lives
+
+A second surface does not depend on `crates/cli`. The parts of a session that
+are not presentation are in **`codape-session`**:
+
+| In `codape-session` | Stays in `crates/cli` |
+| --- | --- |
+| `SessionHost` — the engine handles, plugins, skills, memory, permissions, hooks, MCP, the resolved options, the transcript, the sandbox roots | `ReplLoop` — the nine fields a terminal owns: prompt history, command history, the mod-UI handle, the cron receiver, the two hot-reload watchers, UI preferences, shell results, voice runs |
+| `runtime_tools`, `session_lifecycle`, `session_resume`, `session_lists`, `provider`, `plugin_monitors`, `plugins` | the CLI argument types, `orchestrator/` (the startup sequencer), the terminal slices |
+| `impl SessionHost`: telemetry, MCP operations, hook lifecycle, session state, background work, event draining | `impl ReplLoop`: input, events, theme, turn entry, `submit_prompt` |
+
+The dependency runs one way: `cli` → `codape-session`. `ReplLoop` holds a
+`SessionHost` and reaches its state through it.
+
+`submit_prompt` and the construction functions stay with the CLI on purpose —
+one produces a terminal reason *and* dispatches the result to a surface, and the
+other builds the type that holds the terminal fields. A host that is not the
+terminal implements its own turn submission against `SessionHost`.
+
+The one shared data type that used to sit above this line is `Picker` (the
+title-plus-rows list). It is in `codape-core`, because it is data with no
+dependencies, and both the session and the UI need to build one.
+
 ## Boundaries
 
 - `images` means "this surface can put a picture in front of a person", and the

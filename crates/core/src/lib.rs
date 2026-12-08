@@ -34,6 +34,7 @@ pub mod model_router;
 pub mod orchestrator;
 pub mod permission_engine;
 pub mod permissions;
+pub mod picker;
 pub mod process_tree;
 pub mod prompt;
 pub mod prompts;

@@ -4,6 +4,7 @@
 //! Ninth slice of the `impl ReplLoop` split, and the largest single method in
 //! the block.
 
+use super::SessionHost;
 use super::{
     ConfirmationBus, ConfirmationRequest, EngineEvent, HashMap, HeadlessTurnGuard,
     PermissionSessionApprovals, QueryEngine, ReplLoop, Result, TerminalReason, append_mod_ui_block,
@@ -17,15 +18,15 @@ impl ReplLoop {
         let (elicit_tx, mut elicit_rx) =
             tokio::sync::mpsc::channel::<codape_tools::ElicitRequest>(4);
 
-        if let Some(ref dispatcher) = self.agents.dispatcher {
+        if let Some(ref dispatcher) = self.host.agents.dispatcher {
             dispatcher.set_elicit_tx(Some(elicit_tx));
         }
 
         // The protocol stream, if this run was asked for one. Taken out of
         // `self` before the pre-turn drain so a mod's SessionStart UI (and any
         // other event emitted before the turn) is still framed for the host.
-        let mut protocol = self.protocol_sink.take();
-        let session_id = self.current_session_id().unwrap_or_default();
+        let mut protocol = self.host.protocol_sink.take();
+        let session_id = self.host.current_session_id().unwrap_or_default();
 
         let mut output = String::new();
         self.drain_events_with_sink(&mut output, &mut protocol, &session_id);
@@ -40,9 +41,9 @@ impl ReplLoop {
         // is deliberate: a timeout would turn a slow person into a silent
         // denial. Turn shutdown and process exit drop the pending responders
         // with the bus.
-        let permission_bus = if self.permissions.headless_control && protocol.is_some() {
+        let permission_bus = if self.host.permissions.headless_control && protocol.is_some() {
             let bus = ConfirmationBus::new(16);
-            self.permissions.confirmation_bus = Some(bus.clone());
+            self.host.permissions.confirmation_bus = Some(bus.clone());
             Some(bus)
         } else {
             None
@@ -68,10 +69,10 @@ impl ReplLoop {
         let turn_started = std::time::Instant::now();
         // Watched in the loop rather than drained at the end, so the host sees
         // the turn as it happens instead of all at once when it is over.
-        let mut live_events = self.session.event_rx.take();
+        let mut live_events = self.host.session.event_rx.take();
 
-        let options = self.build_submit_options();
-        let mut engine = self.session.engine.take().unwrap();
+        let options = self.host.build_submit_options();
+        let mut engine = self.host.session.engine.take().unwrap();
         // Where this turn starts counting. `current_turn` is cumulative across
         // the session, so the turns this call consumed is the difference after
         // it returns. Every closing frame below used to report a hardcoded 1,
@@ -97,7 +98,7 @@ impl ReplLoop {
         // Reapply the session's fallback model: the engine crosses the task
         // boundary below, and an agent selection or `/model` may have rebuilt
         // the engine's model after `configure_repl` ran.
-        engine.set_fallback_model(self.model.fallback_model.clone());
+        engine.set_fallback_model(self.host.model.fallback_model.clone());
         // Installed before the turn task starts so an `Ask` on the very first
         // tool call sees the bus.
         if let Some(bus) = permission_bus.as_ref() {
@@ -131,7 +132,7 @@ impl ReplLoop {
         } else {
             None
         };
-        let cwd_for_signal = self.cwd.clone();
+        let cwd_for_signal = self.host.cwd.clone();
 
         // A channel rather than a one-shot: the wait for it happens inside
         // `select!`, and a one-shot receiver is consumed by its own future —
@@ -170,7 +171,7 @@ impl ReplLoop {
                 }
                 let _ = crate::daemon::remove_pid_file();
                 let _ = crate::recovery::remove(&cwd_for_signal);
-                crate::plugin_monitors::terminate_all_monitors();
+                codape_session::plugin_monitors::terminate_all_monitors();
                 std::process::exit(128 + 15);
             }
             Some(event) = async {
@@ -180,7 +181,7 @@ impl ReplLoop {
                 }
             }, if live_events.is_some() => {
                 if let Some(sink) = protocol.as_mut()
-                    && let Some(frame) = protocol_frame(&event, &session_id, self.options.verbose_tool_input)
+                    && let Some(frame) = protocol_frame(&event, &session_id, self.host.options.verbose_tool_input)
                         && let Err(error) = sink.emit(&frame) {
                             tracing::warn!("could not write a protocol frame: {error}");
                         }
@@ -255,7 +256,7 @@ impl ReplLoop {
                         handle.abort();
                     }
                     if permission_bus.is_some() {
-                        self.permissions.confirmation_bus = None;
+                        self.host.permissions.confirmation_bus = None;
                     }
                     // The turn never reached its normal closing path; a
                     // stream-json consumer still needs exactly one
@@ -282,7 +283,7 @@ impl ReplLoop {
                         if let Err(error) = turn.emit_turn_complete(frame) {
                             tracing::warn!("could not close the protocol turn: {error}");
                         }
-                        self.protocol_sink = Some(sink);
+                        self.host.protocol_sink = Some(sink);
                     }
                     return message.to_string();
                 };
@@ -303,21 +304,21 @@ impl ReplLoop {
         // listening and wait forever.
         if permission_bus.is_some() {
             engine.clear_confirmation_bus();
-            self.permissions.confirmation_bus = None;
+            self.host.permissions.confirmation_bus = None;
         }
 
-        self.session.engine = Some(engine);
-        self.session.event_rx = live_events;
+        self.host.session.engine = Some(engine);
+        self.host.session.event_rx = live_events;
 
-        self.record_turn_telemetry(&result);
+        self.host.record_turn_telemetry(&result);
         // The headless driver reads this after the turn: a stall terminal is
         // its cue to send the run back once, the artifact continuation's
         // sibling.
-        self.last_terminal = result.as_ref().ok().cloned();
+        self.host.last_terminal = result.as_ref().ok().cloned();
         if headless_mode {
             // Persist per turn, not only when the run ends, so a long
             // headless session is resumable even if the process is stopped.
-            self.persist_headless_session();
+            self.host.persist_headless_session();
         }
         // With the sink, not without it: the engine task hands the engine back
         // the moment it finishes, and events it sent just before that are
@@ -452,14 +453,14 @@ impl ReplLoop {
             // over on `engine_rx` — so its tracker is readable directly. A
             // turn that did not complete never reaches this block; the
             // SIGTERM branch above writes its frame instead.
-            if let Some(ref engine) = self.session.engine {
+            if let Some(ref engine) = self.host.session.engine {
                 attach_usage_to_frame(&mut frame, engine.cost_tracker());
                 attach_timing_to_frame(&mut frame, engine.cost_tracker(), turns_before);
             }
             if let Err(error) = turn.emit_turn_complete(frame) {
                 tracing::warn!("could not close the protocol turn: {error}");
             }
-            self.protocol_sink = Some(sink);
+            self.host.protocol_sink = Some(sink);
         }
 
         // Trigger background features on successful turn
@@ -477,13 +478,13 @@ impl ReplLoop {
         // every test passed. `path-tracing` in the eleventh terminal-bench
         // batch is exactly that: `result: success` at 892.9 s, SIGTERM at
         // 900 s, exit 124.
-        if !self.options.no_persistence
-            && !self.session.effects.title_generated
-            && let Some(ref client) = self.session.api_client
+        if !self.host.options.no_persistence
+            && !self.host.session.effects.title_generated
+            && let Some(ref client) = self.host.session.api_client
             && let Ok(title) = prompts::generate_session_title(client.as_ref(), prompt).await
         {
-            self.session.effects.title_generated = true;
-            if let Some(ref mut engine) = self.session.engine {
+            self.host.session.effects.title_generated = true;
+            if let Some(ref mut engine) = self.host.session.engine {
                 let mut session = engine.session().clone();
                 if session.title.is_none() {
                     session.title = Some(title);
@@ -501,7 +502,7 @@ impl ReplLoop {
                     "The AI service is temporarily unavailable. Your conversation context is preserved. Please try again later.\n({message})"
                 )
             }
-            Ok(reason) => Self::headless_final_output(output, &reason),
+            Ok(reason) => SessionHost::headless_final_output(output, &reason),
             Err(e) => format!("Query failed: {e}"),
         }
     }
