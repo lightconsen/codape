@@ -455,12 +455,12 @@ pub mod cgroup {
     ///
     /// cgroup v2 has a single unified hierarchy, so the only relevant line is
     /// the one with an empty controller list.
-    pub(crate) fn current_cgroup_from_proc(content: &str) -> Option<&str> {
+    pub(in crate::sandbox) fn current_cgroup_from_proc(content: &str) -> Option<&str> {
         content.lines().find_map(|line| line.strip_prefix("0::"))
     }
 
     /// A group name that cannot collide with a concurrent process or group.
-    pub(crate) fn cgroup_name(pid: u32, id: u64) -> String {
+    pub(in crate::sandbox) fn cgroup_name(pid: u32, id: u64) -> String {
         format!("codape-{pid}-{id}")
     }
 

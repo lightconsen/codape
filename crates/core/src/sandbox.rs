@@ -56,6 +56,10 @@ use darwin::{
 mod landlock;
 #[cfg(target_os = "macos")]
 mod macos;
+#[cfg(target_os = "linux")]
+pub use landlock::CgroupMemoryLimit;
+#[cfg(target_os = "linux")]
+pub use landlock::cgroup;
 #[cfg(test)]
 use landlock::landlock_disabled_by_env;
 pub use landlock::{
@@ -1515,7 +1519,7 @@ mod linux_impl {
             let cgroup = config.max_memory_bytes.and_then(|bytes| {
                 match super::CgroupMemoryLimit::create(
                     Some(bytes),
-                    Some(super::cgroup::DEFAULT_PIDS_MAX),
+                    Some(crate::sandbox::landlock::cgroup::DEFAULT_PIDS_MAX),
                 ) {
                     Ok(cgroup) => {
                         tracing::debug!(
@@ -2170,6 +2174,10 @@ mod tests {
         assert!(!truthy_env(None));
     }
     use super::*;
+    #[cfg(target_os = "linux")]
+    use crate::sandbox::landlock::CgroupMemoryLimit;
+    #[cfg(target_os = "linux")]
+    use crate::sandbox::landlock::cgroup;
 
     /// Whether the CI job requires a real AppContainer runtime.
     ///
