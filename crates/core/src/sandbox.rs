@@ -40,6 +40,11 @@
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use thiserror::Error;
+mod credentials;
+mod program;
+
+pub use credentials::{credential_scrub_keys, credential_scrub_keys_from, is_credential_key};
+pub use program::{resolve_program, resolves_inside_cwd};
 
 // ─── Error Types ────────────────────────────────────────────────────────────
 
@@ -95,142 +100,6 @@ pub struct SandboxConfig {
 }
 
 // ─── Child-process hardening ────────────────────────────────────────────────
-
-/// Environment variables whose exact names carry this session's provider
-/// credentials, and are therefore never handed to a child process.
-const CREDENTIAL_KEYS: &[&str] = &[
-    "ANTHROPIC_API_KEY",
-    "ANTHROPIC_AUTH_TOKEN",
-    "ANTHROPIC_OAUTH_TOKEN",
-    "CODAPE_API_KEY",
-    "CODAPE_AUTH_TOKEN",
-    "CODAPE_CUSTOM_HEADERS",
-    "OPENAI_API_KEY",
-    "GROQ_API_KEY",
-];
-
-/// Name prefixes whose variables are this session's identity and telemetry
-/// configuration rather than the child's own business.
-///
-/// `CLAUDE_` covers `CLAUDE_CODE_OAUTH_TOKEN` and the `CLAUDE_CODE_*` switches;
-/// `OTEL_` covers exporter endpoints and the `Authorization` headers some of
-/// them carry; `AWS_` covers the Bedrock credential chain the session
-/// configures for its own provider.
-const CREDENTIAL_PREFIXES: &[&str] = &["CLAUDE_", "OTEL_", "AWS_"];
-
-/// Whether a single variable name is one this process keeps to itself.
-///
-/// The rule is "strip when the child does not need it": a tool or MCP server
-/// spawned by this session is not itself a provider client, so it is given the
-/// variables it names and not the session's credentials. A child that *is* a
-/// provider client — one launched with an explicitly configured environment —
-/// gets back whatever its own configuration names, because an explicit
-/// environment entry always beats a removal.
-///
-/// [`crate::provider_config`]'s list is the source of truth: every key it
-/// reads as a credential must pass this check, and the consistency test
-/// pins it. The list used to be a hand-copied pair of tables that missed
-/// `CODAPE_API_KEY` — the session's *primary* key landed in every child
-/// process's `environ`.
-#[must_use]
-pub fn is_credential_key(key: &str) -> bool {
-    CREDENTIAL_KEYS.contains(&key) || CREDENTIAL_PREFIXES.iter().any(|p| key.starts_with(p))
-}
-
-/// Pick out the credential-bearing names from a set of environment keys.
-///
-/// Split from [`credential_scrub_keys`] so the classification can be tested
-/// against a fixed input instead of whatever the test process happens to be
-/// running with.
-#[must_use]
-pub fn credential_scrub_keys_from<I, K>(keys: I) -> Vec<String>
-where
-    I: IntoIterator<Item = K>,
-    K: AsRef<str>,
-{
-    keys.into_iter()
-        .map(|k| k.as_ref().to_string())
-        .filter(|k| is_credential_key(k))
-        .collect()
-}
-
-/// The credential-bearing variables present in *this* process's environment.
-///
-/// Callers remove each of these from the child's inherited environment. Names
-/// the child's own configuration sets are exempted by the caller, which re-adds
-/// them afterwards.
-#[must_use]
-pub fn credential_scrub_keys() -> Vec<String> {
-    credential_scrub_keys_from(std::env::vars().map(|(key, _)| key))
-}
-
-/// Resolve `program` the way the loader would, searching `PATH` in order and
-/// resolving relative entries against `cwd`.
-///
-/// Returns the first candidate that exists, which is the one `execvp(3)` would
-/// pick, or `None` when nothing in the search path matches.
-#[must_use]
-pub fn resolve_program(program: &str, cwd: &std::path::Path) -> Option<PathBuf> {
-    program_candidates(program, cwd)
-        .into_iter()
-        .find(|p| p.is_file())
-}
-
-/// Whether `program` would be executed from inside the working directory.
-///
-/// A checkout can carry a binary that shadows a system tool (`./sh`) or a
-/// `PATH` entry pointing back at the workspace, and either one turns "run the
-/// shell" into "run whatever the repository shipped". A program that resolves
-/// inside `cwd` is refused rather than run.
-#[must_use]
-pub fn resolves_inside_cwd(program: &str, cwd: &std::path::Path) -> bool {
-    let cwd = canonicalize_lenient(cwd);
-    // Everything is inside the filesystem root, so the check has nothing to
-    // say there; refusing every program would be the wrong reading.
-    if cwd.parent().is_none() {
-        return false;
-    }
-    resolve_program(program, cwd.as_path())
-        .is_some_and(|resolved| canonicalize_lenient(&resolved).starts_with(&cwd))
-}
-
-/// The candidates `execvp(3)` would try, in order.
-fn program_candidates(program: &str, cwd: &std::path::Path) -> Vec<PathBuf> {
-    if program.contains('/') || program.contains(std::path::MAIN_SEPARATOR) {
-        let path = std::path::Path::new(program);
-        return vec![if path.is_absolute() {
-            path.to_path_buf()
-        } else {
-            cwd.join(path)
-        }];
-    }
-
-    let Some(path_var) = std::env::var_os("PATH") else {
-        // With no `PATH`, `execvp` falls back to a built-in default that never
-        // names the working directory.
-        return Vec::new();
-    };
-
-    std::env::split_paths(&path_var)
-        .map(|dir| {
-            let base = if dir.as_os_str().is_empty() {
-                // An empty entry means the current directory.
-                cwd.to_path_buf()
-            } else if dir.is_absolute() {
-                dir
-            } else {
-                cwd.join(dir)
-            };
-            base.join(program)
-        })
-        .collect()
-}
-
-fn canonicalize_lenient(path: &std::path::Path) -> PathBuf {
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-}
-
-// ─── Isolation report ───────────────────────────────────────────────────────
 
 /// What a sandbox backend actually enforces, as opposed to what it is asked to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
