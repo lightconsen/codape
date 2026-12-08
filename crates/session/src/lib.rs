@@ -29,6 +29,8 @@ pub mod plugins;
 pub mod provider;
 pub mod runtime_tools;
 pub mod session_lifecycle;
+pub mod session_lists;
+pub mod session_resume;
 pub mod tool_sandbox;
 
 /// Serialises tests that mutate process-wide environment variables.

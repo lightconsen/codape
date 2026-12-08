@@ -9,7 +9,6 @@ use super::ui_actions::{
     apply_interactive_snapshot, build_interactive_snapshot, clear_permission_overlay,
     restore_transcript_messages,
 };
-use crate::session_resume;
 use codape_core::types::Message;
 use codape_session::session_lifecycle::{
     FileChangeBatch, HeadlessHookWatcher, HookFileWatcher, SnapshotJob, TranscriptSink, Writer,
@@ -40,13 +39,14 @@ impl super::ReplLoop {
     ) -> std::result::Result<
         (
             Vec<codape_core::types::Message>,
-            Option<session_resume::InteractiveResumeSnapshot>,
+            Option<codape_session::session_resume::InteractiveResumeSnapshot>,
         ),
         String,
     > {
-        let messages = session_resume::load_resume_messages(&self.host.cwd, session_id)
-            .map_err(|e| e.to_string())?;
-        let snapshot = session_resume::load_snapshot(&self.host.cwd, session_id);
+        let messages =
+            codape_session::session_resume::load_resume_messages(&self.host.cwd, session_id)
+                .map_err(|e| e.to_string())?;
+        let snapshot = codape_session::session_resume::load_snapshot(&self.host.cwd, session_id);
 
         if let Some(ref mut engine) = self.host.session.engine {
             let mut session = engine.session().clone();
@@ -135,18 +135,20 @@ impl super::ReplLoop {
         let session_id = session.session_id.to_string();
         self.persist_transcript(&session_id, &session.messages);
         let snapshot = build_interactive_snapshot(ui_state, self.current_session_title());
-        if let Err(err) = session_resume::save_snapshot(&self.host.cwd, &session_id, &snapshot) {
+        if let Err(err) =
+            codape_session::session_resume::save_snapshot(&self.host.cwd, &session_id, &snapshot)
+        {
             tracing::warn!("Failed to persist interactive snapshot for {session_id}: {err}");
         }
         // The SQLite index is a search accelerator over the transcript, not a
         // second source of truth: a failure only warns.
-        session_resume::index_saved_session(
+        codape_session::session_resume::index_saved_session(
             &self.host.cwd,
             &session_id,
             session.title.as_deref(),
             &session.messages,
         );
-        session_resume::index_session_usage(
+        codape_session::session_resume::index_session_usage(
             &self.host.cwd,
             &session_id,
             session.cost_usd,
@@ -167,7 +169,7 @@ impl super::ReplLoop {
     /// (compaction, rewind, a different session) is sent as a rewrite: an
     /// append would leave behind a tail the session no longer has.
     pub fn persist_transcript(&self, session_id: &str, messages: &[Message]) {
-        let dir = session_resume::transcript_dir(&self.host.cwd);
+        let dir = codape_session::session_resume::transcript_dir(&self.host.cwd);
         let mut slot = self
             .host
             .transcript
@@ -227,7 +229,8 @@ impl super::ReplLoop {
             .map(ToString::to_string)
             .or_else(|| self.current_session_id());
         if let Some(session_id) = session_id
-            && let Err(err) = session_resume::remove_snapshot(&self.host.cwd, &session_id)
+            && let Err(err) =
+                codape_session::session_resume::remove_snapshot(&self.host.cwd, &session_id)
         {
             tracing::warn!("Failed to remove interactive snapshot for {session_id}: {err}");
         }
@@ -267,7 +270,7 @@ impl super::ReplLoop {
     pub fn restore_session_into_ui(
         ui_state: &mut codape_ui::state::UiState,
         messages: &[codape_core::types::Message],
-        snapshot: Option<&session_resume::InteractiveResumeSnapshot>,
+        snapshot: Option<&codape_session::session_resume::InteractiveResumeSnapshot>,
     ) {
         Self::reset_restored_ui(ui_state);
         restore_transcript_messages(ui_state, messages);
@@ -288,11 +291,12 @@ impl super::ReplLoop {
     ) -> std::result::Result<String, String> {
         match requested_session {
             Some(requested)
-                if !session_resume::transcript_dir(&self.host.cwd)
+                if !codape_session::session_resume::transcript_dir(&self.host.cwd)
                     .join(format!("{requested}.jsonl"))
                     .exists() =>
             {
-                let matches = session_resume::search_sessions(&self.host.cwd, requested, 5);
+                let matches =
+                    codape_session::session_resume::search_sessions(&self.host.cwd, requested, 5);
                 match matches.as_slice() {
                     [one] => Ok(one.session_id.clone()),
                     [] => Ok(requested.to_string()),
@@ -315,9 +319,12 @@ impl super::ReplLoop {
                 }
             }
             Some(requested) => Ok(requested.to_string()),
-            None => session_resume::latest_session_id(&self.host.cwd).ok_or_else(|| {
-                "No previous sessions found in .codape/transcripts for this workspace.".to_string()
-            }),
+            None => {
+                codape_session::session_resume::latest_session_id(&self.host.cwd).ok_or_else(|| {
+                    "No previous sessions found in .codape/transcripts for this workspace."
+                        .to_string()
+                })
+            }
         }
     }
 
@@ -336,7 +343,7 @@ impl super::ReplLoop {
         );
         if let Some(summary) = snapshot
             .as_ref()
-            .and_then(super::session_resume::InteractiveResumeSnapshot::unfinished_context)
+            .and_then(codape_session::session_resume::InteractiveResumeSnapshot::unfinished_context)
         {
             message.push_str("\n\n");
             message.push_str(&summary);

@@ -3,7 +3,6 @@
 //! `apply_cli_config`'s one pass that turns all of it into live state.
 //! Split out of the REPL monolith (6.5).
 
-use crate::session_resume;
 use codape_core::permissions::PermissionMode;
 use codape_core::types::ModelId;
 use std::sync::Arc;
@@ -489,7 +488,9 @@ impl super::ReplLoop {
             // only when it knows where transcripts live. The CLI persists them
             // here; without this the engine's backup path stayed `None` and
             // the pre-compaction backup never ran.
-            engine.set_transcript_path(crate::session_resume::transcript_dir(&self.host.cwd));
+            engine.set_transcript_path(codape_session::session_resume::transcript_dir(
+                &self.host.cwd,
+            ));
         }
 
         // 3. Chrome integration. The dispatcher is behind an Arc with clones
@@ -541,8 +542,10 @@ impl super::ReplLoop {
         // 7. Replay user messages from most recent session
         if self.host.options.replay_user_messages
             && let Some(ref mut engine) = self.host.session.engine
-            && let Some(session_id) = session_resume::latest_session_id(&self.host.cwd)
-            && let Ok(msgs) = session_resume::load_resume_messages(&self.host.cwd, &session_id)
+            && let Some(session_id) =
+                codape_session::session_resume::latest_session_id(&self.host.cwd)
+            && let Ok(msgs) =
+                codape_session::session_resume::load_resume_messages(&self.host.cwd, &session_id)
         {
             let user_msgs: Vec<_> = msgs
                 .into_iter()

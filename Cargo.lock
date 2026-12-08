@@ -1363,6 +1363,8 @@ dependencies = [
  "home",
  "libc",
  "notify",
+ "parking_lot",
+ "serde",
  "serde_json",
  "tempfile",
  "tokio",

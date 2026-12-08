@@ -86,8 +86,8 @@ impl ReplLoop {
     /// for the next status line. The report is what `/backfill-sessions`
     /// goes on to show.
     fn run_session_backfill(&mut self) {
-        let transcripts = session_resume::transcript_dir(&self.host.cwd);
-        let db = session_resume::sessions_db_path(&self.host.cwd);
+        let transcripts = codape_session::session_resume::transcript_dir(&self.host.cwd);
+        let db = codape_session::session_resume::sessions_db_path(&self.host.cwd);
         let report = codape_memory::session_index::SessionIndex::open(&db)
             .map_err(|error| error.to_string())
             .and_then(|index| {

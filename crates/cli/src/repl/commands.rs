@@ -1316,7 +1316,7 @@ impl super::ReplLoop {
                     .iter()
                     .any(|pinned| pinned == target);
                 if want != currently {
-                    let _ = crate::session_lists::toggle_pin(
+                    let _ = codape_session::session_lists::toggle_pin(
                         &mut self.host.agents.pinned_agents,
                         target,
                     );

@@ -62,7 +62,7 @@ impl ReplLoop {
             return;
         };
         let id = id.to_string();
-        let value = crate::session_lists::clean_name(text);
+        let value = codape_session::session_lists::clean_name(text);
         match kind {
             "rename" => {
                 if let Some(name) = &value {

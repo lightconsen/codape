@@ -364,7 +364,7 @@ impl super::ReplLoop {
                 // install key is a plugin source. Deciding here rather than
                 // giving each question its own overlay variant keeps the
                 // field's key handling in one place.
-                if key == crate::session_lists::PLUGIN_INSTALL_KEY {
+                if key == codape_session::session_lists::PLUGIN_INSTALL_KEY {
                     self.start_plugin_install(&text, ui_state);
                 } else {
                     self.save_roster_name(&key, &text, ui_state);

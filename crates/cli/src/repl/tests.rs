@@ -972,8 +972,9 @@ fn the_transcript_writer_appends_tails_and_rewrites_after_a_shrink() {
     let workspace = tempfile::tempdir().unwrap();
     let cwd = workspace.path().to_string_lossy().into_owned();
     let repl = ReplLoop::new(cwd.clone(), ModelId::sonnet());
-    let store =
-        codape_memory::transcript::TranscriptStore::new(session_resume::transcript_dir(&cwd));
+    let store = codape_memory::transcript::TranscriptStore::new(
+        codape_session::session_resume::transcript_dir(&cwd),
+    );
     let session_id = "session-under-test";
 
     let history =
@@ -1014,8 +1015,9 @@ fn persisting_an_unchanged_history_writes_nothing() {
     let workspace = tempfile::tempdir().unwrap();
     let cwd = workspace.path().to_string_lossy().into_owned();
     let repl = ReplLoop::new(cwd.clone(), ModelId::sonnet());
-    let store =
-        codape_memory::transcript::TranscriptStore::new(session_resume::transcript_dir(&cwd));
+    let store = codape_memory::transcript::TranscriptStore::new(
+        codape_session::session_resume::transcript_dir(&cwd),
+    );
     let messages = vec![Message::user("only"), Message::assistant("once")];
 
     repl.persist_transcript("s", &messages);
@@ -1094,7 +1096,7 @@ fn resume_resolution_handles_exact_unique_ambiguous_and_missing() {
     let repl = ReplLoop::new(cwd.clone(), ModelId::sonnet());
 
     // An exact id needs only the transcript file.
-    let transcripts = session_resume::transcript_dir(&cwd);
+    let transcripts = codape_session::session_resume::transcript_dir(&cwd);
     std::fs::create_dir_all(&transcripts).unwrap();
     std::fs::write(transcripts.join("sess-exact.jsonl"), "").unwrap();
     assert_eq!(
@@ -1103,14 +1105,24 @@ fn resume_resolution_handles_exact_unique_ambiguous_and_missing() {
     );
 
     // A fragment resolves through the index.
-    session_resume::index_saved_session(&cwd, "sess-a", Some("deploy pipeline"), &[]);
+    codape_session::session_resume::index_saved_session(
+        &cwd,
+        "sess-a",
+        Some("deploy pipeline"),
+        &[],
+    );
     assert_eq!(
         repl.resolve_resume_session_id(Some("deploy")).unwrap(),
         "sess-a"
     );
 
     // Two matches are listed, not guessed.
-    session_resume::index_saved_session(&cwd, "sess-b", Some("deploy rollback"), &[]);
+    codape_session::session_resume::index_saved_session(
+        &cwd,
+        "sess-b",
+        Some("deploy rollback"),
+        &[],
+    );
     let error = repl
         .resolve_resume_session_id(Some("deploy"))
         .expect_err("an ambiguous fragment must be refused");
@@ -3079,7 +3091,7 @@ async fn apply_cli_config_gives_the_engine_the_transcript_directory() {
     let mut repl = ReplLoop::with_engine(Box::new(api), cwd.clone(), ModelId::sonnet());
 
     repl.apply_cli_config();
-    let expected = crate::session_resume::transcript_dir(&cwd);
+    let expected = codape_session::session_resume::transcript_dir(&cwd);
     assert_eq!(
         repl.host.session.engine.as_ref().unwrap().transcript_path(),
         Some(expected.as_path()),
@@ -6000,7 +6012,10 @@ async fn a_modal_list_takes_typing_before_the_input_line() {
     let mut ui_state = codape_ui::state::UiState::new();
     ui_state.input.text = "draft".into();
     ui_state.overlays.push(codape_ui::overlay::Overlay::List(
-        crate::session_lists::theme_rows(&["dark".to_string(), "light".to_string()], "dark"),
+        codape_session::session_lists::theme_rows(
+            &["dark".to_string(), "light".to_string()],
+            "dark",
+        ),
     ));
     let mut live = InteractiveLive::new();
     let mut vim = codape_ui::vim::VimState::new_insert();

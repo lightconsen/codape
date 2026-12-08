@@ -9,8 +9,6 @@ use anyhow::Result;
 use codape_core::engine::TerminalReason;
 use codape_core::types::{EngineEvent, Message, MessageContent};
 
-use crate::session_resume;
-
 use super::ReplLoop;
 use super::ui_actions::protocol_frame;
 impl super::ReplLoop {
@@ -288,19 +286,19 @@ impl super::ReplLoop {
         }
         let session_id = session.session_id.to_string();
         let store = codape_memory::transcript::TranscriptStore::new(
-            session_resume::transcript_dir(&self.host.cwd),
+            codape_session::session_resume::transcript_dir(&self.host.cwd),
         );
         if let Err(error) = store.rewrite(&session_id, &session.messages) {
             tracing::warn!(%error, "headless transcript was not written");
             return;
         }
-        session_resume::index_saved_session(
+        codape_session::session_resume::index_saved_session(
             &self.host.cwd,
             &session_id,
             session.title.as_deref(),
             &session.messages,
         );
-        session_resume::index_session_usage(
+        codape_session::session_resume::index_session_usage(
             &self.host.cwd,
             &session_id,
             session.cost_usd,

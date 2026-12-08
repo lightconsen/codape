@@ -14,10 +14,10 @@ impl ReplLoop {
     /// session" for the same reason.
     pub fn act_on_plugin_choice(
         &self,
-        choice: crate::session_lists::PluginChoice,
+        choice: codape_session::session_lists::PluginChoice,
         ui_state: &mut codape_ui::state::UiState,
     ) {
-        use crate::session_lists::PluginChoice;
+        use codape_session::session_lists::PluginChoice;
 
         let path = codape_session::plugins::user_settings_path();
         match choice {
@@ -77,7 +77,7 @@ impl ReplLoop {
         ui_state.overlays.push(Overlay::TextInput(TextInput::new(
             "Install a plugin from (directory, git remote, archive URL, or marketplace name)",
             "",
-            crate::session_lists::PLUGIN_INSTALL_KEY,
+            codape_session::session_lists::PLUGIN_INSTALL_KEY,
         )));
     }
 

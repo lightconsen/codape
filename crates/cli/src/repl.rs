@@ -1,6 +1,5 @@
 //! REPL loop — interactive conversation with the QueryEngine.
 
-use crate::session_resume;
 use anyhow::Result;
 use codape_agents::manager::{AgentManager, ParentContextSnapshot};
 use codape_commands::registry::{CommandContext, CommandRegistry, CommandResult, SlashCommand};

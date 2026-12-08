@@ -13,7 +13,6 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-use crate::session_resume;
 use codape_core::confirmation_bus::{ConfirmationBus, ConfirmationRequest, ConfirmationResponse};
 use codape_core::permissions::PermissionChecker;
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1169,7 +1168,7 @@ pub fn restore_transcript_messages(
 
 pub fn apply_interactive_snapshot(
     ui_state: &mut codape_ui::state::UiState,
-    snapshot: &session_resume::InteractiveResumeSnapshot,
+    snapshot: &codape_session::session_resume::InteractiveResumeSnapshot,
 ) {
     ui_state.plan.steps = snapshot
         .plan
@@ -1191,15 +1190,15 @@ pub fn apply_interactive_snapshot(
 pub fn build_interactive_snapshot(
     ui_state: &codape_ui::state::UiState,
     session_title: Option<String>,
-) -> session_resume::InteractiveResumeSnapshot {
-    session_resume::InteractiveResumeSnapshot {
+) -> codape_session::session_resume::InteractiveResumeSnapshot {
+    codape_session::session_resume::InteractiveResumeSnapshot {
         session_title,
-        plan: session_resume::PersistedInteractivePlan {
+        plan: codape_session::session_resume::PersistedInteractivePlan {
             steps: ui_state
                 .plan
                 .steps
                 .iter()
-                .map(|step| session_resume::PersistedPlanStep {
+                .map(|step| codape_session::session_resume::PersistedPlanStep {
                     label: step.label.clone(),
                     complete: step.complete,
                 })

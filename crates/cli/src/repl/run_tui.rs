@@ -7,7 +7,6 @@
 
 use std::sync::Arc;
 
-use crate::session_resume;
 use anyhow::Result;
 use codape_core::confirmation_bus::ConfirmationRequest;
 use codape_core::engine::{QueryEngine, TerminalReason};
@@ -126,7 +125,7 @@ impl super::ReplLoop {
         if let Some(ref engine) = self.host.session.engine
             && !engine.session().messages.is_empty()
         {
-            let snapshot = session_resume::load_snapshot(
+            let snapshot = codape_session::session_resume::load_snapshot(
                 &self.host.cwd,
                 &engine.session().session_id.to_string(),
             );

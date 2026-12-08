@@ -19,8 +19,6 @@ pub mod output_styles;
 pub mod recovery;
 pub mod repl;
 pub mod self_update;
-pub mod session_lists;
-pub mod session_resume;
 pub mod settings_menu;
 pub mod tmux;
 pub mod tracing_setup;

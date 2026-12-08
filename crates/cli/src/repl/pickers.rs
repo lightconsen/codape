@@ -376,13 +376,13 @@ impl super::ReplLoop {
     /// The agent roster, built from the live manager.
     pub async fn agent_roster(&self) -> codape_ui::picker::Picker {
         let Some(manager) = self.host.agents.manager.as_ref().map(Arc::clone) else {
-            return crate::session_lists::agent_rows(&[]);
+            return codape_session::session_lists::agent_rows(&[]);
         };
         let manager = manager.lock().await;
-        let rows: Vec<crate::session_lists::AgentRow> = manager
+        let rows: Vec<codape_session::session_lists::AgentRow> = manager
             .list_agents()
             .into_iter()
-            .map(|agent| crate::session_lists::AgentRow {
+            .map(|agent| codape_session::session_lists::AgentRow {
                 id: agent.task_handle.id.clone(),
                 kind: format!("{:?}", agent.agent_type),
                 status: format!("{:?}", agent.status()).to_lowercase(),
@@ -409,7 +409,7 @@ impl super::ReplLoop {
             })
             .collect();
         drop(manager);
-        crate::session_lists::agent_rows(&rows)
+        codape_session::session_lists::agent_rows(&rows)
     }
 
     /// The rewritable points in the conversation.
@@ -422,7 +422,7 @@ impl super::ReplLoop {
     /// different message.
     pub fn rewind_points(&self) -> codape_ui::picker::Picker {
         let Some(engine) = self.host.session.engine.as_ref() else {
-            return crate::session_lists::rewind_rows(&[]);
+            return codape_session::session_lists::rewind_rows(&[]);
         };
         let session = engine.session();
         let tool_names: std::collections::HashMap<String, String> = session
@@ -435,13 +435,13 @@ impl super::ReplLoop {
                 _ => None,
             })
             .collect();
-        let rows: Vec<crate::session_lists::RewindRow> = session
+        let rows: Vec<codape_session::session_lists::RewindRow> = session
             .messages
             .iter()
             .enumerate()
             .map(|(index, message)| {
                 let drawn = core_message_to_ui_message(message, &tool_names);
-                crate::session_lists::RewindRow {
+                codape_session::session_lists::RewindRow {
                     // `perform_rewind` keeps the first `n` messages, so the
                     // row for message index 0 is 1: rewinding to it leaves the
                     // opening message and nothing after it.
@@ -451,13 +451,13 @@ impl super::ReplLoop {
                 }
             })
             .collect();
-        crate::session_lists::rewind_rows(&rows)
+        codape_session::session_lists::rewind_rows(&rows)
     }
 
     /// The installed themes, with the session's current one marked.
     pub fn theme_choices(&self, ui_state: &codape_ui::state::UiState) -> codape_ui::picker::Picker {
         let manager = self.theme_manager();
-        crate::session_lists::theme_rows(&manager.names(), &ui_state.theme.name)
+        codape_session::session_lists::theme_rows(&manager.names(), &ui_state.theme.name)
     }
 
     /// Installed plugins plus the configured marketplaces.
@@ -472,7 +472,7 @@ impl super::ReplLoop {
         let prefs = codape_session::plugin_prefs::PluginPrefs::load(
             &codape_session::plugins::user_settings_path(),
         );
-        let plugins: Vec<crate::session_lists::PluginRow> = self
+        let plugins: Vec<codape_session::session_lists::PluginRow> = self
             .host
             .plugins
             .manager
@@ -495,7 +495,7 @@ impl super::ReplLoop {
                                     path = handle.path.display()
                                 )
                             });
-                        crate::session_lists::PluginRow {
+                        codape_session::session_lists::PluginRow {
                             enabled: prefs.is_enabled(&name),
                             favorite: prefs.is_favorite(&name),
                             name,
@@ -506,7 +506,7 @@ impl super::ReplLoop {
             })
             .unwrap_or_default();
         let marketplaces = self.configured_marketplace_names();
-        crate::session_lists::plugin_rows(&plugins, &marketplaces)
+        codape_session::session_lists::plugin_rows(&plugins, &marketplaces)
     }
 
     /// The background jobs this workspace has a record of, newest first.
@@ -535,9 +535,9 @@ impl super::ReplLoop {
         // Newest first: the reason to open this list is usually the job just
         // started, and the store sorts by id, which is not a clock.
         records.sort_by_key(|record| std::cmp::Reverse(record.started_at_ms));
-        let rows: Vec<crate::session_lists::JobRow> = records
+        let rows: Vec<codape_session::session_lists::JobRow> = records
             .iter()
-            .map(|record| crate::session_lists::JobRow {
+            .map(|record| codape_session::session_lists::JobRow {
                 id: record.id.clone(),
                 kind: record.kind.label().to_string(),
                 state: record.state.label().to_string(),
@@ -545,7 +545,7 @@ impl super::ReplLoop {
                 has_output: record.kind != codape_core::job_record::JobKind::Cron,
             })
             .collect();
-        crate::session_lists::job_rows(&rows)
+        codape_session::session_lists::job_rows(&rows)
     }
 
     /// The images waiting to ride on the next turn, as the browser shows them.
@@ -554,18 +554,18 @@ impl super::ReplLoop {
     /// transcript keeps every picture a turn has already sent, and this list
     /// is only about the ones still owed to a turn that has not started.
     pub fn attachment_choices(&self) -> codape_ui::picker::Picker {
-        let rows: Vec<crate::session_lists::AttachmentRow> = self
+        let rows: Vec<codape_session::session_lists::AttachmentRow> = self
             .host
             .session
             .effects
             .pending_images
             .iter()
-            .map(|image| crate::session_lists::AttachmentRow {
+            .map(|image| codape_session::session_lists::AttachmentRow {
                 media_type: image.media_type.clone(),
                 bytes: decoded_size(&image.data),
             })
             .collect();
-        crate::session_lists::attachment_rows(&rows)
+        codape_session::session_lists::attachment_rows(&rows)
     }
 
     /// Do what an accepted attachment row means.
@@ -578,10 +578,10 @@ impl super::ReplLoop {
     /// request.
     pub fn act_on_attachment_choice(
         &mut self,
-        choice: crate::session_lists::AttachmentChoice,
+        choice: codape_session::session_lists::AttachmentChoice,
         ui_state: &mut codape_ui::state::UiState,
     ) {
-        use crate::session_lists::AttachmentChoice;
+        use codape_session::session_lists::AttachmentChoice;
 
         let pending = &mut self.host.session.effects.pending_images;
         match choice {
@@ -627,11 +627,11 @@ impl super::ReplLoop {
     /// conversation away; the overlay is scrollable and closes on the next key.
     pub async fn act_on_job_choice(
         &self,
-        choice: crate::session_lists::JobChoice,
+        choice: codape_session::session_lists::JobChoice,
         ui_state: &mut codape_ui::state::UiState,
     ) {
-        use crate::session_lists::JobChoice;
         use codape_core::job_record::{JobState, JobStore};
+        use codape_session::session_lists::JobChoice;
 
         let store = JobStore::new(&self.host.cwd);
         match choice {
@@ -753,9 +753,9 @@ impl super::ReplLoop {
     /// type, so a list cut short at ten would hide the session someone is
     /// looking for while costing nothing to include.
     pub fn session_choices(&self) -> codape_ui::picker::Picker {
-        let metas = crate::session_resume::list_recent_sessions(&self.host.cwd, 50);
-        let rows = crate::session_resume::session_rows_from(&metas, chrono::Utc::now());
-        crate::session_lists::session_rows(&rows)
+        let metas = codape_session::session_resume::list_recent_sessions(&self.host.cwd, 50);
+        let rows = codape_session::session_resume::session_rows_from(&metas, chrono::Utc::now());
+        codape_session::session_lists::session_rows(&rows)
     }
 
     /// The marketplaces the settings files name, as `(name, url)`.
@@ -774,7 +774,7 @@ impl super::ReplLoop {
     /// Handle a key while a modal list owns the keyboard.
     ///
     /// One branch for every list: the type is carried by the row keys, which
-    /// [`crate::session_lists`] writes and reads back. That keeps this out of
+    /// `codape_session::session_lists` writes and reads back. That keeps this out of
     /// `handle_key_event`, which is already over the line limit.
     pub async fn handle_list_key(
         &mut self,
@@ -856,7 +856,7 @@ impl super::ReplLoop {
         key: &str,
         ui_state: &mut codape_ui::state::UiState,
     ) -> bool {
-        use crate::session_lists::AgentChoice;
+        use codape_session::session_lists::AgentChoice;
 
         // A settings row is not a choice that closes the menu: a person
         // adjusting settings changes several in a row, and a menu that closed
@@ -937,8 +937,10 @@ impl super::ReplLoop {
                     // orders the *next* roster — the open list is a snapshot
                     // taken when the key was pressed — so the notice is what
                     // confirms the row did something.
-                    let pinned =
-                        crate::session_lists::toggle_pin(&mut self.host.agents.pinned_agents, &id);
+                    let pinned = codape_session::session_lists::toggle_pin(
+                        &mut self.host.agents.pinned_agents,
+                        &id,
+                    );
                     ui_state.notifications.info(if pinned {
                         format!("Pinned agent {id} to the top of the roster.")
                     } else {
@@ -1004,19 +1006,19 @@ impl super::ReplLoop {
             });
             return true;
         }
-        if let Some(choice) = crate::session_lists::PluginChoice::parse(key) {
+        if let Some(choice) = codape_session::session_lists::PluginChoice::parse(key) {
             self.act_on_plugin_choice(choice, ui_state);
             return true;
         }
-        if let Some(choice) = crate::session_lists::AttachmentChoice::parse(key) {
+        if let Some(choice) = codape_session::session_lists::AttachmentChoice::parse(key) {
             self.act_on_attachment_choice(choice, ui_state);
             return true;
         }
-        if let Some(choice) = crate::session_lists::JobChoice::parse(key) {
+        if let Some(choice) = codape_session::session_lists::JobChoice::parse(key) {
             self.act_on_job_choice(choice, ui_state).await;
             return true;
         }
-        if let Some(session_id) = crate::session_lists::session_id_from_key(key) {
+        if let Some(session_id) = codape_session::session_lists::session_id_from_key(key) {
             // The same path `/resume <id>` takes, including the "a turn is
             // running" guard. That check lives on the slash-command arm, but
             // the engine is moved into the running task and `resume_tui_session`
