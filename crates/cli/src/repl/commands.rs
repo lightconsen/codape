@@ -31,7 +31,7 @@ impl super::ReplLoop {
             if let Some(report) = self.drain_pending_deferred().await {
                 writeln!(stdout, "\n{report}")?;
             }
-            self.drain_pending_setup_hook().await;
+            self.host.drain_pending_setup_hook().await;
             return result;
         }
 
@@ -435,7 +435,7 @@ impl super::ReplLoop {
         }
         writeln!(stdout, "{output}")?;
         // The same drain point for the hook `/init` queued.
-        self.drain_pending_setup_hook().await;
+        self.host.drain_pending_setup_hook().await;
         Ok(())
     }
 

@@ -453,7 +453,7 @@ impl ReplLoop {
                     // this path submits the same way Enter does, so it drains
                     // what the synchronous dispatch queued. The Vim submit
                     // arm below does the same for the same reason.
-                    self.drain_pending_setup_hook().await;
+                    self.host.drain_pending_setup_hook().await;
                     self.spawn_deferred_work();
                 }
                 Some(TuiKeyFlow::Handled)

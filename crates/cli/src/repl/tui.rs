@@ -695,7 +695,7 @@ impl super::ReplLoop {
                     // inside the synchronous dispatch;
                     // this is the async drain point for
                     // the TUI.
-                    self.drain_pending_setup_hook().await;
+                    self.host.drain_pending_setup_hook().await;
                     // `/plugin install` queues its install the same
                     // way; it runs off the draw thread.
                     self.spawn_deferred_work();

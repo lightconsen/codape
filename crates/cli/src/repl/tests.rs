@@ -477,7 +477,7 @@ async fn draining_setup_fires_the_hook_exactly_once_and_clears_it() {
         .set_hooks(Arc::new(recorder));
 
     repl.sync_command_state("init", &CommandResult::success("Initialized project"));
-    repl.drain_pending_setup_hook().await;
+    repl.host.drain_pending_setup_hook().await;
 
     assert!(
         repl.host.pending_setup.is_none(),
@@ -498,7 +498,7 @@ async fn draining_setup_fires_the_hook_exactly_once_and_clears_it() {
         );
     }
 
-    repl.drain_pending_setup_hook().await;
+    repl.host.drain_pending_setup_hook().await;
     assert_eq!(
         events
             .lock()

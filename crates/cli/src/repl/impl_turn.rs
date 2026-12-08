@@ -358,7 +358,12 @@ impl ReplLoop {
                     match hook_executor {
                         Some(executor) => (
                             format!("/hooks test {event}"),
-                            Self::fire_hook_for_test(executor, &event, &session_id).await,
+                            codape_session::host_structs::SessionHost::fire_hook_for_test(
+                                executor,
+                                &event,
+                                &session_id,
+                            )
+                            .await,
                         ),
                         None => (
                             format!("/hooks test {event}"),
