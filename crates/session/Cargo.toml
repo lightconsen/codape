@@ -43,7 +43,7 @@ codape-bridge = { path = "../bridge" }
 codape-telemetry = { path = "../telemetry" }
 codape-events = { path = "../events" }
 codape-hooks = { path = "../hooks" }
-notify = { version = "8", optional = true }
+notify = { version = "9", optional = true }
 libc.workspace = true
 uuid.workspace = true
 tokio.workspace = true

@@ -54,7 +54,7 @@ codape-server = { path = "../server" }
 codape-session = { path = "../session" }
 codape-ui = { path = "../ui" }
 codape-config = { path = "../config" }
-notify = { version = "8", optional = true }
+notify = { version = "9", optional = true }
 codape-telemetry = { path = "../telemetry" }
 
 clap.workspace = true
