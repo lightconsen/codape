@@ -3,6 +3,6 @@
 # are exempt in the script; these are the library-side sites.
 crates/cli/src/orchestrator/mod.rs the run() SIGTERM/SIGHUP arm kills plugin monitors as its last act (destructors cannot)
 crates/cli/src/orchestrator/commands.rs the `update` and `plugin typecheck` subcommands end the process with their failure status by design
-crates/cli/src/repl.rs submit_prompt's SIGTERM arm: the person asked the process to die; PID file removed, monitors killed, then exit 128+15
+crates/cli/src/repl/impl_submit.rs submit_prompt's SIGTERM arm: the person asked the process to die; PID file removed, monitors killed, then exit 128+15
 crates/cli/src/repl/run_tui.rs run_tui propagates a signal's exit status after the session-end hook and artifact serving have run — the normal teardown already happened
 crates/cli/src/tmux.rs apply() wraps the session in tmux and exits with the child's status; nothing is owned beyond that point
