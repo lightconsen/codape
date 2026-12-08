@@ -100,12 +100,12 @@ impl super::ReplLoop {
                     return Ok(());
                 }
                 "cancel" => {
-                    self.cancel_background_tasks();
+                    self.host.cancel_background_tasks();
                     writeln!(stdout, "All background tasks cancelled.")?;
                     return Ok(());
                 }
                 "compact" => {
-                    let msg = self.compact_context_non_tui();
+                    let msg = self.host.compact_context_non_tui();
                     writeln!(stdout, "{msg}")?;
                     return Ok(());
                 }
@@ -164,7 +164,7 @@ impl super::ReplLoop {
                     if description.is_empty() {
                         writeln!(stdout, "Usage: /agent-generation <description>")?;
                     } else {
-                        let msg = self.run_agent_generation(&description).await;
+                        let msg = self.host.run_agent_generation(&description).await;
                         writeln!(stdout, "{msg}")?;
                     }
                     return Ok(());

@@ -474,7 +474,7 @@ impl super::ReplLoop {
             self.sync_permission_bar(&mut ui_state.permission_bar);
 
             // Poll for completed background tasks and route by kind
-            for result in self.poll_background_results() {
+            for result in self.host.poll_background_results() {
                 // The id is what ties a result to the task whose progress was
                 // shown, and it is the only handle on a task that has already
                 // been cleaned up by the time its result arrives.

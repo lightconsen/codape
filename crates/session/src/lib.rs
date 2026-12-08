@@ -15,6 +15,7 @@
 
 pub mod engine_factory;
 pub mod host_structs;
+pub mod impl_background;
 pub mod impl_hooks;
 pub mod impl_mcp;
 pub mod impl_session_state;

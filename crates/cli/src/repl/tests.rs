@@ -1,5 +1,6 @@
 //! The REPL's integration-style tests, split out of the monolith (6.5).
 
+use super::SessionHost;
 use super::commands::{current_git_branch, display_cwd};
 use super::headless::{
     MAX_AUTO_MOD_TURNS, ModDrainAction, ModUiKeyAction, mod_ui_key_action, plan_mod_drain,
@@ -1761,10 +1762,7 @@ async fn headless_output_contains_a_mod_notice() {
 #[test]
 fn headless_output_is_the_model_output_verbatim() {
     let output = "The answer is 4.".to_string();
-    let formatted = codape_session::host_structs::SessionHost::headless_final_output(
-        output.clone(),
-        &TerminalReason::Completed,
-    );
+    let formatted = SessionHost::headless_final_output(output.clone(), &TerminalReason::Completed);
     assert_eq!(
         formatted, output,
         "a completed turn must return the model's bytes unchanged"
@@ -1780,10 +1778,8 @@ fn headless_output_never_reads_the_prompt_named_file() {
     // The formatter takes no prompt and touches no filesystem, so the only
     // thing it can return is the model's output.
     let model_output = "I summarized src/lib.rs without printing it.".to_string();
-    let formatted = codape_session::host_structs::SessionHost::headless_final_output(
-        model_output.clone(),
-        &TerminalReason::Completed,
-    );
+    let formatted =
+        SessionHost::headless_final_output(model_output.clone(), &TerminalReason::Completed);
     assert_eq!(formatted, model_output);
     assert!(
         !formatted.contains("pub fn secret"),
@@ -1795,7 +1791,7 @@ fn headless_output_never_reads_the_prompt_named_file() {
 /// guessing why the run stopped.
 #[test]
 fn headless_output_annotates_abnormal_termination() {
-    let formatted = codape_session::host_structs::SessionHost::headless_final_output(
+    let formatted = SessionHost::headless_final_output(
         "partial answer".to_string(),
         &TerminalReason::MaxTurnsReached,
     );
@@ -1807,7 +1803,7 @@ fn headless_output_annotates_abnormal_termination() {
 /// on, and the partial text still comes first.
 #[test]
 fn headless_output_says_when_an_answer_may_be_incomplete() {
-    let formatted = codape_session::host_structs::SessionHost::headless_final_output(
+    let formatted = SessionHost::headless_final_output(
         "the first half".to_string(),
         &TerminalReason::IncompleteAnswer {
             message: "connection reset mid-body".to_string(),
@@ -1856,7 +1852,7 @@ fn build_submit_options_includes_effects() {
         codape_core::query_profiles::PromptProfile::Advisor,
         codape_core::query_profiles::PromptProfile::Reviewer,
     ];
-    let options = loop_obj.build_submit_options();
+    let options = loop_obj.host.build_submit_options();
     assert!(options.custom_system_prompt.is_some());
     let prompt = options.custom_system_prompt.unwrap();
     assert!(prompt.contains("senior technical advisor"));
@@ -3355,7 +3351,7 @@ async fn build_submit_options_refreshes_the_parent_context_snapshot() {
         .set_session(session);
 
     let expected_model = repl.host.model.current.0.clone();
-    let options = repl.build_submit_options();
+    let options = repl.host.build_submit_options();
     let expected_prompt = options.custom_system_prompt.unwrap_or_default();
     let snapshot = repl
         .host
@@ -6584,7 +6580,10 @@ fn a_style_and_an_append_flag_both_reach_the_request() {
     repl.with_append_system_prompt(Some("--append-system-prompt text".into()));
     repl.with_startup_output_style(Some("learning".to_string()));
 
-    let composed = repl.composed_append_prompt().expect("nothing composed");
+    let composed = repl
+        .host
+        .composed_append_prompt()
+        .expect("nothing composed");
     let style = crate::output_styles::built_in("learning")
         .map(|style| style.prompt)
         .expect("learning is a built-in");
@@ -6620,6 +6619,7 @@ fn a_system_note_and_a_style_both_reach_the_request() {
     repl.with_system_note("Operating mode: non-interactive.".to_string());
 
     let text = repl
+        .host
         .composed_append_prompt()
         .expect("neither the style nor the note survived");
     assert!(
@@ -6646,7 +6646,10 @@ fn applying_a_style_mid_session_keeps_the_append_flag() {
     repl.with_append_system_prompt(Some("EXPLICIT-FLAG-TEXT".into()));
     repl.handle_output_style_command_at(&["learning".to_string()], &settings);
 
-    let composed = repl.composed_append_prompt().expect("nothing composed");
+    let composed = repl
+        .host
+        .composed_append_prompt()
+        .expect("nothing composed");
     assert!(
         composed.contains("EXPLICIT-FLAG-TEXT"),
         "the explicit flag was erased by /style: {composed}"
@@ -6668,7 +6671,7 @@ fn a_system_note_alone_is_the_whole_appended_prompt() {
     let mut repl = ReplLoop::new("/tmp".into(), ModelId::sonnet());
     repl.with_system_note("Operating mode: non-interactive.".to_string());
     assert_eq!(
-        repl.composed_append_prompt().as_deref(),
+        repl.host.composed_append_prompt().as_deref(),
         Some("Operating mode: non-interactive.")
     );
 }

@@ -4,6 +4,7 @@
 //!
 //! Eleventh slice of the `impl ReplLoop` split.
 
+use super::SessionHost;
 use super::*;
 
 impl ReplLoop {
@@ -32,7 +33,7 @@ impl ReplLoop {
             image: None,
         });
 
-        let options = self.build_submit_options();
+        let options = self.host.build_submit_options();
         let mut engine = self.host.session.engine.take().unwrap();
         engine.set_fallback_model(self.host.model.fallback_model.clone());
         // The engine moves into the task below, so the handle is what Ctrl+C
@@ -331,8 +332,7 @@ impl ReplLoop {
             let (command, output) = match deferred {
                 codape_commands::CommandDeferred::PluginInstall { source } => (
                     format!("/plugin install {source}"),
-                    codape_session::host_structs::SessionHost::install_plugin_from(&cwd, &source)
-                        .await,
+                    SessionHost::install_plugin_from(&cwd, &source).await,
                 ),
                 codape_commands::CommandDeferred::McpAdd {
                     name,
@@ -340,17 +340,15 @@ impl ReplLoop {
                     remote,
                 } => (
                     format!("/mcp add {name}"),
-                    codape_session::host_structs::SessionHost::mcp_add(
-                        &cwd, &name, &target, remote,
-                    ),
+                    SessionHost::mcp_add(&cwd, &name, &target, remote),
                 ),
                 codape_commands::CommandDeferred::McpRemove { name } => (
                     format!("/mcp remove {name}"),
-                    codape_session::host_structs::SessionHost::mcp_remove(&cwd, &name),
+                    SessionHost::mcp_remove(&cwd, &name),
                 ),
                 codape_commands::CommandDeferred::McpTest { name } => (
                     format!("/mcp test {name}"),
-                    codape_session::host_structs::SessionHost::mcp_test(&cwd, &name).await,
+                    SessionHost::mcp_test(&cwd, &name).await,
                 ),
                 codape_commands::CommandDeferred::HookFire { event } => {
                     // The engine cannot move into this task, but the executor
@@ -358,12 +356,7 @@ impl ReplLoop {
                     match hook_executor {
                         Some(executor) => (
                             format!("/hooks test {event}"),
-                            codape_session::host_structs::SessionHost::fire_hook_for_test(
-                                executor,
-                                &event,
-                                &session_id,
-                            )
-                            .await,
+                            SessionHost::fire_hook_for_test(executor, &event, &session_id).await,
                         ),
                         None => (
                             format!("/hooks test {event}"),

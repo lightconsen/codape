@@ -16,6 +16,7 @@ use codape_core::state::SessionState;
 use codape_core::tool_executor::ToolExecutor as _;
 use codape_core::types::ModelId;
 use codape_core::types::{EngineEvent, ToolCall};
+pub(crate) use codape_session::host_structs::SessionHost;
 pub(crate) use codape_session::host_structs::{
     AgentRuntime, ArtifactPublishing, BackgroundWork, HookState, McpState, MemoryState, ModState,
     ModelSettings, PluginState, SessionHandles, SessionOptions, SessionPermissions, ToolActivity,

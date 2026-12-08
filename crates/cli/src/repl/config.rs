@@ -254,27 +254,6 @@ impl super::ReplLoop {
             });
     }
 
-    pub fn composed_append_prompt(&self) -> Option<String> {
-        let parts = [
-            self.host.session.effects.append_system_prompt.as_deref(),
-            self.host.session.effects.output_style_text.as_deref(),
-            self.host.session.effects.system_note.as_deref(),
-        ]
-        .into_iter()
-        .flatten();
-        let mut composed: Option<String> = None;
-        for part in parts {
-            match composed.as_mut() {
-                Some(text) => {
-                    text.push_str("\n\n");
-                    text.push_str(part);
-                }
-                None => composed = Some(part.to_string()),
-            }
-        }
-        composed
-    }
-
     pub fn output_style_prompt(&self, name: &str) -> Option<String> {
         if let Some((_, value)) = self
             .host
@@ -315,7 +294,7 @@ impl super::ReplLoop {
     pub(crate) fn system_prompt_effects_for_test(&self) -> (Option<&str>, Option<String>) {
         (
             self.host.session.effects.override_system_prompt.as_deref(),
-            self.composed_append_prompt(),
+            self.host.composed_append_prompt(),
         )
     }
 

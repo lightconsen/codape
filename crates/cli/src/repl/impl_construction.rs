@@ -3,6 +3,7 @@
 //! First slice of the `impl ReplLoop` split — the methods that are only called
 //! while a session is being assembled.
 
+use super::SessionHost;
 use super::*;
 
 impl ReplLoop {
@@ -423,7 +424,7 @@ impl ReplLoop {
         // per call rather than being handed a table up front.
         let registry = Arc::new(registry);
         codape_tools::install_rule_exemptions(engine.permission_engine_mut(), &registry);
-        Self::install_permission_classes(engine.permission_checker(), &registry);
+        SessionHost::install_permission_classes(engine.permission_checker(), &registry);
         let inner_executor = Arc::new(ToolsExecutor::new(tool_sandbox::execution_config()));
         let mut dispatcher = RegistryToolDispatcher::new(
             registry,
@@ -535,8 +536,7 @@ impl ReplLoop {
         let (bg_tx, bg_rx) = mpsc::unbounded_channel::<BackgroundTaskResult>();
 
         #[cfg(feature = "hot-reload")]
-        let (config_watcher, config_changed_rx) =
-            codape_session::host_structs::SessionHost::init_config_watcher(&cwd);
+        let (config_watcher, config_changed_rx) = SessionHost::init_config_watcher(&cwd);
 
         Self {
             host: codape_session::host_structs::SessionHost {

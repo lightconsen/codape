@@ -4,6 +4,7 @@
 //! Ninth slice of the `impl ReplLoop` split, and the largest single method in
 //! the block.
 
+use super::SessionHost;
 use super::{
     ConfirmationBus, ConfirmationRequest, EngineEvent, HashMap, HeadlessTurnGuard,
     PermissionSessionApprovals, QueryEngine, ReplLoop, Result, TerminalReason, append_mod_ui_block,
@@ -70,7 +71,7 @@ impl ReplLoop {
         // the turn as it happens instead of all at once when it is over.
         let mut live_events = self.host.session.event_rx.take();
 
-        let options = self.build_submit_options();
+        let options = self.host.build_submit_options();
         let mut engine = self.host.session.engine.take().unwrap();
         // Where this turn starts counting. `current_turn` is cumulative across
         // the session, so the turns this call consumed is the difference after
@@ -501,9 +502,7 @@ impl ReplLoop {
                     "The AI service is temporarily unavailable. Your conversation context is preserved. Please try again later.\n({message})"
                 )
             }
-            Ok(reason) => {
-                codape_session::host_structs::SessionHost::headless_final_output(output, &reason)
-            }
+            Ok(reason) => SessionHost::headless_final_output(output, &reason),
             Err(e) => format!("Query failed: {e}"),
         }
     }

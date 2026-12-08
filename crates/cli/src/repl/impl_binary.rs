@@ -5,6 +5,7 @@
 //! no meaning inside a session crate.
 
 use super::ReplLoop;
+use super::SessionHost;
 
 impl ReplLoop {
     /// Carry out work a synchronous command queued.
@@ -15,29 +16,20 @@ impl ReplLoop {
     /// and appends this.
     pub async fn drain_pending_deferred(&mut self) -> Option<String> {
         match self.host.pending_deferred.take()? {
-            codape_commands::CommandDeferred::PluginInstall { source } => Some(
-                codape_session::host_structs::SessionHost::install_plugin_from(
-                    &self.host.cwd,
-                    &source,
-                )
-                .await,
-            ),
+            codape_commands::CommandDeferred::PluginInstall { source } => {
+                Some(SessionHost::install_plugin_from(&self.host.cwd, &source).await)
+            }
             codape_commands::CommandDeferred::McpAdd {
                 name,
                 target,
                 remote,
-            } => Some(codape_session::host_structs::SessionHost::mcp_add(
-                &self.host.cwd,
-                &name,
-                &target,
-                remote,
-            )),
-            codape_commands::CommandDeferred::McpRemove { name } => Some(
-                codape_session::host_structs::SessionHost::mcp_remove(&self.host.cwd, &name),
-            ),
-            codape_commands::CommandDeferred::McpTest { name } => Some(
-                codape_session::host_structs::SessionHost::mcp_test(&self.host.cwd, &name).await,
-            ),
+            } => Some(SessionHost::mcp_add(&self.host.cwd, &name, &target, remote)),
+            codape_commands::CommandDeferred::McpRemove { name } => {
+                Some(SessionHost::mcp_remove(&self.host.cwd, &name))
+            }
+            codape_commands::CommandDeferred::McpTest { name } => {
+                Some(SessionHost::mcp_test(&self.host.cwd, &name).await)
+            }
             codape_commands::CommandDeferred::HookFire { event } => {
                 Some(self.host.fire_test_hook(&event).await)
             }
