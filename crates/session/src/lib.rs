@@ -16,6 +16,7 @@
 pub mod engine_factory;
 pub mod host_structs;
 pub mod impl_background;
+pub mod impl_headless;
 pub mod impl_hooks;
 pub mod impl_mcp;
 pub mod impl_session_state;
@@ -34,6 +35,7 @@ pub mod session_lifecycle;
 pub mod session_lists;
 pub mod session_resume;
 pub mod tool_sandbox;
+pub mod wire;
 
 /// Serialises tests that mutate process-wide environment variables.
 ///

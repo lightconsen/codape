@@ -318,7 +318,7 @@ impl ReplLoop {
         if headless_mode {
             // Persist per turn, not only when the run ends, so a long
             // headless session is resumable even if the process is stopped.
-            self.persist_headless_session();
+            self.host.persist_headless_session();
         }
         // With the sink, not without it: the engine task hands the engine back
         // the moment it finishes, and events it sent just before that are

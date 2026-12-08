@@ -7,10 +7,9 @@
 use anyhow::Result;
 
 use codape_core::engine::TerminalReason;
-use codape_core::types::{EngineEvent, Message, MessageContent};
+use codape_core::types::{Message, MessageContent};
 
 use super::ReplLoop;
-use super::ui_actions::protocol_frame;
 impl super::ReplLoop {
     /// Run one prompt with no UI: the answer (or protocol stream) on stdout,
     /// Run a single query in non-interactive (headless) mode.
@@ -134,7 +133,7 @@ impl super::ReplLoop {
         // Headless runs used to leave no transcript behind, so `--print`
         // sessions could not be resumed or found by `/resume`. Persist what
         // the turn produced; slash-command-only runs are covered too.
-        self.persist_headless_session();
+        self.host.persist_headless_session();
         if let Some(mut supervisor) = self.host.plugins.supervisor.take() {
             supervisor.stop().await;
         }
@@ -270,46 +269,6 @@ impl super::ReplLoop {
             out.push_str("\n(diff truncated)\n");
         }
         out
-    }
-
-    /// Write the transcript and index entry for a headless session.
-    pub fn persist_headless_session(&self) {
-        if self.host.options.no_persistence {
-            return;
-        }
-        let Some(engine) = self.host.session.engine.as_ref() else {
-            return;
-        };
-        let session = engine.session();
-        if session.messages.is_empty() {
-            return;
-        }
-        let session_id = session.session_id.to_string();
-        let store = codape_memory::transcript::TranscriptStore::new(
-            codape_session::session_resume::transcript_dir(&self.host.cwd),
-        );
-        if let Err(error) = store.rewrite(&session_id, &session.messages) {
-            tracing::warn!(%error, "headless transcript was not written");
-            return;
-        }
-        codape_session::session_resume::index_saved_session(
-            &self.host.cwd,
-            &session_id,
-            session.title.as_deref(),
-            &session.messages,
-        );
-        codape_session::session_resume::index_session_usage(
-            &self.host.cwd,
-            &session_id,
-            session.cost_usd,
-            i64::try_from(
-                session.usage.input_tokens
-                    + session.usage.output_tokens
-                    + session.usage.cache_read_tokens
-                    + session.usage.cache_creation_tokens,
-            )
-            .unwrap_or(i64::MAX),
-        );
     }
 
     /// Whether the session's transcript shows enough tool calls to be real
@@ -587,52 +546,21 @@ impl super::ReplLoop {
         protocol: &mut Option<codape_events::MessageSink<Box<dyn std::io::Write + Send + Sync>>>,
         session_id: &str,
     ) {
-        self.drain_events_inner(output, protocol.as_mut(), session_id);
+        let mut mod_ui = Vec::new();
+        self.host
+            .drain_events_inner(output, protocol.as_mut(), session_id, &mut mod_ui);
+        if !mod_ui.is_empty() {
+            append_mod_ui_block(output, &mod_ui);
+        }
     }
 
     #[cfg(test)]
     pub fn drain_events(&mut self, output: &mut String) {
-        self.drain_events_inner(output, None, "");
-    }
-
-    pub fn drain_events_inner(
-        &mut self,
-        output: &mut String,
-        mut protocol: Option<
-            &mut codape_events::MessageSink<Box<dyn std::io::Write + Send + Sync>>,
-        >,
-        session_id: &str,
-    ) {
-        // Collect first: recording needs `&mut self`, while the receiver
-        // borrows `self.host.session.event_rx`.
-        let events: Vec<EngineEvent> = self
-            .host
-            .session
-            .event_rx
-            .as_mut()
-            .map(|rx| std::iter::from_fn(|| rx.try_recv().ok()).collect())
-            .unwrap_or_default();
-        for event in events {
-            self.host.record_engine_event_telemetry(&event);
-            if let Some(sink) = protocol.as_mut()
-                && let Some(frame) =
-                    protocol_frame(&event, session_id, self.host.options.verbose_tool_input)
-                && let Err(error) = sink.emit(&frame)
-            {
-                tracing::warn!("could not write a protocol frame: {error}");
-            }
-            match event {
-                EngineEvent::TextDelta(delta) => output.push_str(&delta),
-                EngineEvent::ModUi(elements) => append_mod_ui_block(output, &elements),
-                // Everything else, panels included, is a surface's business.
-                // A panel in particular is a slot the host keeps on screen;
-                // this run has no surface, so there is nothing to update.
-                // Saying so would put a frame of noise in the middle of the
-                // answer for a mod that works perfectly well in the TUI.
-                _ => {}
-            }
+        let mut mod_ui = Vec::new();
+        self.host.drain_events_inner(output, None, "", &mut mod_ui);
+        if !mod_ui.is_empty() {
+            append_mod_ui_block(output, &mod_ui);
         }
-        self.host.drain_agent_observable_events();
     }
 }
 

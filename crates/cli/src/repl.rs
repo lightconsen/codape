@@ -21,6 +21,7 @@ pub(crate) use codape_session::host_structs::{
     AgentRuntime, ArtifactPublishing, BackgroundWork, HookState, McpState, MemoryState, ModState,
     ModelSettings, PluginState, SessionHandles, SessionOptions, SessionPermissions, ToolActivity,
 };
+pub(crate) use codape_session::wire::protocol_frame;
 /// The session state the loop holds, now defined in `codape-session`.
 ///
 /// Re-exported at the `repl` path because the slice files reach them through
@@ -81,11 +82,11 @@ use ui_actions::{
     InteractiveLive, InteractivePhase, NotificationSupport, PermissionSessionApprovals,
     ShellCommandResult, TuiKeyFlow, VoiceResult, VoiceRuns, apply_agent_event,
     clear_permission_overlay, complete_plan, extend_transcript_selection, finish_streamed_rows,
-    jump_diff_file, permission_activity_label, permission_request_args, protocol_frame,
-    push_activity_row, record_activity, run_voice_command, set_plan_step,
-    shell_command_needs_approval, show_detail_overlay, spawn_headless_control_reader,
-    stash_or_restore_input, sync_permission_overlay, sync_todo_panel, toggle_transcript_fullscreen,
-    wait_for_sigterm, write_settings_document,
+    jump_diff_file, permission_activity_label, permission_request_args, push_activity_row,
+    record_activity, run_voice_command, set_plan_step, shell_command_needs_approval,
+    show_detail_overlay, spawn_headless_control_reader, stash_or_restore_input,
+    sync_permission_overlay, sync_todo_panel, toggle_transcript_fullscreen, wait_for_sigterm,
+    write_settings_document,
 };
 // The orchestrator builds these before the REPL loop exists and wires
 // them into the registry; keep them reachable at the `repl` path.
