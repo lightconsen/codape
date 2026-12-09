@@ -9,6 +9,10 @@ use super::WASM_COMPILE_CPU_SECONDS;
 use super::WASM_COMPILE_MEMORY_BYTES;
 #[cfg(all(unix, feature = "wasm-runtime"))]
 use super::apply_compile_rlimits;
+#[cfg(all(target_os = "linux", feature = "wasm-runtime"))]
+use super::sandbox::wrap_with_landlock;
+#[cfg(all(target_os = "linux", feature = "wasm-runtime"))]
+use super::wrap_with_bubblewrap;
 #[cfg(target_os = "macos")]
 use super::wrap_with_macos_sandbox;
 use super::{
@@ -16,8 +20,6 @@ use super::{
     compile_timeout, engine_config_hash, module_sha256, read_cached_module, staging_root,
     store_cached_module, wait_for_compile_child,
 };
-#[cfg(all(target_os = "linux", feature = "wasm-runtime"))]
-use super::{wrap_with_bubblewrap, wrap_with_landlock};
 
 /// Load the module, using the AOT cache and failing closed when no compiler is
 /// available.
