@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use super::{
     WASM_CACHE_FORMAT_VERSION, WASM_CACHE_HEADER_LEN, WASM_CACHE_MAGIC, WASM_CACHE_MAX_BYTES,
-    encode_cache_entry,
+    cache_entry_mac,
 };
 
 /// Verify an envelope — including its authentication tag — and return its
@@ -223,4 +223,29 @@ fn collect_cache_files(
             entries.push((file.path(), metadata.len(), modified));
         }
     }
+}
+
+/// Wrap serialized module bytes in the self-describing, authenticated cache
+/// envelope.
+///
+/// The envelope makes the checks the runtime needs explicit at read time: the
+/// entry was produced by a compatible engine, it belongs to the module file
+/// whose bytes produced `module_hash`, and it was written by a process holding
+/// `key`.
+#[cfg(feature = "wasm-runtime")]
+pub(super) fn encode_cache_entry(
+    engine_hash: &[u8; 32],
+    module_hash: &[u8; 32],
+    payload: &[u8],
+    key: &[u8; 32],
+) -> Vec<u8> {
+    let mut entry = Vec::with_capacity(WASM_CACHE_HEADER_LEN + payload.len());
+    entry.extend_from_slice(WASM_CACHE_MAGIC);
+    entry.extend_from_slice(&WASM_CACHE_FORMAT_VERSION.to_le_bytes());
+    entry.extend_from_slice(engine_hash);
+    entry.extend_from_slice(module_hash);
+    entry.extend_from_slice(&(payload.len() as u64).to_le_bytes());
+    entry.extend_from_slice(&cache_entry_mac(key, engine_hash, module_hash, payload));
+    entry.extend_from_slice(payload);
+    entry
 }
