@@ -86,7 +86,11 @@ pub(super) struct WelcomeFacts<'a> {
 /// floats away from the text it introduces. Colour carries the hierarchy
 /// instead of position: the wordmark is a gradient, the session facts each have
 /// their own colour, and the tips are dim.
-pub(super) fn welcome_card(theme: &Theme, width: usize, facts: &WelcomeFacts<'_>) -> Vec<Line<'static>> {
+pub(super) fn welcome_card(
+    theme: &Theme,
+    width: usize,
+    facts: &WelcomeFacts<'_>,
+) -> Vec<Line<'static>> {
     let card_width = width.min(WELCOME_CARD_MAX_WIDTH);
     let inner = card_width.saturating_sub(2);
     let indent = "";
@@ -159,7 +163,11 @@ pub(super) fn title_spans(theme: &Theme) -> Vec<Span<'static>> {
 /// it. At this width a `provider | model` line truncates in the middle of a
 /// model name, which is the one fact a user is most likely to check, so each
 /// gets its own row here.
-pub(super) fn fact_rows(theme: &Theme, facts: &WelcomeFacts<'_>, inner: usize) -> Vec<Vec<Span<'static>>> {
+pub(super) fn fact_rows(
+    theme: &Theme,
+    facts: &WelcomeFacts<'_>,
+    inner: usize,
+) -> Vec<Vec<Span<'static>>> {
     /// Columns the indent and the label take, so a path knows its own budget.
     const PREFIX: usize = 2 + LABEL_WIDTH;
 
@@ -338,7 +346,11 @@ pub(super) fn lighten(color: Color, amount: u8) -> Color {
 ///
 /// The wordmark is dropped rather than clipped: half a wordmark is not a
 /// wordmark, and the `>_ Codape` title plus the facts are what have to survive.
-pub(super) fn welcome_plain(theme: &Theme, facts: &WelcomeFacts<'_>, width: usize) -> Vec<Line<'static>> {
+pub(super) fn welcome_plain(
+    theme: &Theme,
+    facts: &WelcomeFacts<'_>,
+    width: usize,
+) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(""),
         Line::from(title_spans(theme)),
@@ -359,14 +371,26 @@ pub(super) fn welcome_plain(theme: &Theme, facts: &WelcomeFacts<'_>, width: usiz
     lines.push(Line::from(""));
     lines
 }
-pub(super) fn card_border(indent: &str, left: char, right: char, inner: usize, style: Style) -> Line<'static> {
+pub(super) fn card_border(
+    indent: &str,
+    left: char,
+    right: char,
+    inner: usize,
+    style: Style,
+) -> Line<'static> {
     Line::from(Span::styled(
         format!("{indent}{left}{}{right}", "─".repeat(inner)),
         style,
     ))
 }
 
-pub(super) fn card_row(indent: &str, text: &str, style: Style, inner: usize, border: Style) -> Line<'static> {
+pub(super) fn card_row(
+    indent: &str,
+    text: &str,
+    style: Style,
+    inner: usize,
+    border: Style,
+) -> Line<'static> {
     Line::from(vec![
         Span::styled(format!("{indent}│"), border),
         Span::styled(center_padded(text, inner), style),

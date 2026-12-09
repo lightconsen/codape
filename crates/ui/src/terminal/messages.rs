@@ -12,12 +12,12 @@ use crate::state::UiState;
 use crate::themes::Theme;
 use codape_core::ui_protocol::UiElement;
 
+use crate::terminal::welcome::render_welcome_art;
 use crate::terminal::{
     ModUiBlockSpec, ModUiHitRegion, guess_language, hex_to_color, image_rows,
-    message_display_height, message_prefix, render_mod_ui_with_focus_and_hits,
-    scroll_slice_bounds, syntax_highlighter, trim_lines_to_viewport, wrap_text,
+    message_display_height, message_prefix, render_mod_ui_with_focus_and_hits, scroll_slice_bounds,
+    syntax_highlighter, trim_lines_to_viewport, wrap_text,
 };
-use crate::terminal::welcome::render_welcome_art;
 
 /// Highlight a plain code body, preserving indentation and line breaks.
 ///
