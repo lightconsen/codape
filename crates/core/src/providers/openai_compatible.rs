@@ -338,27 +338,13 @@ impl OpenAiCompatibleProvider {
     /// left untouched and a warning names it, so the user's `--effort` is never
     /// dropped in silence.
     fn apply_reasoning_effort(&self, body: &mut serde_json::Value, style: ProviderApiStyle) {
-        let support = self.resolved_profile().reasoning_effort_support();
-        let explicit = self
+        let Some(effort) = self
             .request_context()
-            .and_then(RequestContext::reasoning_effort);
-        let effort = match explicit {
-            Some(effort) => effort,
-            // No effort of the session's own: still cap reasoning so a reasoning
-            // model cannot spend the whole output ceiling thinking and never
-            // act. This is the OpenAI-compatible counterpart of the Anthropic
-            // default thinking budget (#133). An effort-less run on a reasoning
-            // endpoint used to send no control at all, and glm-5.3-flash through
-            // a gateway walled at the 32768-token output ceiling until the turn
-            // died `error_no_output` (Terminal-Bench `html-js-filter`). `low`
-            // leaves the most room for a tool call — the budget-headroom lesson
-            // of #134. An endpoint with no verified equivalent is left untouched.
-            None if matches!(support, ReasoningEffortSupport::OpenAiReasoningEffort) => {
-                crate::api_client::ReasoningEffort::Low
-            }
-            None => return,
+            .and_then(RequestContext::reasoning_effort)
+        else {
+            return;
         };
-        match support {
+        match self.resolved_profile().reasoning_effort_support() {
             ReasoningEffortSupport::OpenAiReasoningEffort => {
                 let Some(object) = body.as_object_mut() else {
                     return;
@@ -385,15 +371,11 @@ impl OpenAiCompatibleProvider {
                 }
             }
             ReasoningEffortSupport::AnthropicThinking | ReasoningEffortSupport::Unsupported => {
-                // Only an explicit choice an endpoint cannot honor is worth a
-                // warning; a default on such an endpoint is simply omitted.
-                if let Some(effort) = explicit {
-                    tracing::warn!(
-                        provider = %self.name,
-                        effort = %effort,
-                        "provider has no reasoning-effort control; the request omits it"
-                    );
-                }
+                tracing::warn!(
+                    provider = %self.name,
+                    effort = %effort,
+                    "provider has no reasoning-effort control; the request omits it"
+                );
             }
         }
     }
@@ -1181,64 +1163,6 @@ mod tests {
         );
         assert_eq!(body["reasoning"]["effort"], "low");
         assert!(body.get("reasoning_effort").is_none());
-    }
-
-    /// The OpenAI-compatible counterpart of the Anthropic default thinking
-    /// budget (#133): an effort-less session on a reasoning endpoint must still
-    /// cap reasoning, or a reasoning model spends the whole output ceiling
-    /// thinking and the turn dies `error_no_output` (Terminal-Bench
-    /// `html-js-filter` on glm-5.3-flash). Fault-injected: delete the default
-    /// branch in `apply_reasoning_effort` and this fails.
-    #[test]
-    fn an_effortless_session_gets_a_default_reasoning_effort() {
-        let provider = OpenAiCompatibleProvider::new("openai", "https://api.openai.com", "k");
-        let body = provider.build_chat_request_body(
-            "sys",
-            &[],
-            &ModelId("gpt-4o".into()),
-            64,
-            &[],
-            "req-1",
-            false,
-        );
-        assert_eq!(
-            body["reasoning_effort"], "low",
-            "an effort-less run must still cap reasoning; got {body}"
-        );
-    }
-
-    #[test]
-    fn an_effortless_session_gets_a_default_reasoning_effort_on_responses() {
-        let provider = OpenAiCompatibleProvider::new("openai", "https://api.openai.com", "k")
-            .with_provider_profile("openai-responses");
-        let body = provider.build_responses_request_body(
-            "sys",
-            &[],
-            &ModelId("gpt-4o".into()),
-            64,
-            &[],
-            "req-1",
-            false,
-        );
-        assert_eq!(body["reasoning"]["effort"], "low");
-    }
-
-    #[test]
-    fn an_explicit_effort_is_not_overridden_by_the_default() {
-        let mut context = RequestContext::default();
-        context.set_reasoning_effort(crate::api_client::ReasoningEffort::Medium);
-        let provider = OpenAiCompatibleProvider::new("openai", "https://api.openai.com", "k")
-            .with_request_context(context);
-        let body = provider.build_chat_request_body(
-            "sys",
-            &[],
-            &ModelId("gpt-4o".into()),
-            64,
-            &[],
-            "req-1",
-            false,
-        );
-        assert_eq!(body["reasoning_effort"], "medium");
     }
 
     #[test]

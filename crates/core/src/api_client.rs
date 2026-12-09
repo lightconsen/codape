@@ -1676,6 +1676,28 @@ mod tests {
         );
     }
 
+    /// The Terminal-Bench `glm-5.3-flash` setup: an Anthropic-compatible gateway
+    /// whose host is not anthropic.com resolves to the "custom" profile, whose
+    /// effort support is `Unsupported`. The default budget must still apply —
+    /// the client speaks Anthropic Messages and the model uses the budget
+    /// encoding — or reasoning walls at the output ceiling and the turn dies
+    /// `error_no_output` (`html-js-filter`). Fault-injected: restore the
+    /// `reasoning_effort_support() == AnthropicThinking` gate and this fails.
+    #[test]
+    fn a_custom_gateway_gets_the_default_thinking_budget_too() {
+        let mut config = ApiConfig::new("k".into());
+        config.base_url = "https://gateway.example.com/v1".into();
+        let client = AnthropicApiClient::new(config);
+        let mut body = serde_json::json!({"max_tokens": 1024});
+        let model = ModelId("glm-5.3-flash".into());
+        client.apply_reasoning_effort(&mut body, &model, 1024);
+        assert_eq!(
+            body["thinking"]["budget_tokens"],
+            u64::from(DEFAULT_THINKING_BUDGET_TOKENS),
+            "a custom Anthropic-compatible gateway must still cap reasoning; got {body}"
+        );
+    }
+
     #[test]
     fn a_session_without_effort_leaves_adaptive_models_alone() {
         let config = ApiConfig::new("k".into());
