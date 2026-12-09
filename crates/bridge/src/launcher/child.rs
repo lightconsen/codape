@@ -3,7 +3,9 @@
 //! graceful-then-hard termination that shuts it down.
 
 use std::path::Path;
-use std::process::{ExitStatus, Stdio};
+use std::process::ExitStatus;
+#[cfg(unix)]
+use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
