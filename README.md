@@ -77,7 +77,7 @@ The technical reference lives in [docs/](docs/):
 | [Server](docs/server.md) | WebSocket protocol for SDK clients |
 | [Build](docs/build.md) | Prerequisites, routes, resource cost |
 | [Self-update](docs/self-update.md) | How `codape update` decides and verifies |
-| [Benchmarks](docs/benchmark.md) | Agent benchmark harness |
+| [Benchmarks](docs/benchmarks/benchmark.md) | Agent benchmark harness |
 | [Specification](docs/spec.md) | Full design (Chinese) |
 | [All docs](docs/) | The full index |
 

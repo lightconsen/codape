@@ -33,7 +33,7 @@ Everything else below needs work first.
 The first five are research instruments: Docker, network, paid model tokens,
 hours of wall clock. They are manual tools for release notes, deliberately kept
 out of required checks — the reasoning is in
-[`scripts/external-benchmarks/README.md`](../scripts/external-benchmarks/README.md#why-this-is-not-in-ci).
+[`scripts/external-benchmarks/README.md`](../../scripts/external-benchmarks/README.md#why-this-is-not-in-ci).
 
 The sixth is different in kind. `scripts/test-code-agent-benchmark.sh` replays
 recorded LLM cassettes against fixture projects and asserts on the resulting
@@ -781,7 +781,7 @@ The SWE-bench family shares one dataset shape (`instance_id`, `problem_statement
 `patch`, `test_patch`, `FAIL_TO_PASS`, `PASS_TO_PASS`) and one official grading
 harness. Adding a variant is therefore mostly a matter of pinning its dataset
 revision in `DATASETS` in
-[`run_swebench.py`](../scripts/external-benchmarks/swebench/run_swebench.py) —
+[`run_swebench.py`](../../scripts/external-benchmarks/swebench/run_swebench.py) —
 `verified`, `lite`, and `multilingual` are there. What that does **not** solve
 is the images: each instance still pulls its own container, and Multimodal
 additionally needs browser plumbing.
