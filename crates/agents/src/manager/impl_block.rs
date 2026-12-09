@@ -266,7 +266,7 @@ impl AgentManager {
     /// applies tool whitelist, and starts the agent process.
     ///
     /// If an API client is configured, the agent runs in a background
-    /// tokio task using a real [`QueryEngine`]. If no API client is
+    /// tokio task using a real `QueryEngine`. If no API client is
     /// available, returns [`AgentError::Configuration`] in production.
     /// In tests, a placeholder output is written for convenience.
     ///
