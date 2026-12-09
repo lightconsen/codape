@@ -237,6 +237,25 @@ jobs:
       - name: Check the git-spawn allowlist
         run: python3 scripts/check-git-spawns.py
 
+  # `schemas/protocol-v1.json` is the machine-readable contract a stream-json
+  # host parses before it has any typed model of the frames (docs/agent-
+  # protocol.md). It is generated from `codape-events`, never hand-edited:
+  # a wire-type change that did not regenerate and review the schema fails
+  # here. Review the regenerated diff — removing or retyping a field a
+  # tolerant reader cannot skip is a protocol version bump, not a v1 edit.
+  protocol-schema:
+    name: Protocol schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Check the committed protocol schema
+        run: python3 scripts/check-protocol-schema.py
+
   # `process::exit` skips destructors: telemetry and transcript writers never
   # flush and in-flight teardown never runs. Library code returns errors; the
   # entry points and the two signal handlers may exit, and their sites are

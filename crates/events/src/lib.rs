@@ -71,8 +71,8 @@ pub use events::{
     TrackedElicitation, TrackedPermission,
 };
 pub use protocol::{
-    AssistantFrame, MessageBody, MessageSink, ProtocolMessage, ResultFrame, StdoutSink,
-    StreamEventFrame, SystemFrame, Turn, TurnError, UserFrame, result_subtype, text_block,
-    tool_result_block, tool_use_block,
+    AssistantFrame, Handshake, MessageBody, MessageSink, PROTOCOL_VERSION, ProtocolMessage,
+    ResultFrame, StdoutSink, StreamEventFrame, SystemFrame, Turn, TurnError, UserFrame, capability,
+    protocol_schema, result_subtype, text_block, tool_result_block, tool_use_block,
 };
 pub use store::{SessionStore, StoreError};

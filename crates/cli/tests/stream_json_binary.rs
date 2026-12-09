@@ -156,6 +156,64 @@ fn every_rep_emits_protocol_frames_before_the_result() {
     let _ = provider.wait();
 }
 
+/// The stream opens with the handshake, exactly once, as its first frame.
+///
+/// A host parses this frame before it has any typed model of the rest of the
+/// stream, so its spelling is the contract: the `system`/`init` discriminants,
+/// a `protocol_version` integer, and the capability keys a host branches on —
+/// `stream_events` and `can_use_tool` here. `--dangerously-skip-permissions`
+/// keeps approvals off the channel, yet the run still declares `can_use_tool`:
+/// the capability says the *mechanism* is wired, not that a prompt occurred.
+#[test]
+fn the_stream_opens_with_the_handshake_frame() {
+    let workspace = tempfile::tempdir().expect("temp workspace");
+    let (mut provider, base_url) = start_static_provider();
+
+    let (stdout, stderr, code) = run_codape(workspace.path(), &base_url);
+    let _ = provider.kill();
+    let _ = provider.wait();
+    assert_eq!(code, 0, "codape failed; stderr:\n{stderr}");
+
+    let frames: Vec<serde_json::Value> = stdout
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(|line| serde_json::from_str(line).expect("each line is JSON"))
+        .collect();
+
+    let inits: Vec<&serde_json::Value> = frames
+        .iter()
+        .filter(|frame| frame["type"] == "system" && frame["subtype"] == "init")
+        .collect();
+    assert_eq!(inits.len(), 1, "the handshake appears exactly once");
+    assert_eq!(
+        frames[0]["subtype"].as_str(),
+        Some("init"),
+        "the handshake is the first frame the host reads"
+    );
+
+    let init = inits[0];
+    assert_eq!(
+        init["protocol_version"], 1,
+        "the handshake declares the protocol version"
+    );
+    let capabilities = init["capabilities"]
+        .as_object()
+        .expect("capabilities is an object");
+    assert_eq!(
+        capabilities.get("stream_events"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        capabilities.get("can_use_tool"),
+        Some(&serde_json::json!(true))
+    );
+    assert_eq!(
+        capabilities.get("tool_input_in_stream"),
+        Some(&serde_json::json!(false)),
+        "the harness does not pass the verbose tool-input flag"
+    );
+}
+
 #[test]
 fn stream_json_writes_one_frame_per_line() {
     let workspace = tempfile::tempdir().expect("temp workspace");
