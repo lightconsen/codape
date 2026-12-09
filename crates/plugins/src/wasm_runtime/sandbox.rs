@@ -108,7 +108,7 @@ pub(super) fn compile_sandbox_config(
 /// or the ruleset cannot be built; the caller then has rlimits and the
 /// process-group kill only, which is the same fallback as before.
 #[cfg(all(target_os = "linux", feature = "wasm-runtime"))]
-pub(super) fn wrap_with_landlock(
+pub(in crate::wasm_runtime) fn wrap_with_landlock(
     child_command: &mut std::process::Command,
     work_dir: &std::path::Path,
     compiler: &std::path::Path,
