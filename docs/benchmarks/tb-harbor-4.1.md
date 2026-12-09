@@ -512,7 +512,7 @@ that finished while the session was running.
 
 The same clause now exists for both cases. `SettledJobs` (`job_record.rs`) is a
 shared, draining inbox of rendered notices; the supervisor publishes one after a
-settle, [`build_context`](../crates/core/src/engine.rs) drains it at the start of
+settle, [`build_context`](../../crates/core/src/engine/mod.rs) drains it at the start of
 every request and pushes each entry as a system message, and each one is also
 emitted as `EngineEvent::Notification` so a headless run reports it. The notice
 names the job, its exit, and its output file, and it closes with the same
