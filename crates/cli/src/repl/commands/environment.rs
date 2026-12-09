@@ -189,7 +189,7 @@ impl ReplLoop {
 
     /// Handle /recover command — restore session from crash recovery snapshot.
     pub fn handle_recover_command(&self) -> String {
-        let Some(state) = crate::recovery::load(&self.host.cwd) else {
+        let Some(state) = codape_session::recovery::load(&self.host.cwd) else {
             return "No recovery snapshot found.".into();
         };
         format!(

@@ -823,10 +823,10 @@ impl super::ReplLoop {
                             self.host.agents.dispatcher.as_ref(),
                         ) {
                             registry.set_action_runner(Arc::new(
-                                crate::hook_actions::SessionHookActionRunner::new(
+                                codape_session::hook_actions::SessionHookActionRunner::new(
                                     api.clone_box(),
                                     Arc::clone(dispatcher)
-                                        as Arc<dyn crate::hook_actions::HookToolCaller>,
+                                        as Arc<dyn codape_session::hook_actions::HookToolCaller>,
                                     self.host.model.current.clone(),
                                 ),
                             ));
@@ -863,7 +863,7 @@ impl super::ReplLoop {
                                 .unwrap_or_else(codape_core::surface::SurfaceDescriptor::terminal),
                         };
                         registry.set_request_handler(Arc::new(
-                            crate::hook_actions::SessionHookRequestHandler::new(
+                            codape_session::hook_actions::SessionHookRequestHandler::new(
                                 session_cwd,
                                 session_id,
                                 session_model,

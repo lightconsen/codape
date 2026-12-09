@@ -540,9 +540,10 @@ impl StartupOrchestrator {
         // input the request mentions, not something this run has to produce.
         let mut required = self.ctx.limits.require_artifacts.clone();
         if self.ctx.limits.infer_artifacts {
-            for path in
-                crate::artifacts::required_from_instruction(&user_prompt, std::path::Path::new(cwd))
-            {
+            for path in codape_session::artifacts::required_from_instruction(
+                &user_prompt,
+                std::path::Path::new(cwd),
+            ) {
                 if !required.contains(&path) {
                     required.push(path);
                 }
