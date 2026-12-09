@@ -25,6 +25,7 @@
 //! [`ControlRequest`]: ProtocolMessage::ControlRequest
 //! [`ControlResponse`]: ProtocolMessage::ControlResponse
 
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::io::{self, Write};
@@ -94,13 +95,51 @@ pub const CONTROL_BEHAVIOR_ALLOW_SESSION: &str = "allow_session";
 /// Behavior value in a [`ControlResponseBody`] that refuses the tool call.
 pub const CONTROL_BEHAVIOR_DENY: &str = "deny";
 
+/// The version of the line-delimited protocol described by this module.
+///
+/// It is bumped only for breaking changes: a frame shape a tolerant reader
+/// cannot skip, a subtype whose meaning changes, a field removed. Additive
+/// changes — a new `system` subtype, a new capability key, a new field that
+/// readers already ignore when absent — do not bump this number; they ride
+/// on the capability negotiation below.
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Capability keys of the handshake frame's `capabilities` object.
+///
+/// A host branches on these, not on the version alone: a key missing from
+/// the handshake means this run will not produce the frames or accept the
+/// responses the key describes.
+pub mod capability {
+    /// The agent asks for tool approvals with `control_request` frames on
+    /// stdout and reads `control_response` frames from stdin.
+    pub const CAN_USE_TOOL: &str = "can_use_tool";
+    /// The agent forwards raw model-API events as `stream_event` frames.
+    pub const STREAM_EVENTS: &str = "stream_events";
+    /// `tool_use` blocks carry the tool's own input, not just a summary.
+    pub const TOOL_INPUT_IN_STREAM: &str = "tool_input_in_stream";
+}
+
+/// The parameters of the handshake frame a [`MessageSink`] writes before
+/// its first content frame.
+#[derive(Debug, Clone)]
+pub struct Handshake {
+    /// The session the stream belongs to; empty when no session exists yet,
+    /// the same spelling the content frames use for that case.
+    pub session_id: String,
+    /// The model the run resolves to, when one is known at sink creation.
+    pub model: Option<String>,
+    /// Which optional protocol behaviors this run honors, keyed by the names
+    /// in [`capability`].
+    pub capabilities: Map<String, Value>,
+}
+
 // ── Frames ──────────────────────────────────────────────────────────────
 
 /// One frame of the line-delimited protocol.
 ///
 /// Serialized with a `type` discriminant spelled the way the reference spells
 /// it: `assistant`, `user`, `system`, `result`, `stream_event`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum ProtocolMessage {
@@ -187,7 +226,7 @@ impl ProtocolMessage {
 
 /// An `assistant` frame: the model's message plus the routing fields the host
 /// needs.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct AssistantFrame {
     /// The model message.
     pub message: MessageBody,
@@ -200,7 +239,7 @@ pub struct AssistantFrame {
 }
 
 /// A `user` frame.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct UserFrame {
     /// The user-side message (usually `tool_result` blocks).
     pub message: MessageBody,
@@ -218,7 +257,7 @@ pub struct UserFrame {
 /// JSON and provides [`text_block`], [`tool_use_block`] and
 /// [`tool_result_block`] constructors for the three it emits. Anything else
 /// round-trips untouched.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct MessageBody {
     /// `"assistant"` or `"user"`.
     pub role: String,
@@ -265,7 +304,7 @@ impl MessageBody {
 /// entirely. This crate models the two fields every system frame shares — the
 /// `subtype` discriminant and the session id — and passes the rest through
 /// in [`SystemFrame::data`] rather than copying a list it cannot keep in sync.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct SystemFrame {
     /// The subtype discriminant (`"init"`, `"compact_boundary"`, …).
     pub subtype: String,
@@ -276,11 +315,37 @@ pub struct SystemFrame {
     pub data: Map<String, Value>,
 }
 
+impl SystemFrame {
+    /// Build the handshake frame: the first line a host reads, declaring the
+    /// protocol version and the capabilities this run honors.
+    ///
+    /// The frame is deliberately boring JSON — a version integer, a model
+    /// string, a flat capability map — so a host can parse it before it has
+    /// any typed model of the rest of the stream.
+    #[must_use]
+    pub fn init(handshake: &Handshake) -> Self {
+        let mut data = Map::new();
+        data.insert("protocol_version".into(), Value::from(PROTOCOL_VERSION));
+        if let Some(model) = &handshake.model {
+            data.insert("model".into(), Value::String(model.clone()));
+        }
+        data.insert(
+            "capabilities".into(),
+            Value::Object(handshake.capabilities.clone()),
+        );
+        Self {
+            subtype: "init".into(),
+            session_id: handshake.session_id.clone(),
+            data,
+        }
+    }
+}
+
 /// The `result` frame: the turn-complete signal.
 ///
 /// Emitted exactly once per turn, including when the turn failed. Treat
 /// receiving it as the end of the turn.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ResultFrame {
     /// The termination reason, e.g. [`result_subtype::SUCCESS`].
     pub subtype: String,
@@ -343,7 +408,7 @@ impl ResultFrame {
 }
 
 /// A `stream_event` frame: one raw model streaming event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct StreamEventFrame {
     /// The raw streaming event, unmodified.
     pub event: Value,
@@ -362,7 +427,7 @@ pub struct StreamEventFrame {
 /// until the host writes a [`ControlResponseFrame`] back on stdin. A host that
 /// never answers leaves the turn waiting — there is deliberately no timeout,
 /// because a timeout would turn a slow person into a silent denial.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ControlRequestFrame {
     /// Correlates the answer with this request. The agent generates it; the
     /// host must echo it on the response.
@@ -372,7 +437,7 @@ pub struct ControlRequestFrame {
 }
 
 /// The `can_use_tool` body of a [`ControlRequestFrame`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CanUseToolRequest {
     /// Always [`CAN_USE_TOOL_SUBTYPE`] for a tool approval.
     pub subtype: String,
@@ -441,7 +506,7 @@ impl ControlRequestFrame {
 
 /// A `control_response` frame: the host's answer to a
 /// [`ControlRequestFrame`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ControlResponseFrame {
     /// The answer envelope.
     pub response: ControlResponseEnvelope,
@@ -452,7 +517,7 @@ pub struct ControlResponseFrame {
 /// `subtype` is `"success"` when [`response`](Self::response) is present and
 /// `"error"` when the host could not handle the request; the message then
 /// lives in [`error`](Self::error).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ControlResponseEnvelope {
     /// [`CONTROL_SUCCESS_SUBTYPE`] or [`CONTROL_ERROR_SUBTYPE`].
     pub subtype: String,
@@ -467,7 +532,7 @@ pub struct ControlResponseEnvelope {
 }
 
 /// The decision object of a successful control response.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct ControlResponseBody {
     /// [`CONTROL_BEHAVIOR_ALLOW`], [`CONTROL_BEHAVIOR_ALLOW_SESSION`], or
     /// [`CONTROL_BEHAVIOR_DENY`].
@@ -754,6 +819,8 @@ pub fn tool_result_block_with_images(
 #[derive(Debug)]
 pub struct MessageSink<W: Write> {
     writer: W,
+    handshake: Option<Handshake>,
+    handshake_emitted: bool,
 }
 
 /// A [`MessageSink`] writing to standard output — the CLI's ordinary case.
@@ -762,7 +829,23 @@ pub type StdoutSink = MessageSink<io::Stdout>;
 impl<W: Write> MessageSink<W> {
     /// Wrap a writer.
     pub const fn new(writer: W) -> Self {
-        Self { writer }
+        Self {
+            writer,
+            handshake: None,
+            handshake_emitted: false,
+        }
+    }
+
+    /// Attach a handshake: the sink writes the `init` frame before the first
+    /// content frame it is asked for, and never again.
+    ///
+    /// Attaching is a builder method rather than a `new` parameter because
+    /// not every sink is a protocol stream — the permission journal and the
+    /// event store wrap writers that must not grow an `init` line.
+    #[must_use]
+    pub fn with_handshake(mut self, handshake: Handshake) -> Self {
+        self.handshake = Some(handshake);
+        self
     }
 
     /// Write one frame as one line and flush.
@@ -785,10 +868,34 @@ impl<W: Write> MessageSink<W> {
         self.write(message)
     }
 
-    /// Write a frame without the public guard. Only [`Turn`] calls this.
+    /// Write a frame without the public guard — and, for a sink with a
+    /// handshake pending, the `init` frame before it. This is the single
+    /// funnel every frame path goes through, so the handshake cannot be
+    /// skipped by emitting out of order.
     fn write(&mut self, message: &ProtocolMessage) -> io::Result<()> {
+        if let Some(handshake) = self.handshake.as_ref()
+            && !self.handshake_emitted
+        {
+            self.handshake_emitted = true;
+            let init = ProtocolMessage::System(SystemFrame::init(handshake));
+            self.writer.write_all(init.to_line().as_bytes())?;
+        }
         self.writer.write_all(message.to_line().as_bytes())?;
         self.writer.flush()
+    }
+
+    /// Align the pending handshake with the session the run settled on.
+    ///
+    /// The sink can be built before the engine exists; the first frame it
+    /// writes is the handshake, so a session id assigned after construction
+    /// must be able to reach it. Once the handshake has been written this is
+    /// a no-op — the frame the host already read cannot change.
+    pub fn note_session(&mut self, session_id: &str) {
+        if let Some(handshake) = self.handshake.as_mut()
+            && !self.handshake_emitted
+        {
+            handshake.session_id = session_id.to_string();
+        }
     }
 
     /// Begin a turn.
@@ -890,6 +997,18 @@ pub enum TurnError {
     /// A `result` frame was passed to [`Turn::emit`].
     #[error("result frames must be emitted with Turn::emit_turn_complete")]
     ResultMustUseEmitTurnComplete,
+}
+
+/// The JSON Schema of every frame [`ProtocolMessage`] can carry.
+///
+/// This is the protocol's machine-readable contract: the committed
+/// `schemas/protocol-v1.json` is generated from here, and CI fails when the
+/// two drift. Regenerate with
+/// `cargo run -p codape-events --bin codape-events-schema > schemas/protocol-v1.json`.
+#[must_use]
+pub fn protocol_schema() -> Value {
+    let schema = schemars::schema_for!(ProtocolMessage);
+    serde_json::to_value(&schema).expect("a schema is serializable")
 }
 
 #[cfg(test)]
@@ -1140,6 +1259,179 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, vec!["assistant", "system"]);
+    }
+
+    #[test]
+    fn the_schema_describes_every_frame_discriminant() {
+        let schema = protocol_schema();
+        let text = schema.to_string();
+        for discriminant in [
+            "assistant",
+            "user",
+            "system",
+            "result",
+            "stream_event",
+            "control_request",
+            "control_response",
+        ] {
+            assert!(
+                text.contains(&format!("\"{discriminant}\"")),
+                "the schema must name the {discriminant} variant"
+            );
+        }
+        let defs = schema["$defs"].as_object().expect("the schema has defs");
+        for frame in [
+            "AssistantFrame",
+            "UserFrame",
+            "SystemFrame",
+            "ResultFrame",
+            "StreamEventFrame",
+            "ControlRequestFrame",
+            "ControlResponseFrame",
+        ] {
+            assert!(defs.contains_key(frame), "missing {frame} in the schema");
+        }
+    }
+
+    /// The committed schema is the contract hosts parse; this is the same
+    /// guard `scripts/check-protocol-schema.py` runs in CI, at the byte level.
+    #[test]
+    fn the_committed_schema_matches_the_code() {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("crates/events has a parent")
+            .parent()
+            .expect("workspace root")
+            .join("schemas")
+            .join("protocol-v1.json");
+        let committed = std::fs::read_to_string(&path)
+            .unwrap_or_else(|error| panic!("{} is not readable: {error}", path.display()));
+        let generated = serde_json::to_string_pretty(&protocol_schema()).unwrap() + "\n";
+        assert_eq!(
+            committed, generated,
+            "the committed schema drifted; regenerate it with \
+             cargo run -p codape-events --bin codape-events-schema > schemas/protocol-v1.json"
+        );
+    }
+
+    #[test]
+    fn the_handshake_init_precedes_every_content_frame() {
+        let handshake = Handshake {
+            session_id: "s1".into(),
+            model: Some("test-model".into()),
+            capabilities: serde_json::json!({
+                capability::STREAM_EVENTS: true,
+                capability::CAN_USE_TOOL: true,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        };
+        let mut sink = MessageSink::new(Vec::new()).with_handshake(handshake);
+        sink.emit(&assistant_line("s1", "one")).unwrap();
+        sink.emit(&assistant_line("s1", "two")).unwrap();
+
+        let out = String::from_utf8(sink.into_inner()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(lines.len(), 3, "init, then the two content frames");
+
+        let first: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(first["type"], "system");
+        assert_eq!(first["subtype"], "init");
+        assert_eq!(first["protocol_version"], PROTOCOL_VERSION);
+        assert_eq!(first["session_id"], "s1");
+        assert_eq!(first["model"], "test-model");
+        assert_eq!(first["capabilities"][capability::STREAM_EVENTS], true);
+        assert_eq!(first["capabilities"][capability::CAN_USE_TOOL], true);
+
+        let second: Value = serde_json::from_str(lines[1]).unwrap();
+        assert_eq!(second["type"], "assistant");
+        for line in &lines[1..] {
+            let value: Value = serde_json::from_str(line).unwrap();
+            assert_ne!(value["subtype"], "init", "the handshake is written once");
+        }
+    }
+
+    #[test]
+    fn the_handshake_also_opens_a_stream_whose_first_write_is_a_turn_result() {
+        let handshake = Handshake {
+            session_id: String::new(),
+            model: None,
+            capabilities: Map::new(),
+        };
+        let mut sink = MessageSink::new(Vec::new()).with_handshake(handshake);
+        let turn = sink.begin_turn(String::new());
+        drop(turn);
+
+        let out = String::from_utf8(sink.into_inner()).unwrap();
+        let lines: Vec<&str> = out.lines().collect();
+        assert_eq!(
+            lines.len(),
+            2,
+            "init, then the result the dropped turn writes"
+        );
+        let first: Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(first["subtype"], "init");
+        assert!(
+            first.get("model").is_none(),
+            "an unknown model is absent, not empty"
+        );
+        assert_eq!(first["capabilities"], Value::Object(Map::new()));
+    }
+
+    #[test]
+    fn note_session_moves_only_a_pending_handshake() {
+        let handshake = Handshake {
+            session_id: String::new(),
+            model: None,
+            capabilities: Map::new(),
+        };
+        let mut sink = MessageSink::new(Vec::new()).with_handshake(handshake);
+        sink.note_session("late-id");
+        sink.emit(&assistant_line("late-id", "one")).unwrap();
+        let out = String::from_utf8(sink.into_inner()).unwrap();
+        let first: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        assert_eq!(
+            first["session_id"], "late-id",
+            "a pending handshake is moved"
+        );
+
+        // Once the handshake line is out, the frame the host read is history.
+        let mut after = MessageSink::new(Vec::new()).with_handshake(Handshake {
+            session_id: "a".into(),
+            model: None,
+            capabilities: Map::new(),
+        });
+        after.emit(&assistant_line("a", "one")).unwrap();
+        after.note_session("too-late");
+        after.emit(&assistant_line("a", "two")).unwrap();
+        let out = String::from_utf8(after.into_inner()).unwrap();
+        let first: Value = serde_json::from_str(out.lines().next().unwrap()).unwrap();
+        assert_eq!(
+            first["session_id"], "a",
+            "an emitted handshake does not move"
+        );
+    }
+
+    #[test]
+    fn a_sink_without_a_handshake_writes_no_init() {
+        let mut sink = MessageSink::new(Vec::new());
+        sink.emit(&assistant_line("s1", "only")).unwrap();
+        let out = String::from_utf8(sink.into_inner()).unwrap();
+        assert_eq!(out.lines().count(), 1);
+        assert!(!out.contains("\"init\""));
+    }
+
+    #[test]
+    fn the_init_frame_roundtrips_as_a_system_frame() {
+        let handshake = Handshake {
+            session_id: "s9".into(),
+            model: Some("m".into()),
+            capabilities: Map::new(),
+        };
+        let frame = ProtocolMessage::System(SystemFrame::init(&handshake));
+        let decoded: ProtocolMessage = serde_json::from_str(frame.to_line().trim_end()).unwrap();
+        assert_eq!(decoded, frame);
     }
 
     /// A writer whose buffer a test can inspect, to observe when data arrives.

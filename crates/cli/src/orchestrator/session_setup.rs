@@ -459,9 +459,25 @@ impl StartupOrchestrator {
         }
         self.configure_repl(&mut repl, interactive);
         if streaming_protocol {
-            repl.with_protocol_sink(Some(codape_events::MessageSink::new(
-                Box::new(std::io::stdout()) as Box<dyn std::io::Write + Send + Sync>,
-            )));
+            let handshake = codape_events::Handshake {
+                session_id: repl.host.current_session_id().unwrap_or_default(),
+                model: self.ctx.model.current.as_ref().map(|m| m.0.clone()),
+                capabilities: serde_json::json!({
+                    codape_events::capability::STREAM_EVENTS: true,
+                    codape_events::capability::CAN_USE_TOOL: true,
+                    codape_events::capability::TOOL_INPUT_IN_STREAM:
+                        self.ctx.io.verbose_tool_input,
+                })
+                .as_object()
+                .expect("a JSON object literal")
+                .clone(),
+            };
+            repl.with_protocol_sink(Some(
+                codape_events::MessageSink::new(
+                    Box::new(std::io::stdout()) as Box<dyn std::io::Write + Send + Sync>
+                )
+                .with_handshake(handshake),
+            ));
             // The host asked for the protocol, so it can answer tool approvals:
             // an `Ask` becomes a `control_request` frame and the answer is read
             // from stdin as a `control_response`.

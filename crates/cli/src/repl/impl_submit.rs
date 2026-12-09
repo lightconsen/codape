@@ -27,6 +27,9 @@ impl ReplLoop {
         // other event emitted before the turn) is still framed for the host.
         let mut protocol = self.host.protocol_sink.take();
         let session_id = self.host.current_session_id().unwrap_or_default();
+        if let Some(sink) = self.host.protocol_sink.as_mut() {
+            sink.note_session(&session_id);
+        }
 
         let mut output = String::new();
         self.drain_events_with_sink(&mut output, &mut protocol, &session_id);
