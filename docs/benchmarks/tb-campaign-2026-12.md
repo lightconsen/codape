@@ -293,6 +293,46 @@ full suite) and 56 steps with two idle turns (1/2), where codape stalled
 five-to-eight turns consecutively. The gap was the harness's stall
 handling, not the model's ability to do the work.
 
+## Default-budget gateway fix (#179): the `error_during_execution` family
+
+The thinking-budget default (#133) was gated on the provider profile's effort
+support being `AnthropicThinking`, which holds only for the first-party
+`anthropic` profile. A custom Anthropic-compatible gateway (the GLM endpoint
+these runs use) resolves to profile `custom` → `Unsupported`, so the
+default-budget branch returned early and sent **no** thinking budget —
+reasoning ran to the 32 768-token output ceiling and the turn died. #179 gates
+the default on the model's `BudgetTokens` encoding alone, so a custom gateway
+carries `thinking.budget_tokens` like the first-party endpoint.
+
+Re-running the four `error_during_execution` tasks on the fix (main `b1321ac`,
+`glm-5.3-flash`, host downsized to 2 vCPU):
+
+| Task | Before | After #179 | Largest reasoning block |
+|---|---|---|---|
+| `nextjs-performance` | `error_during_execution`, 2/7 | **`success`, 3/7**, 55 turns | 3 675 chars |
+| `ontology-kg-querying` | `error_during_execution`, 0/1 (never wrote `pipeline.py`) | **`success`, 11/13**, 104 turns | 26 105 chars |
+| `freecad-spring-clip` | `error_during_execution` | **`success`, 1/2**, 50 turns | 102 977 chars |
+| `photonic-waveguide-routing` | `error_during_execution`, 12/14 | **still `error_no_output`, 12/14** | 100 270 chars |
+
+**Three of four flipped from a mid-work death to `success`**, `ontology` most
+dramatically (0/1 → 11/13). The fix's reach is well beyond the single
+`html-js-filter` task that surfaced it.
+
+**The budget is a soft cap on this gateway, not a hard one.** `nextjs` and
+`ontology` were capped well under the ceiling, but `freecad` and `photonic`
+still produced ~100 K-character reasoning blocks. The gateway honors
+`thinking.budget_tokens` best-effort: it reduces reasoning but does not hard-cap
+a reasoning-dominant task. Whether such a task survives depends on
+**stall-continuation recovery timing** (#127): `freecad` acted enough between
+walls to finish (50 turns); `photonic`'s final two walls (steps 10–11) were not
+nudged back to action in time and it died. So `photonic` is a residual case for
+the next attribution round — a harder reasoning lever (`max_completion_tokens`
+ceiling, a lower default budget, or stall-continuation tuning), not the gate
+bug #179 fixed.
+
+`freecad`'s first attempt was lost to a full disk (`ENOSPC` truncated its
+`result.json`); the docker image cache was pruned and the task re-run clean.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
@@ -321,3 +361,11 @@ Phase 2 sweep and re-runs (2026-12-05/06, under
   (codape, post-compaction-fix)
 - wal, thinking budget: `2026-12-06__19-35-12` (budget 10240, success),
   `2026-12-06__20-23-11` (budget 16384 probe, failed)
+
+Default-budget gateway fix (#179) reach, `error_during_execution` family
+(2026-12-10, main `b1321ac`):
+
+- batch: `2026-12-10__00-12-46` (nextjs, ontology, photonic; freecad lost to
+  ENOSPC)
+- freecad re-run: `2026-12-10__0*` (post docker-cache prune, success 1/2)
+- html-js fix confirmation: `2026-12-09__21-20-50` (success 1/2, wall 8913)
