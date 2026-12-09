@@ -42,7 +42,7 @@ pub enum HookTier {
 /// All five kinds the reference has are implemented. `command` and `http` are
 /// self-contained; `prompt`, `agent`, and `mcp_tool` need a client the hooks
 /// crate does not own, so they run through a
-/// [`HookActionRunner`] the session installs — and are a failure, not a skip,
+/// [`HookActionRunner`](crate::action::HookActionRunner) the session installs — and are a failure, not a skip,
 /// when none is installed (`HookError::MissingActionRunner`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -162,7 +162,7 @@ pub struct HookConfig {
     ///
     /// `None` for a `prompt` hook means "the session's default". An `agent`
     /// hook always carries one — the loader fills in
-    /// [`AGENT_DEFAULT_MODEL`] when the
+    /// [`AGENT_DEFAULT_MODEL`](crate::action::AGENT_DEFAULT_MODEL) when the
     /// configuration names none.
     #[serde(default)]
     pub model: Option<String>,
@@ -221,7 +221,7 @@ pub struct HookConfig {
     ///
     /// A settings entry may write `watch` as a single path string or an array
     /// of paths. The host watches them in addition to the settings files; see
-    /// [`HookRegistry::watch_paths`]. Relative paths are refused as a whole
+    /// [`HookRegistry::watch_paths`](crate::engine::HookRegistry::watch_paths). Relative paths are refused as a whole
     /// field with a warning: they would be resolved against whatever working
     /// directory the watcher happens to have.
     #[serde(default, deserialize_with = "deserialize_watch")]
