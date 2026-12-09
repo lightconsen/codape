@@ -13,7 +13,9 @@
 //! [`docs/surfaces.md`]: https://github.com/lightconsen/codape/blob/main/docs/surfaces.md
 //! [`docs/host.md`]: https://github.com/lightconsen/codape/blob/main/docs/host.md
 
+pub mod artifacts;
 pub mod engine_factory;
+pub mod hook_actions;
 pub mod host_structs;
 pub mod impl_background;
 pub mod impl_headless;
@@ -30,6 +32,7 @@ pub mod plugin_monitors;
 pub mod plugin_prefs;
 pub mod plugins;
 pub mod provider;
+pub mod recovery;
 pub mod runtime_tools;
 pub mod session_lifecycle;
 pub mod session_lists;

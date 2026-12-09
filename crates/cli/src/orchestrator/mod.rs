@@ -351,7 +351,7 @@ impl StartupOrchestrator {
                                 let _ = crate::daemon::remove_pid_file();
                             }
                             // Save recovery snapshot before exit
-                            let _ = crate::recovery::remove(&cwd);
+                            let _ = codape_session::recovery::remove(&cwd);
                             // `process::exit` runs no destructors, so plugin
                             // monitors are killed explicitly.
                             codape_session::plugin_monitors::terminate_all_monitors();
