@@ -1005,10 +1005,34 @@ pub enum TurnError {
 /// `schemas/protocol-v1.json` is generated from here, and CI fails when the
 /// two drift. Regenerate with
 /// `cargo run -p codape-events --bin codape-events-schema > schemas/protocol-v1.json`.
+///
+/// The result is normalized to sorted object keys: `serde_json`'s map is
+/// insertion-ordered when any crate in the build graph enables its
+/// `preserve_order` feature, and a workspace build sees that while a
+/// single-crate build does not. Without the normalization the same code
+/// would print two different byte streams depending on which packages
+/// `cargo` happened to unify features across — a false schema drift on
+/// CI. Object order carries no meaning in JSON Schema, so sorting is
+/// lossless.
 #[must_use]
 pub fn protocol_schema() -> Value {
     let schema = schemars::schema_for!(ProtocolMessage);
-    serde_json::to_value(&schema).expect("a schema is serializable")
+    sort_keys(serde_json::to_value(&schema).expect("a schema is serializable"))
+}
+
+/// Rebuild every JSON object with its keys in sorted order, recursively.
+fn sort_keys(value: Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let sorted: std::collections::BTreeMap<String, Value> = map
+                .into_iter()
+                .map(|(key, value)| (key, sort_keys(value)))
+                .collect();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(items) => Value::Array(items.into_iter().map(sort_keys).collect()),
+        other => other,
+    }
 }
 
 #[cfg(test)]
