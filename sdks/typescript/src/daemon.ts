@@ -87,6 +87,21 @@ export interface DaemonOptions {
   /** Answer prompts automatically. Without it, wait for {@link answerPermission}. */
   onPermission?: (prompt: PermissionPrompt) => PermissionDecision | Promise<PermissionDecision>;
   /** Answer questions automatically. Without it, wait for {@link answerElicitation}. */
+  /**
+   * Every frame crossing the socket, in order: `'in'` for what the daemon sent,
+   * `'out'` for what this client sent.
+   *
+   * The `in` half includes the frames the client swallows while establishing the
+   * session — the auth ack and, on a refusal, the `{"error": …, "code": …}` frame —
+   * which are exactly the ones a host validating the contract needs and cannot
+   * recover from `session.frames`. Values are decoded frames, matching what
+   * `onFrame` and `frames` expose; the stream transport's equivalent hook hands over
+   * whole lines instead, because there the interesting cases are the lines a
+   * tolerant reader throws away.
+   *
+   * Must not throw: it runs inside the socket's read path.
+   */
+  onRaw?: (direction: 'in' | 'out', frame: unknown) => void;
   onElicitation?: (prompt: ElicitationPrompt) =>
     | { selected: string[]; otherText?: string }
     | 'cancel'
@@ -194,6 +209,7 @@ export class CodapeSession {
           surface: options.surface,
           version: options.version,
         };
+        options.onRaw?.('out', auth);
         socket.send(JSON.stringify(auth));
       });
       socket.addEventListener('error', () => {
@@ -203,6 +219,11 @@ export class CodapeSession {
       socket.addEventListener('message', (event) => {
         const frame = parse(String(event.data));
         if (frame === null) return;
+        // Reported here rather than in `#deliver`: the handshake frames — the ack,
+        // and on a refusal the `{"error": …}` — are consumed before a session object
+        // exists, and on the refusal path one never exists, so a hook downstream
+        // would miss precisely the frame a host most needs to see.
+        options.onRaw?.('in', frame);
         history.push(frame);
         const shape = frame as unknown as {
           session_id?: string;
@@ -231,7 +252,9 @@ export class CodapeSession {
     for (const frame of history.splice(0)) session.#deliver(frame);
     socket.addEventListener('message', (event) => {
       const frame = parse(String(event.data));
-      if (frame !== null) session.#deliver(frame);
+      if (frame === null) return;
+      options.onRaw?.('in', frame);
+      session.#deliver(frame);
     });
     socket.addEventListener('close', () => {
       const error = new Error('the daemon closed the connection');
@@ -451,6 +474,10 @@ export class CodapeSession {
 
   #send(payload: Record<string, unknown>): void {
     if (this.#failure !== null) throw this.#failure;
+    // Reported before the socket call, so a frame the transport failed to send is
+    // still in the record: what the client *decided* to put on the wire is the
+    // assertion a host usually wants.
+    this.#options.onRaw?.('out', payload);
     this.#socket.send(JSON.stringify(payload));
   }
 

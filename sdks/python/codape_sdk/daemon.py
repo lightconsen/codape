@@ -78,10 +78,12 @@ class CodapeSession:
         timeout: float = 60.0,
         on_permission: Callable[[dict[str, Any]], str] | None = None,
         on_elicitation: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+        on_raw: Callable[[str, dict[str, Any]], None] | None = None,
     ) -> None:
         self._timeout = timeout
         self._on_permission = on_permission
         self._on_elicitation = on_elicitation
+        self._on_raw = on_raw
         self._next_id = 0
         self._history: list[dict[str, Any]] = []
         self._closed = False
@@ -342,6 +344,11 @@ class CodapeSession:
         if self._closed:
             msg = "the session is closed"
             raise DaemonError("closed", msg)
+        if self._on_raw is not None:
+            # Before the socket call: what the client *decided* to put on the wire is
+            # the assertion a host usually wants, and a send that failed should still
+            # appear in the record.
+            self._on_raw("out", payload)
         self._socket.send(json.dumps(payload, separators=(",", ":")))
 
     def _recv_frame(self, timeout: float | None = None) -> dict[str, Any]:
@@ -364,7 +371,17 @@ class CodapeSession:
             value = json.loads(str(raw))
         except json.JSONDecodeError:
             return {}
-        return value if isinstance(value, dict) else {}
+        if not isinstance(value, dict):
+            return {}
+        # Reported here, before `_record` filters and before the handshake consumes
+        # the frame: the auth ack used to be swallowed by `__init__` and never
+        # reached `frames`, so the one frame a host most needs to validate was the
+        # one it could not see without reaching into this class's privates.
+        # The loop sentinels are deliberately absent — they are this client's
+        # signalling, not the daemon's traffic.
+        if self._on_raw is not None:
+            self._on_raw("in", value)
+        return value
 
     def _record(self, frame: dict[str, Any]) -> None:
         if not frame or frame.get("type") in {"_timeout", "_closed"}:
@@ -423,17 +440,18 @@ class CodapeSession:
                 return frame
 
     def _wait_event(self, name: str) -> None:
-        """Best-effort wait for a `session_ready`-style event."""
-        try:
-            raw = self._socket.recv(timeout=5)
-        except Exception:  # noqa: BLE001 - no event yet is fine
+        """Best-effort wait for a `session_ready`-style event.
+
+        Reads through `_recv_frame` rather than the socket directly: the socket call
+        was a second way into the client that bypassed the single read path, so the
+        handshake event this waits for never reached `on_raw` — the exact blind spot
+        the observer exists to close. One funnel also keeps the loop sentinels out of
+        `_record` for free.
+        """
+        frame = self._recv_frame(5)
+        if not frame or frame.get("type") in {"_timeout", "_closed"}:
             return
-        try:
-            frame = json.loads(str(raw))
-        except (json.JSONDecodeError, TypeError):
-            return
-        if isinstance(frame, dict):
-            self._record(frame)
+        self._record(frame)
 
     @staticmethod
     def kind_of(frame: dict[str, Any]) -> str:

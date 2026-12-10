@@ -74,9 +74,11 @@ class CodapeRun:
         argv: list[str] | None = None,
         on_approval: Callable[[ControlRequestFrame], Approval] | None = None,
         on_elicitation: Callable[[ControlRequestFrame], Elicitation] | None = None,
+        on_raw: Callable[[str, str], None] | None = None,
     ) -> None:
         self._on_approval = on_approval
         self._on_elicitation = on_elicitation
+        self._on_raw = on_raw
         self._stderr = ""
         self._stderr_lock = threading.Lock()
         self._saw_result = False
@@ -129,6 +131,11 @@ class CodapeRun:
                 yield frame
 
     def _on_line(self, line: str) -> ProtocolMessage | None:
+        # Reported before the tolerant-reader rules, so a host sees what the protocol
+        # dropped and not only what it kept: a non-JSON line, an object with no
+        # `type`, a frame kind from a future version.
+        if self._on_raw is not None:
+            self._on_raw("in", line)
         stripped = line.strip()
         if not stripped:
             return None
@@ -288,7 +295,10 @@ class CodapeRun:
         stdin = self.child.stdin
         if stdin is None or stdin.closed:
             return
-        stdin.write(json.dumps(value, separators=(",", ":")) + "\n")
+        payload = json.dumps(value, separators=(",", ":")) + "\n"
+        if self._on_raw is not None:
+            self._on_raw("out", payload)
+        stdin.write(payload)
         stdin.flush()
 
     def _close_stdin(self) -> None:

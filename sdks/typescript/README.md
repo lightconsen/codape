@@ -173,3 +173,11 @@ Nothing else about the daemon is hidden: `DaemonError` carries the protocol's ow
 `code` (`session busy` surfaces as an auth failure, `no_mods` and `not_resumable`
 as typed replies), and a socket the daemon closed rejects pending calls instead of
 hanging them.
+
+### Observing the wire
+
+`onRaw(direction, frame)` reports every frame in order — `'out'` for what the client
+wrote, `'in'` for what arrived — including the auth ack and a refusal, which the client
+consumes during connect and does not keep in `frames`. Use it to validate your own
+traffic or to record a session.
+
