@@ -338,3 +338,187 @@ fn extract_text_from_sse(sse: &str) -> String {
     }
     result
 }
+
+// ─── A script that did not load must not pretend to have loaded ────────────
+//
+// `StaticResponses::load` used to turn an unreadable or malformed file into an
+// empty map, the server answered from its built-in scenarios, and the banner said
+// `responses loaded from: <path>`. Every E2E that pointed at the wrong fixture was
+// therefore indistinguishable from one that read it — and one suite was: the Python
+// SDK E2E resolved `sdks/tests/responses.json`, a path that has never existed, and
+// passed. These tests hold the new contract: named a script, got a script, or stop.
+
+fn server_command(args: &[&str], cwd: Option<&std::path::Path>) -> std::process::Command {
+    let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/debug/static-anthropic-server");
+    let mut cmd = if binary.exists() {
+        let mut cmd = std::process::Command::new(&binary);
+        cmd.args(args);
+        cmd
+    } else {
+        let mut cmd = std::process::Command::new("cargo");
+        cmd.args(["run", "--quiet", "--bin", "static-anthropic-server", "--"]);
+        cmd.args(args);
+        cmd
+    };
+    if let Some(cwd) = cwd {
+        cmd.current_dir(cwd);
+    }
+    cmd.stdout(Stdio::piped());
+    cmd.stderr(Stdio::piped());
+    cmd
+}
+
+/// Start the server, collect what it printed before it either exits or is killed.
+///
+/// Bounded: a server that never announces itself is a failure to report, not a
+/// test to hang on.
+fn startup_report(args: &[&str], cwd: Option<&std::path::Path>) -> (i32, String) {
+    use std::io::{BufRead, BufReader};
+
+    let mut child = server_command(args, cwd).spawn().expect("spawn server");
+    let stderr = child.stderr.take().expect("piped stderr");
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    let reader = std::thread::spawn(move || {
+        let mut reader = BufReader::new(stderr);
+        let mut line = String::new();
+        while reader.read_line(&mut line).unwrap_or(0) > 0 {
+            tx.send(line.clone()).ok();
+            line.clear();
+        }
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut lines = String::new();
+    while std::time::Instant::now() < deadline {
+        if let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) {
+            lines.push_str(&line);
+            // Wait for the whole announcement, in whatever order it arrives: the
+            // point of one test below is precisely which line comes first.
+            if lines.contains("responses:") && lines.contains("http://") {
+                break;
+            }
+        }
+        if child.try_wait().expect("poll the server's exit").is_some() {
+            // Drain whatever it managed to print on its way out.
+            while let Ok(line) = rx.recv_timeout(Duration::from_millis(200)) {
+                lines.push_str(&line);
+            }
+            break;
+        }
+    }
+    // The exit status is read once, here, on every path: a server still running
+    // when the assertions begin is a process nobody reaps, and a killed process has
+    // no code on unix, which is what -1 below means for "it stayed up".
+    let _ = child.kill();
+    let code = child
+        .wait()
+        .ok()
+        .and_then(|status| status.code())
+        .unwrap_or(-1);
+    let _ = reader.join();
+    (code, lines)
+}
+
+fn write_script(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
+    let path = dir.join(name);
+    std::fs::write(&path, body).expect("write script");
+    path
+}
+
+#[test]
+fn a_script_that_cannot_be_read_stops_the_server() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let missing = dir.path().join("does-not-exist.json");
+    let (code, report) = startup_report(
+        &["--port", "0", "--responses", missing.to_str().unwrap()],
+        Some(dir.path()),
+    );
+    assert_eq!(code, 1, "an unreadable script must stop it, got: {report}");
+    assert!(
+        report.contains("cannot read script"),
+        "the error must name the problem, got: {report}"
+    );
+}
+
+#[test]
+fn a_malformed_script_names_the_file_and_the_error() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = write_script(dir.path(), "broken.json", r#"{"fibonacci": "#);
+    let (code, report) = startup_report(
+        &["--port", "0", "--responses", script.to_str().unwrap()],
+        Some(dir.path()),
+    );
+    assert_eq!(code, 1, "truncated JSON must stop it, got: {report}");
+    assert!(report.contains("not valid JSON"), "got: {report}");
+    assert!(
+        report.contains("broken.json"),
+        "the message must say which file, got: {report}"
+    );
+}
+
+#[test]
+fn a_script_of_the_wrong_shape_is_refused_with_the_shape() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let array = write_script(dir.path(), "array.json", r#"["not", "a", "map"]"#);
+    let (code, report) = startup_report(
+        &["--port", "0", "--responses", array.to_str().unwrap()],
+        Some(dir.path()),
+    );
+    assert_eq!(code, 1, "an array is not a script, got: {report}");
+    assert!(report.contains("expected an object"), "got: {report}");
+
+    let number = write_script(dir.path(), "number.json", r#"{"fibonacci": 42}"#);
+    let (code, report) = startup_report(
+        &["--port", "0", "--responses", number.to_str().unwrap()],
+        Some(dir.path()),
+    );
+    assert_eq!(code, 1, "a non-text answer is not a script, got: {report}");
+    assert!(
+        report.contains("\"fibonacci\"") && report.contains("number"),
+        "the message must name the key and what it held, got: {report}"
+    );
+}
+
+#[test]
+fn the_banner_counts_what_was_actually_read() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = write_script(dir.path(), "two.json", r#"{"hello": "hi", "bash": "ls"}"#);
+    let (_, report) = startup_report(
+        &["--port", "0", "--responses", script.to_str().unwrap()],
+        Some(dir.path()),
+    );
+    assert!(
+        report.contains("2 scripted answers"),
+        "the banner must report the loaded count, got: {report}"
+    );
+    assert!(
+        !report.contains("built-in scenarios only"),
+        "a real script must not be described as built-ins, got: {report}"
+    );
+    // Ordering is part of the contract for a harness: it waits for `listening on`
+    // to learn the port and starts spawning the agent immediately. A load report
+    // printed after that line is a report the harness has not read when it acts.
+    let loaded = report.find("scripted answers").expect("load report");
+    let listening = report.find("listening on").expect("bind announcement");
+    assert!(
+        loaded < listening,
+        "the load report must precede the bind announcement, got: {report}"
+    );
+}
+
+#[test]
+fn naming_no_script_keeps_the_built_in_scenarios_working() {
+    // The other half of the rule: refusing is for a script that was asked for and
+    // failed. A server started with no `--responses` is a documented mode.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (code, report) = startup_report(&["--port", "0"], Some(dir.path()));
+    assert_eq!(
+        code, -1,
+        "with no script named it keeps running, stderr: {report}"
+    );
+    assert!(report.contains("listening on"), "got: {report}");
+    assert!(
+        report.contains("built-in scenarios only"),
+        "and says so, got: {report}"
+    );
+}

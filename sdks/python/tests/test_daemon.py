@@ -28,7 +28,11 @@ from codape_sdk import CodapeSession, DaemonError  # noqa: E402
 
 BIN = os.environ.get("CODAPE_BIN")
 PROVIDER = os.environ.get("CODAPE_STATIC_BIN")
-RESPONSES = str(pathlib.Path(__file__).resolve().parents[2] / "tests" / "responses.json")
+# `parents[3]` is the repository root; the script sits in its `tests/` beside the
+# other E2E fixtures. This resolved to `sdks/tests/` for the life of the file and
+# the runs stayed green, because the provider served built-ins and announced the
+# path as loaded. See `StaticResponses::load`.
+RESPONSES = str(pathlib.Path(__file__).resolve().parents[3] / "tests" / "responses.json")
 
 MOD_JS = (
     "function register(on) {"
@@ -50,6 +54,13 @@ def prerequisites() -> str | None:
             msg = "CODAPE_SDK_REQUIRE_E2E=1 but CODAPE_BIN / CODAPE_STATIC_BIN are missing"
             raise AssertionError(msg)
         return "set CODAPE_BIN and CODAPE_STATIC_BIN"
+    if not os.path.exists(RESPONSES):
+        # Checked here rather than left to the provider: an E2E that silently drops
+        # its script is worse than one that skips, because it still reports passing.
+        msg = f"the scripted answers are missing: {RESPONSES}"
+        if os.environ.get("CODAPE_SDK_REQUIRE_E2E") == "1":
+            raise AssertionError(msg)
+        return msg
     try:
         import websockets.sync.client  # noqa: F401
     except ImportError:
