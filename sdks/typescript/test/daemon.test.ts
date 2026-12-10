@@ -21,7 +21,7 @@ import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import test, { after, before } from 'node:test';
 
-import { CodapeSession, DaemonError } from '../src/index.ts';
+import { CodapeSession, DaemonError, kindOf } from '../src/index.ts';
 import type { DaemonFrame, TurnResult } from '../src/index.ts';
 
 const bin = process.env['CODAPE_BIN'];
@@ -193,11 +193,9 @@ async function writeSurfaceMod(dir: string): Promise<void> {
   );
 }
 
-/** A frame of the kind the SDK narrows on. */
-function kindOf(frame: DaemonFrame): string {
-  const shape = frame as { type?: string; event?: string };
-  return shape.type ?? shape.event ?? 'frame';
-}
+/** The SDK's own discriminator — the test suite uses it rather than a private
+* copy, so a divergence between the two languages is a failed test, not a
+* silently different example. */
 
 function kinds(frames: readonly DaemonFrame[]): string[] {
   return frames.map(kindOf);
