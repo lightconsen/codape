@@ -320,8 +320,10 @@ test(
       await assert.rejects(
         () => CodapeSession.connect({ url: harness.url, token: harness.token, session: id }),
         (error: unknown) =>
+          // The code, not the prose: busy is worth retrying, a bad key is not.
           error instanceof DaemonError &&
-          /busy/.test(error.message),
+          /busy/.test(error.message) &&
+          error.code === 'session_busy',
         'a live session must refuse a second client rather than share it',
       );
 

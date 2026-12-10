@@ -135,15 +135,20 @@
       "type": "object"
     },
     "WsAuthRejected": {
-      "description": "The server's reply to a rejected auth frame.\n\nTyped for the same reason as [`WsAck`], and because the string it replaces\ninterpolated the reason without escaping it. Nothing in the current messages\ncontains a quote, so this is a latent hazard rather than a live bug — but a\nframe built by `format!` is one error-message edit away from invalid JSON.",
+      "description": "The server's reply to a rejected auth frame.\n\nTyped for the same reason as [`WsAck`], and because the string it replaces\ninterpolated the reason without escaping it. Nothing in the current messages\ncontains a quote, so that part was a latent hazard rather than a live bug — but a\nframe built by `format!` is one error-message edit away from invalid JSON.",
       "properties": {
+        "code": {
+          "description": "What the host should do about it, as a stable name ([`AuthFailure::code`]).\n\nWithout it, `session busy` — a reconnect that has to wait or start elsewhere —\narrives as an indistinguishable authentication failure, and the only thing a\nclient can do is match on the prose.",
+          "type": "string"
+        },
         "error": {
-          "description": "Why the connection was refused, in prose a host may show its user.",
+          "description": "Why the connection was refused, in prose a host may show its user.\n\nStable in wording but not meant to be matched on: that is what `code` is for.",
           "type": "string"
         }
       },
       "required": [
-        "error"
+        "error",
+        "code"
       ],
       "type": "object"
     },

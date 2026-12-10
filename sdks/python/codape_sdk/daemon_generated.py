@@ -40,6 +40,7 @@ class WsAuth(TypedDict):
 
 class WsAuthRejected(TypedDict):
     """The server's reply to a rejected auth frame"""
+    code: str
     error: str
 
 class WsEventSessionReady(TypedDict):

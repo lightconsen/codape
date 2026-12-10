@@ -375,8 +375,20 @@ from a frame.
 | `mod_not_answered` | The mod runtime did not answer the press within its hook budget (the worker was busy, or the timeout breaker tripped) |
 
 Authentication failures are not `WsResponse` error frames: the server sends
-`{"error": "..."}` and closes the connection. `invalid API key`, `empty API key`,
-`max sessions reached` and `session busy` arrive that way.
+`{"error": "…", "code": "…"}` and closes the connection. Branch on `code`, not on
+`error` — the prose is for a log, the code is the contract:
+
+| `code` | `error` | What a client should do |
+|---|---|---|
+| `session_busy` | `session busy` | Retry later, or open a session of its own: the id is real and someone else holds it |
+| `unauthorized` | `invalid API key` | Stop; the credential is wrong |
+| `empty_api_key` | `empty API key` | Stop; the client sent no token |
+| `max_sessions` | `max sessions reached` | Back off; the daemon is full |
+| `unconfigured` | `server has no API keys configured; …` | Stop; the operator has to configure it |
+
+Before the code field, all five arrived as one undifferentiated refusal, and an SDK
+could only label it `auth` — which meant reconnecting on a busy session took matching
+English out of an error message.
 
 That reply, and the ack above it, used to be assembled with `format!`, which put them
 outside the schema below — so a host doing the thing the schema exists for, validating

@@ -208,6 +208,7 @@ export class CodapeSession {
           session_id?: string;
           protocol_version?: number;
           error?: string;
+          code?: string;
         };
         if (typeof shape.session_id === 'string') {
           clearTimeout(giveUp);
@@ -217,10 +218,14 @@ export class CodapeSession {
           });
         } else if (typeof shape.error === 'string') {
           // Authentication failures are not error frames: the daemon answers
-          // `{"error": …}` and closes. Surfacing it here is what turns a
-          // `session busy` refusal into a rejected promise instead of a hang.
+          // `{"error": …, "code": …}` and closes. Surfacing it here is what turns a
+          // `session busy` refusal into a rejected promise instead of a hang — and
+          // the code is what a caller branches on, so reconnecting for a busy
+          // session is not written as a substring test on somebody's prose.
+          // A daemon older than the `code` field still lands on `auth`.
           clearTimeout(giveUp);
-          reject(new DaemonError('auth', shape.error));
+          const code = typeof shape.code === 'string' ? shape.code : 'auth';
+          reject(new DaemonError(code, shape.error));
         }
       });
     });

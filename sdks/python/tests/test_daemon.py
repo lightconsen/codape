@@ -244,6 +244,9 @@ class DaemonTest(unittest.TestCase):
         with self.assertRaises(DaemonError) as refused:
             harness.connect(session=session_id)
         self.assertIn("busy", str(refused.exception))
+        # The code, not the prose: a busy session is worth retrying, an
+        # unauthorized one is not, and a host should not have to read English.
+        self.assertEqual(refused.exception.code, "session_busy")
 
         first.close()
         time.sleep(0.3)

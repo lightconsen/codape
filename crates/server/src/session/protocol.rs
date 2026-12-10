@@ -76,12 +76,78 @@ pub struct WsAck {
 ///
 /// Typed for the same reason as [`WsAck`], and because the string it replaces
 /// interpolated the reason without escaping it. Nothing in the current messages
-/// contains a quote, so this is a latent hazard rather than a live bug — but a
+/// contains a quote, so that part was a latent hazard rather than a live bug — but a
 /// frame built by `format!` is one error-message edit away from invalid JSON.
 #[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
 pub struct WsAuthRejected {
     /// Why the connection was refused, in prose a host may show its user.
+    ///
+    /// Stable in wording but not meant to be matched on: that is what `code` is for.
     pub error: String,
+    /// What the host should do about it, as a stable name ([`AuthFailure::code`]).
+    ///
+    /// Without it, `session busy` — a reconnect that has to wait or start elsewhere —
+    /// arrives as an indistinguishable authentication failure, and the only thing a
+    /// client can do is match on the prose.
+    pub code: String,
+}
+
+/// Why a connection was refused before it got a session.
+///
+/// The prose half exists for a person reading a log; the code half exists so a client
+/// can branch without parsing that prose. Keeping them in one string is what made a
+/// retryable condition (`session busy`) indistinguishable from a credential problem.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthFailure {
+    /// The connection asked to take over a live session another client holds.
+    /// Retryable: wait, or start a session of one's own.
+    SessionBusy,
+    /// A token was required and none arrived.
+    EmptyApiKey,
+    /// The token is not one of the server's keys.
+    InvalidApiKey,
+    /// The daemon is at its `max_sessions`.
+    MaxSessions,
+    /// The daemon has no keys configured and anonymous access is not opted into.
+    Unconfigured,
+}
+
+impl AuthFailure {
+    /// The stable name a client branches on, sent beside the message.
+    #[must_use]
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::SessionBusy => "session_busy",
+            Self::EmptyApiKey => "empty_api_key",
+            Self::InvalidApiKey => "unauthorized",
+            Self::MaxSessions => "max_sessions",
+            Self::Unconfigured => "unconfigured",
+        }
+    }
+}
+
+impl std::fmt::Display for AuthFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::SessionBusy => "session busy",
+            Self::EmptyApiKey => "empty API key",
+            Self::InvalidApiKey => "invalid API key",
+            Self::MaxSessions => "max sessions reached",
+            Self::Unconfigured => {
+                "server has no API keys configured; set one, or enable anonymous                  access explicitly for local development"
+            }
+        })
+    }
+}
+
+/// What taking over an existing session can fail with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AttachFailure {
+    /// No such session — or not this token's session. One answer for both, so the
+    /// reply cannot be used to enumerate ids: a session id is not a credential.
+    Unknown,
+    /// The session is live and another connection holds it.
+    Busy,
 }
 
 /// Client → Server request message.
