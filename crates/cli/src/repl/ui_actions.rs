@@ -856,12 +856,30 @@ pub fn spawn_headless_control_reader(
     bus: ConfirmationBus,
     approvals: PermissionSessionApprovals,
     elicitation: Option<(ElicitationBus, ElicitationIds)>,
+    mod_actions: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> tokio::task::JoinHandle<()> {
     use tokio::io::AsyncBufReadExt as _;
 
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            // A button press is not an answer to anything, so it is tried
+            // before the control-response parse rather than after: a press that
+            // found no channel is worth a log line, and one that reaches the
+            // control parser would be dropped as "not a control response" —
+            // which reads like a host bug and is a wiring one.
+            if let Some(id) = codape_events::protocol::ModActionFrame::id_from_line(&line) {
+                if let Some(tx) = mod_actions.as_ref() {
+                    if tx.send(id).is_err() {
+                        tracing::debug!("the turn ended before a mod press could be routed");
+                    }
+                } else {
+                    tracing::debug!(
+                        "a mod_action arrived on stdin with no mod UI channel to route it"
+                    );
+                }
+                continue;
+            }
             // Parse the id once to look up whether this request permitted a
             // session-wide answer; the helper re-parses the same line to
             // apply the mapping.

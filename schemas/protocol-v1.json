@@ -314,6 +314,19 @@
       ],
       "type": "object"
     },
+    "ModActionFrame": {
+      "description": "A host's press of a mod's button, on stdin.\n\n`id` is the button id as the mod named it in `$.ui.button(label, id)`. An id\nno handler is registered for is ignored by the runtime — a host that guesses\npresses nothing — so this frame carries no correlation id and expects no\nanswer.",
+      "properties": {
+        "id": {
+          "description": "The button id the host pressed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "ResultFrame": {
       "additionalProperties": true,
       "description": "The `result` frame: the turn-complete signal.\n\nEmitted exactly once per turn, including when the turn failed. Treat\nreceiving it as the end of the turn.",
@@ -521,6 +534,20 @@
       "properties": {
         "type": {
           "const": "control_response",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/ModActionFrame",
+      "description": "A host's press of a button a mod drew.\n\nUnlike a control response this answers no request: the tree that showed\nthe button arrived earlier as a `system` / `mod_ui` frame, and what the\nactivation returns arrives the same way — as new `mod_ui` and\n`mod_panel` frames, never as a reply to this line. That is why it is its\nown frame type rather than a third `control_request` subtype, which\nwould promise a request the agent is waiting on. It too travels\nhost-to-agent, on stdin, under the `mod_ui` capability.",
+      "properties": {
+        "type": {
+          "const": "mod_action",
           "type": "string"
         }
       },

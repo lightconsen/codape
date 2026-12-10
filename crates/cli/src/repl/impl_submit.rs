@@ -64,6 +64,40 @@ struct ElicitationChannel {
     forwarder: Option<tokio::task::JoinHandle<()>>,
 }
 
+/// The mod UI activation channel: button ids the host pressed, inbound on
+/// stdin and consumed by the turn loop, which is where the sink is.
+///
+/// The activation itself runs blocking (the mod worker answers on a sync
+/// channel with a reply budget), so the loop calls it through
+/// `spawn_blocking`; the tree it returns is framed back out as the same
+/// `mod_ui`/`mod_panel` frames a hook fire produces, not as a reply to the
+/// press — a mod's button has no request id behind it.
+struct ModActionChannel {
+    handle: Option<codape_mods::ModUiHandle>,
+    tx: tokio::sync::mpsc::UnboundedSender<String>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<String>,
+}
+
+impl ModActionChannel {
+    /// Off unless the run reads stdin for control frames *and* a mod runtime
+    /// with a UI handle is installed; the two halves of the `mod_ui`
+    /// capability, which is exactly what the handshake promises together.
+    fn new(enabled: bool, handle: Option<codape_mods::ModUiHandle>) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        Self {
+            handle: enabled.then_some(()).and(handle),
+            tx,
+            rx,
+        }
+    }
+
+    /// The sender the stdin reader forwards presses to, when there is a handle
+    /// behind them.
+    fn sender(&self) -> Option<tokio::sync::mpsc::UnboundedSender<String>> {
+        self.handle.clone().map(|_| self.tx.clone())
+    }
+}
+
 fn spawn_elicitation_channel(enabled: bool) -> ElicitationChannel {
     let bus = if enabled {
         Some(ElicitationBus::new(4))
@@ -93,6 +127,56 @@ fn spawn_elicitation_channel(enabled: bool) -> ElicitationChannel {
 }
 
 impl ReplLoop {
+    /// Write what a mod's activation drew, back onto the protocol stream.
+    ///
+    /// These are the same `mod_ui` and `mod_panel` system frames a hook fire
+    /// produces, so a host has one path for "a mod drew something" no matter
+    /// what caused it. Nothing is echoed for an activation that drew nothing:
+    /// an id with no handler is ignored by the runtime by contract, and a
+    /// host that pressed a live button gets the new tree. A *failed*
+    /// activation does get a frame — the breaker tripping or the worker
+    /// running out of its budget is the host's problem to know about, not
+    /// something to discover by waiting for a repaint that will not come.
+    fn emit_mod_activation(
+        &self,
+        protocol: &mut Option<codape_events::MessageSink<Box<dyn std::io::Write + Send + Sync>>>,
+        session_id: &str,
+        activation: Result<codape_core::ui_protocol::ModUiActivation, String>,
+    ) {
+        let verbose = self.host.options.verbose_tool_input;
+        let events = match activation {
+            Ok(activation) => {
+                let mut events = Vec::new();
+                if !activation.elements.is_empty() {
+                    events.push(codape_core::types::EngineEvent::ModUi(activation.elements));
+                }
+                if !activation.panel_updates.is_empty() {
+                    events.push(codape_core::types::EngineEvent::ModPanel(
+                        activation.panel_updates,
+                    ));
+                }
+                events
+            }
+            Err(error) => {
+                tracing::warn!("a mod did not answer the button press: {error}");
+                vec![codape_core::types::EngineEvent::Notification {
+                    message: format!("the mod did not answer that button: {error}"),
+                }]
+            }
+        };
+        for event in events {
+            let Some(frame) = protocol_frame(&event, session_id, verbose) else {
+                continue;
+            };
+            let Some(sink) = protocol.as_mut() else {
+                continue;
+            };
+            if let Err(error) = sink.emit(&frame) {
+                tracing::warn!("could not write a mod UI update: {error}");
+            }
+        }
+    }
+
     pub(super) async fn submit_prompt(&mut self, prompt: &str, headless_mode: bool) -> String {
         let (elicit_tx, mut elicit_rx) =
             tokio::sync::mpsc::channel::<codape_tools::ElicitRequest>(4);
@@ -141,6 +225,12 @@ impl ReplLoop {
             rx: mut elicitation_rx,
             forwarder: mut elicitation_forwarder,
         } = spawn_elicitation_channel(self.host.permissions.headless_control && protocol.is_some());
+        // Mod UI presses ride the same stdin reader as approvals and answers.
+        // The handle was installed by the config load, before the handshake
+        // advertised the capability, so what the host was promised here is what
+        // this turn can actually do.
+        let mut mod_actions = ModActionChannel::new(perm_enabled, self.mod_ui.ui_handle.clone());
+        let mod_ui_handle = mod_actions.handle.clone();
         let mut permission_reader = permission_bus.as_ref().map(|bus| {
             let elicitation = elicitation_bus
                 .as_ref()
@@ -149,6 +239,7 @@ impl ReplLoop {
                 bus.clone(),
                 std::sync::Arc::clone(&permission_approvals),
                 elicitation,
+                mod_actions.sender(),
             )
         });
 
@@ -371,6 +462,22 @@ impl ReplLoop {
                         tracing::warn!("could not write an elicitation request: {error}");
                     }
                 }
+            }
+            Some(pressed) = mod_actions.rx.recv() => {
+                // A press reaches here only while this loop runs, which is
+                // while a turn runs: between turns nothing reads stdin, and a
+                // host that presses after the final `result` is racing the
+                // process exiting.
+                let Some(handle) = mod_ui_handle.clone() else {
+                    continue;
+                };
+                // Blocking by construction: the mod worker answers on a sync
+                // channel within a reply budget, which is why the terminal runs
+                // it off its own loop too.
+                let activation = tokio::task::spawn_blocking(move || handle.activate(&pressed))
+                    .await
+                    .unwrap_or_else(|error| Err(error.to_string()));
+                self.emit_mod_activation(&mut protocol, &session_id, activation);
             }
             received = engine_rx.recv() => {
                 let Some(handoff) = received else {
