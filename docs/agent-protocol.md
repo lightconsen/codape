@@ -29,6 +29,7 @@ host can parse it before it has any typed model of the rest of the stream.
 |---|---|
 | `stream_events` | raw model-API events arrive as `stream_event` frames |
 | `can_use_tool` | tool approvals are asked with `control_request` frames on stdout and answered with `control_response` frames on stdin |
+| `elicitation` | the agent's clarification questions are asked with `control_request` frames (subtype `elicitation`) and answered with `control_response` frames carrying the selections |
 | `tool_input_in_stream` | `tool_use` frames carry the tool's own input, not a summary (`--verbose-tool-input`) |
 
 A host branches on the capability keys, not on the version alone, and not on
@@ -108,6 +109,32 @@ The host answers on stdin, echoing `request_id`:
 {"type":"control_response","response":{"subtype":"success","request_id":"r7",
  "response":{"behavior":"allow_session","message":""}}}
 ```
+
+## Elicitations (`elicitation`)
+
+When the agent finishes an answer with a short question, it can ask the host
+to resolve it before the turn closes. The request travels on the same channel
+as approvals, under a second subtype:
+
+```json
+{"type":"control_request","request_id":"elic_1",
+ "request":{"subtype":"elicitation","questions":[
+   {"question":"Which option should I use?","header":"Query",
+    "options":[{"label":"Continue","description":""}],"multi_select":false}]}}
+```
+
+The host answers by echoing `request_id`:
+
+```json
+{"type":"control_response","response":{"subtype":"success","request_id":"elic_1",
+ "response":{"behavior":"respond","message":"",
+             "elicitation":{"answers":[{"header":"Query","selected":["Continue"]}]}}}}
+```
+
+`behavior` is `respond` (with `elicitation.answers`, one per `header`) or
+`cancel` (the host declines; the turn proceeds with the question unanswered).
+Like approvals there is no answer timeout — but a host that closes stdin
+before answering leaves the engine waiting.
 
 `behavior` is `allow`, `allow_session`, or `deny`. A host that cannot answer
 uses `{"subtype":"error","request_id":"r7","error":"..."}`; the agent fails

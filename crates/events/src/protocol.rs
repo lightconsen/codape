@@ -82,6 +82,8 @@ pub mod result_subtype {
 
 /// Subtype of a [`ControlRequestFrame`] that asks whether a tool may run.
 pub const CAN_USE_TOOL_SUBTYPE: &str = "can_use_tool";
+/// Subtype of an elicitation request (the agent asks the host a question).
+pub const ELICITATION_SUBTYPE: &str = "elicitation";
 /// Subtype of a successful [`ControlResponseFrame`].
 pub const CONTROL_SUCCESS_SUBTYPE: &str = "success";
 /// Subtype of a failed [`ControlResponseFrame`].
@@ -94,6 +96,10 @@ pub const CONTROL_BEHAVIOR_ALLOW: &str = "allow";
 pub const CONTROL_BEHAVIOR_ALLOW_SESSION: &str = "allow_session";
 /// Behavior value in a [`ControlResponseBody`] that refuses the tool call.
 pub const CONTROL_BEHAVIOR_DENY: &str = "deny";
+/// Behavior value answering an elicitation with selections/text.
+pub const CONTROL_BEHAVIOR_RESPOND: &str = "respond";
+/// Behavior value cancelling an elicitation.
+pub const CONTROL_BEHAVIOR_CANCEL: &str = "cancel";
 
 /// The version of the line-delimited protocol described by this module.
 ///
@@ -113,6 +119,9 @@ pub mod capability {
     /// The agent asks for tool approvals with `control_request` frames on
     /// stdout and reads `control_response` frames from stdin.
     pub const CAN_USE_TOOL: &str = "can_use_tool";
+    /// The agent asks interactive questions with `control_request` elicitation
+    /// frames and reads the answers from `control_response` frames on stdin.
+    pub const ELICITATION: &str = "elicitation";
     /// The agent forwards raw model-API events as `stream_event` frames.
     pub const STREAM_EVENTS: &str = "stream_events";
     /// `tool_use` blocks carry the tool's own input, not just a summary.
@@ -432,15 +441,54 @@ pub struct ControlRequestFrame {
     /// Correlates the answer with this request. The agent generates it; the
     /// host must echo it on the response.
     pub request_id: String,
-    /// The request body. Only `can_use_tool` is defined today.
-    pub request: CanUseToolRequest,
+    /// The request body: a tool approval or an elicitation question.
+    pub request: ControlRequestBody,
+}
+
+/// The body of a [`ControlRequestFrame`], tagged by `subtype`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "subtype", rename_all = "snake_case")]
+pub enum ControlRequestBody {
+    /// A tool approval request (`can_use_tool`).
+    CanUseTool(CanUseToolRequest),
+    /// An interactive question (`elicitation`).
+    Elicitation(ElicitationRequest),
+}
+
+/// The `elicitation` body of a [`ControlRequestFrame`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationRequest {
+    /// The questions to put to the host.
+    pub questions: Vec<ElicitationQuestion>,
+}
+
+/// One elicitation question, as it crosses the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationQuestion {
+    /// The question text.
+    pub question: String,
+    /// A short stable label correlating the answer with this question.
+    pub header: String,
+    /// The offered choices.
+    pub options: Vec<ElicitationOption>,
+    /// Whether more than one option may be selected.
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+/// One offered choice in an elicitation question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationOption {
+    /// The choice label.
+    pub label: String,
+    /// A longer description of the choice.
+    #[serde(default)]
+    pub description: String,
 }
 
 /// The `can_use_tool` body of a [`ControlRequestFrame`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CanUseToolRequest {
-    /// Always [`CAN_USE_TOOL_SUBTYPE`] for a tool approval.
-    pub subtype: String,
     /// Name of the tool that wants to run.
     pub tool_name: String,
     /// The tool's input, exactly as the model produced it.
@@ -465,13 +513,39 @@ impl ControlRequestFrame {
     ) -> Self {
         Self {
             request_id: request_id.into(),
-            request: CanUseToolRequest {
-                subtype: CAN_USE_TOOL_SUBTYPE.into(),
+            request: ControlRequestBody::CanUseTool(CanUseToolRequest {
                 tool_name: tool_name.into(),
                 input,
                 reason: reason.into(),
                 allow_session,
-            },
+            }),
+        }
+    }
+
+    /// Build an `elicitation` request carrying the questions to put to the host.
+    #[must_use]
+    pub fn elicitation(request_id: impl Into<String>, questions: Vec<ElicitationQuestion>) -> Self {
+        Self {
+            request_id: request_id.into(),
+            request: ControlRequestBody::Elicitation(ElicitationRequest { questions }),
+        }
+    }
+
+    /// The `can_use_tool` body, if this request is a tool approval.
+    #[must_use]
+    pub const fn as_can_use_tool(&self) -> Option<&CanUseToolRequest> {
+        match &self.request {
+            ControlRequestBody::CanUseTool(body) => Some(body),
+            ControlRequestBody::Elicitation(_) => None,
+        }
+    }
+
+    /// The `elicitation` body, if this request is a question.
+    #[must_use]
+    pub const fn as_elicitation(&self) -> Option<&ElicitationRequest> {
+        match &self.request {
+            ControlRequestBody::Elicitation(body) => Some(body),
+            ControlRequestBody::CanUseTool(_) => None,
         }
     }
 
@@ -490,17 +564,28 @@ impl ControlRequestFrame {
     pub fn parse_line(line: &str) -> Result<Self, ControlFrameError> {
         let message: ProtocolMessage = serde_json::from_str(line)?;
         match message {
-            ProtocolMessage::ControlRequest(frame) => {
-                if frame.request.subtype != CAN_USE_TOOL_SUBTYPE {
-                    return Err(ControlFrameError::UnexpectedSubtype(frame.request.subtype));
-                }
-                Ok(frame)
-            }
+            ProtocolMessage::ControlRequest(frame) => Ok(frame),
             other => Err(ControlFrameError::WrongType {
                 expected: "control_request",
                 actual: other.kind(),
             }),
         }
+    }
+
+    /// Parse a line and require it to be a `can_use_tool` request.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlFrameError`] for malformed JSON, a different frame type, or an
+    /// elicitation request rather than a tool approval.
+    pub fn parse_can_use_tool_line(line: &str) -> Result<Self, ControlFrameError> {
+        let frame = Self::parse_line(line)?;
+        if frame.as_can_use_tool().is_none() {
+            return Err(ControlFrameError::UnexpectedSubtype(
+                ELICITATION_SUBTYPE.to_string(),
+            ));
+        }
+        Ok(frame)
     }
 }
 
@@ -544,6 +629,29 @@ pub struct ControlResponseBody {
     /// the rest of the session rather than just this call.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_session: bool,
+    /// The elicitation answers, present only for an elicitation response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elicitation: Option<ElicitationAnswers>,
+}
+
+/// The answers to an elicitation, carried by a `respond` control response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationAnswers {
+    /// One answer per question, correlated by `header`.
+    pub answers: Vec<ElicitationAnswer>,
+}
+
+/// One question's answer in an [`ElicitationAnswers`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationAnswer {
+    /// The question header this answers.
+    pub header: String,
+    /// The selected option labels.
+    #[serde(default)]
+    pub selected: Vec<String>,
+    /// Free-text answer, when the host typed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_text: Option<String>,
 }
 
 /// The decision carried by a [`ControlResponseFrame`].
@@ -575,6 +683,7 @@ impl ControlResponseFrame {
                     behavior: behavior.into(),
                     message: message.into(),
                     allow_session: false,
+                    elicitation: None,
                 }),
                 error: None,
             },
@@ -613,6 +722,61 @@ impl ControlResponseFrame {
             body.allow_session = allow_session;
         }
         self
+    }
+
+    /// Answer an elicitation with the host's selections/text.
+    #[must_use]
+    pub fn elicitation_respond(request_id: impl Into<String>, answers: ElicitationAnswers) -> Self {
+        Self {
+            response: ControlResponseEnvelope {
+                subtype: CONTROL_SUCCESS_SUBTYPE.into(),
+                request_id: request_id.into(),
+                response: Some(ControlResponseBody {
+                    behavior: CONTROL_BEHAVIOR_RESPOND.into(),
+                    message: String::new(),
+                    allow_session: false,
+                    elicitation: Some(answers),
+                }),
+                error: None,
+            },
+        }
+    }
+
+    /// Cancel an elicitation (the host declines to answer).
+    #[must_use]
+    pub fn elicitation_cancel(request_id: impl Into<String>) -> Self {
+        Self {
+            response: ControlResponseEnvelope {
+                subtype: CONTROL_SUCCESS_SUBTYPE.into(),
+                request_id: request_id.into(),
+                response: Some(ControlResponseBody {
+                    behavior: CONTROL_BEHAVIOR_CANCEL.into(),
+                    message: String::new(),
+                    allow_session: false,
+                    elicitation: None,
+                }),
+                error: None,
+            },
+        }
+    }
+
+    /// The elicitation answers, if this is a `respond` elicitation response.
+    #[must_use]
+    pub fn elicitation_answers(&self) -> Option<&ElicitationAnswers> {
+        self.response
+            .response
+            .as_ref()
+            .filter(|body| body.behavior == CONTROL_BEHAVIOR_RESPOND)
+            .and_then(|body| body.elicitation.as_ref())
+    }
+
+    /// Whether this is an elicitation cancellation.
+    #[must_use]
+    pub fn is_elicitation_cancel(&self) -> bool {
+        self.response
+            .response
+            .as_ref()
+            .is_some_and(|body| body.behavior == CONTROL_BEHAVIOR_CANCEL)
     }
 
     /// Serialize as exactly one line, including the `type` discriminant.
@@ -693,7 +857,9 @@ impl ControlResponseFrame {
                 Some(body)
                     if body.behavior == CONTROL_BEHAVIOR_ALLOW
                         || body.behavior == CONTROL_BEHAVIOR_ALLOW_SESSION
-                        || body.behavior == CONTROL_BEHAVIOR_DENY =>
+                        || body.behavior == CONTROL_BEHAVIOR_DENY
+                        || body.behavior == CONTROL_BEHAVIOR_RESPOND
+                        || body.behavior == CONTROL_BEHAVIOR_CANCEL =>
                 {
                     Ok(())
                 }
@@ -1339,6 +1505,96 @@ mod tests {
     }
 
     #[test]
+    fn an_elicitation_request_roundtrips_with_its_questions() {
+        let frame = ControlRequestFrame::elicitation(
+            "elic_1",
+            vec![ElicitationQuestion {
+                question: "Which database?".into(),
+                header: "db".into(),
+                options: vec![
+                    ElicitationOption {
+                        label: "Postgres".into(),
+                        description: "relational".into(),
+                    },
+                    ElicitationOption {
+                        label: "SQLite".into(),
+                        description: String::new(),
+                    },
+                ],
+                multi_select: false,
+            }],
+        );
+        let line = frame.to_line();
+        let value: Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(value["type"], "control_request");
+        assert_eq!(value["request"]["subtype"], "elicitation");
+        assert_eq!(value["request"]["questions"][0]["header"], "db");
+        let decoded = ControlRequestFrame::parse_line(line.trim_end()).unwrap();
+        assert_eq!(decoded, frame);
+        assert!(decoded.as_elicitation().is_some());
+        assert!(decoded.as_can_use_tool().is_none());
+    }
+
+    #[test]
+    fn an_elicitation_response_roundtrips_with_its_answers() {
+        let frame = ControlResponseFrame::elicitation_respond(
+            "elic_1",
+            ElicitationAnswers {
+                answers: vec![ElicitationAnswer {
+                    header: "db".into(),
+                    selected: vec!["Postgres".into()],
+                    other_text: None,
+                }],
+            },
+        );
+        let line = frame.to_line();
+        let decoded = ControlResponseFrame::parse_line(line.trim_end()).unwrap();
+        assert_eq!(decoded, frame);
+        let answers = decoded
+            .elicitation_answers()
+            .expect("respond carries answers");
+        assert_eq!(answers.answers[0].selected, vec!["Postgres".to_string()]);
+        assert!(!decoded.is_elicitation_cancel());
+
+        let cancel = ControlResponseFrame::elicitation_cancel("elic_1");
+        let cancel_line = cancel.to_line();
+        let decoded_cancel = ControlResponseFrame::parse_line(cancel_line.trim_end()).unwrap();
+        assert!(decoded_cancel.is_elicitation_cancel());
+        assert!(decoded_cancel.elicitation_answers().is_none());
+    }
+
+    /// The v1 additive guarantee: a `can_use_tool` request and response serialize
+    /// exactly as they did before elicitation existed.
+    #[test]
+    fn can_use_tool_frames_are_byte_stable() {
+        let request = ControlRequestFrame::can_use_tool(
+            "perm_1",
+            "bash",
+            serde_json::json!({"command": "ls"}),
+            "list files",
+            true,
+        );
+        let request_json: Value = serde_json::from_str(request.to_line().trim_end()).unwrap();
+        assert_eq!(request_json["request"]["subtype"], "can_use_tool");
+        assert_eq!(request_json["request"]["tool_name"], "bash");
+        assert!(request_json["request"].get("elicitation").is_none());
+        assert!(request_json["request"].get("questions").is_none());
+
+        let response = ControlResponseFrame::allow("perm_1", "ok");
+        let response_json: Value = serde_json::from_str(response.to_line().trim_end()).unwrap();
+        assert_eq!(response_json["response"]["response"]["behavior"], "allow");
+        assert!(
+            response_json["response"]["response"]
+                .get("elicitation")
+                .is_none()
+        );
+
+        // The permission reader still rejects an elicitation request.
+        let elic = ControlRequestFrame::elicitation("elic_1", vec![]).to_line();
+        assert!(ControlRequestFrame::parse_can_use_tool_line(elic.trim_end()).is_err());
+    }
+
+    #[test]
     fn the_handshake_init_precedes_every_content_frame() {
         let handshake = Handshake {
             session_id: "s1".into(),
@@ -1587,12 +1843,13 @@ mod tests {
                 .is_err()
         );
 
-        // Unknown request subtype.
+        // Unknown request subtype: the tagged enum has no such variant, so the
+        // line fails deserialization (still rejected, now at the serde layer).
         assert!(matches!(
             ControlRequestFrame::parse_line(
                 r#"{"type":"control_request","request_id":"r","request":{"subtype":"other","tool_name":"Bash","input":{}}}"#
             ),
-            Err(ControlFrameError::UnexpectedSubtype(_))
+            Err(ControlFrameError::Json(_))
         ));
 
         // A success response with no decision.

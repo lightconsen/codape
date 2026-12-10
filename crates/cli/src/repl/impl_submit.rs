@@ -6,12 +6,91 @@
 
 use super::SessionHost;
 use super::{
-    ConfirmationBus, ConfirmationRequest, EngineEvent, HashMap, HeadlessTurnGuard,
+    ConfirmationBus, ConfirmationRequest, ElicitationIds, EngineEvent, HashMap, HeadlessTurnGuard,
     PermissionSessionApprovals, QueryEngine, ReplLoop, Result, TerminalReason, append_mod_ui_block,
     attach_timing_to_frame, attach_usage_to_frame, permission_request_args, prompts,
     protocol_frame, spawn_headless_control_reader, unfinished_result_frame, wait_for_sigterm,
     write_interrupted_result,
 };
+use codape_core::elicitation::BusElicitationHandler;
+use codape_core::elicitation_bus::ElicitationBus;
+
+/// The permission control channel's moving parts, built together so the turn
+/// method stays within its line budget. `bus` is `None` when the host did not
+/// ask for the protocol; the forwarder then never runs.
+struct PermissionChannel {
+    bus: Option<ConfirmationBus>,
+    approvals: PermissionSessionApprovals,
+    rx: tokio::sync::mpsc::UnboundedReceiver<ConfirmationRequest>,
+    forwarder: Option<tokio::task::JoinHandle<()>>,
+}
+
+fn spawn_permission_channel(host: &mut SessionHost, enabled: bool) -> PermissionChannel {
+    let bus = if enabled {
+        let bus = ConfirmationBus::new(16);
+        host.permissions.confirmation_bus = Some(bus.clone());
+        Some(bus)
+    } else {
+        None
+    };
+    let approvals: PermissionSessionApprovals =
+        std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<ConfirmationRequest>();
+    let forwarder = bus.as_ref().map(|bus| {
+        let bus = bus.clone();
+        tokio::spawn(async move {
+            while let Some(request) = bus.next_request().await {
+                if tx.send(request).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    PermissionChannel {
+        bus,
+        approvals,
+        rx,
+        forwarder,
+    }
+}
+
+/// The elicitation control channel's moving parts, spawned together so the
+/// turn method stays within its line budget. `bus` is `None` when the host did
+/// not ask for the protocol; the forwarder then never runs.
+struct ElicitationChannel {
+    bus: Option<ElicitationBus>,
+    ids: ElicitationIds,
+    rx: tokio::sync::mpsc::UnboundedReceiver<codape_core::elicitation_bus::ElicitationRequest>,
+    forwarder: Option<tokio::task::JoinHandle<()>>,
+}
+
+fn spawn_elicitation_channel(enabled: bool) -> ElicitationChannel {
+    let bus = if enabled {
+        Some(ElicitationBus::new(4))
+    } else {
+        None
+    };
+    let ids: ElicitationIds =
+        std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashSet::new()));
+    let (tx, rx) =
+        tokio::sync::mpsc::unbounded_channel::<codape_core::elicitation_bus::ElicitationRequest>();
+    let forwarder = bus.as_ref().map(|bus| {
+        let bus = bus.clone();
+        tokio::spawn(async move {
+            while let Some(request) = bus.next_request().await {
+                if tx.send(request).is_err() {
+                    break;
+                }
+            }
+        })
+    });
+    ElicitationChannel {
+        bus,
+        ids,
+        rx,
+        forwarder,
+    }
+}
 
 impl ReplLoop {
     pub(super) async fn submit_prompt(&mut self, prompt: &str, headless_mode: bool) -> String {
@@ -44,29 +123,33 @@ impl ReplLoop {
         // is deliberate: a timeout would turn a slow person into a silent
         // denial. Turn shutdown and process exit drop the pending responders
         // with the bus.
-        let permission_bus = if self.host.permissions.headless_control && protocol.is_some() {
-            let bus = ConfirmationBus::new(16);
-            self.host.permissions.confirmation_bus = Some(bus.clone());
-            Some(bus)
-        } else {
-            None
-        };
-        let permission_approvals: PermissionSessionApprovals =
-            std::sync::Arc::new(std::sync::Mutex::new(HashMap::new()));
-        let (permission_tx, mut permission_rx) =
-            tokio::sync::mpsc::unbounded_channel::<ConfirmationRequest>();
-        let mut permission_forwarder = permission_bus.as_ref().map(|bus| {
-            let bus = bus.clone();
-            tokio::spawn(async move {
-                while let Some(request) = bus.next_request().await {
-                    if permission_tx.send(request).is_err() {
-                        break;
-                    }
-                }
-            })
-        });
+        let perm_enabled = self.host.permissions.headless_control && protocol.is_some();
+        let PermissionChannel {
+            bus: permission_bus,
+            approvals: permission_approvals,
+            rx: mut permission_rx,
+            forwarder: mut permission_forwarder,
+        } = spawn_permission_channel(&mut self.host, perm_enabled);
+        // The elicitation control channel mirrors the permission one: the
+        // engine's elicitation handler puts questions on this bus, a forwarder
+        // frames them as `control_request` elicitation, and the shared stdin
+        // reader routes the answer back. Only wired when the host asked for the
+        // protocol and can answer.
+        let ElicitationChannel {
+            bus: elicitation_bus,
+            ids: elicitation_ids,
+            rx: mut elicitation_rx,
+            forwarder: mut elicitation_forwarder,
+        } = spawn_elicitation_channel(self.host.permissions.headless_control && protocol.is_some());
         let mut permission_reader = permission_bus.as_ref().map(|bus| {
-            spawn_headless_control_reader(bus.clone(), std::sync::Arc::clone(&permission_approvals))
+            let elicitation = elicitation_bus
+                .as_ref()
+                .map(|b| (b.clone(), std::sync::Arc::clone(&elicitation_ids)));
+            spawn_headless_control_reader(
+                bus.clone(),
+                std::sync::Arc::clone(&permission_approvals),
+                elicitation,
+            )
         });
 
         let turn_started = std::time::Instant::now();
@@ -74,7 +157,10 @@ impl ReplLoop {
         // the turn as it happens instead of all at once when it is over.
         let mut live_events = self.host.session.event_rx.take();
 
-        let options = self.host.build_submit_options();
+        let mut options = self.host.build_submit_options();
+        // The heuristic is off by default (the TUI handler writes stderr);
+        // with the bus handler the question is a `control_request` instead.
+        options.handle_elicitation = elicitation_bus.is_some();
         let mut engine = self.host.session.engine.take().unwrap();
         // Where this turn starts counting. `current_turn` is cumulative across
         // the session, so the turns this call consumed is the difference after
@@ -106,6 +192,9 @@ impl ReplLoop {
         // tool call sees the bus.
         if let Some(bus) = permission_bus.as_ref() {
             engine.set_confirmation_bus(bus.clone());
+        }
+        if let Some(bus) = elicitation_bus.as_ref() {
+            engine.set_elicitation_handler(Box::new(BusElicitationHandler::new(bus.clone())));
         }
         let prompt_owned = prompt.to_string();
         // A `--print` turn owns its one closing frame. The process-wide SIGTERM
@@ -248,6 +337,41 @@ impl ReplLoop {
                     }
                 }
             }
+            Some(request) = elicitation_rx.recv(), if elicitation_forwarder.is_some() => {
+                // Record the id so the shared stdin reader routes the answer to
+                // the elicitation bus rather than the confirmation bus.
+                if let Ok(mut ids) = elicitation_ids.lock() {
+                    ids.insert(request.id.clone());
+                }
+                if let Some(sink) = protocol.as_mut() {
+                    let questions = request
+                        .questions
+                        .iter()
+                        .map(|q| codape_events::protocol::ElicitationQuestion {
+                            question: q.question.clone(),
+                            header: q.header.clone(),
+                            options: q
+                                .options
+                                .iter()
+                                .map(|o| codape_events::protocol::ElicitationOption {
+                                    label: o.label.clone(),
+                                    description: o.description.clone(),
+                                })
+                                .collect(),
+                            multi_select: q.multi_select,
+                        })
+                        .collect();
+                    let frame = codape_events::protocol::ControlRequestFrame::elicitation(
+                        request.id.clone(),
+                        questions,
+                    );
+                    if let Err(error) =
+                        sink.emit(&codape_events::ProtocolMessage::ControlRequest(frame))
+                    {
+                        tracing::warn!("could not write an elicitation request: {error}");
+                    }
+                }
+            }
             received = engine_rx.recv() => {
                 let Some(handoff) = received else {
                     // The task is gone and took the engine with it. Say so
@@ -257,6 +381,12 @@ impl ReplLoop {
                     }
                     if let Some(handle) = permission_reader.take() {
                         handle.abort();
+                    }
+                    if let Some(handle) = elicitation_forwarder.take() {
+                        handle.abort();
+                    }
+                    if let Some(bus) = elicitation_bus.as_ref() {
+                        bus.abandon_all().await;
                     }
                     if permission_bus.is_some() {
                         self.host.permissions.confirmation_bus = None;
@@ -301,6 +431,12 @@ impl ReplLoop {
         }
         if let Some(handle) = permission_reader.take() {
             handle.abort();
+        }
+        if let Some(handle) = elicitation_forwarder.take() {
+            handle.abort();
+        }
+        if let Some(bus) = elicitation_bus.as_ref() {
+            bus.abandon_all().await;
         }
         // The bus belonged to this turn. Leave it installed and a later turn
         // without the control channel would ask a host that is no longer

@@ -437,6 +437,10 @@ fn resolve_text_response(prompt: &str, responses: &StaticResponses) -> String {
         .join(" ")
     } else if p.contains("ask a question") || p.contains("ask question") {
         "Which approach would you prefer?".into()
+    } else if p.contains("elicit a choice") {
+        // A short question ending in '?' triggers the engine's elicitation
+        // heuristic, which the stream-json control channel carries to the host.
+        "Which option do you want?".into()
     } else if p.contains("fibonacci") {
         responses.resolve(
             "fibonacci",
@@ -933,6 +937,20 @@ enum Tool {
 #[allow(clippy::too_many_lines)]
 fn select_tools(prompt: &str) -> Vec<Tool> {
     let p = prompt.to_lowercase();
+
+    // The elicitation E2E wants a pure text question, no tool: an empty tool
+    // list lets the model answer with the question that triggers the engine's
+    // elicitation heuristic.
+    if p.contains("elicit a choice") {
+        return vec![];
+    }
+
+    // The elicitation E2E wants a pure text question, no tool: an empty tool
+    // list lets the model answer with the question that triggers the engine's
+    // elicitation heuristic.
+    if p.contains("elicit a choice") {
+        return vec![];
+    }
 
     if p.contains("benchmark user change preservation") {
         vec![Tool::Write {

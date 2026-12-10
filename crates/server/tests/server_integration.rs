@@ -110,6 +110,7 @@ async fn start_server_recording_handles(
                 engine,
                 events: rx,
                 confirmations: None,
+                elicitation: None,
             }
         }),
     )
@@ -226,6 +227,7 @@ async fn start_server_with(config: ServerConfig, answer: Option<&'static str>) -
                 engine,
                 events: rx,
                 confirmations: None,
+                elicitation: None,
             }
         }) as codape_session::engine_factory::EngineFactory
     });
@@ -564,6 +566,7 @@ async fn a_session_reuses_its_history_and_a_new_session_starts_clean() {
             engine,
             events: rx,
             confirmations: None,
+            elicitation: None,
         }
     });
     let addr = start_server_with_factory(config, factory).await;
@@ -1328,6 +1331,7 @@ async fn start_server_with_prompts() -> (SocketAddr, std::sync::Arc<std::sync::M
             engine,
             events: rx,
             confirmations: Some(bus),
+            elicitation: None,
         }
     });
     let config = ServerConfig {
@@ -1501,4 +1505,213 @@ async fn disconnecting_with_a_prompt_open_does_not_strand_the_bus() {
     // The server's connection task has to observe the close and run its
     // cleanup before the assertion below is meaningful.
     tokio::time::sleep(Duration::from_millis(200)).await;
+}
+
+/// A model that asks a short question on the first call — enough for the
+/// engine's elicitation heuristic — and answers after the clarified re-ask.
+struct ElicitThenAnswerModel {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl codape_core::api_client::ApiClient for ElicitThenAnswerModel {
+    fn clone_box(&self) -> Box<dyn codape_core::api_client::ApiClient> {
+        Box::new(Self {
+            calls: std::sync::Arc::clone(&self.calls),
+        })
+    }
+
+    async fn create_message(
+        &self,
+        _system: &str,
+        _messages: &[serde_json::Value],
+        _model: &codape_core::types::ModelId,
+        _max_tokens: u32,
+        _tools: &[codape_core::tool_executor::ToolInfo],
+    ) -> Result<codape_core::api_client::ApiResponse, codape_core::api_client::ApiError> {
+        let turn = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let content = if turn == 0 {
+            "Which option should I use?".to_string()
+        } else {
+            "Chosen and done.".to_string()
+        };
+        Ok(codape_core::api_client::ApiResponse {
+            content,
+            tool_calls: Vec::new(),
+            usage: codape_core::types::UsageSummary::default(),
+            stop_reason: "end_turn".into(),
+            thinking: None,
+            server_blocks: Vec::new(),
+        })
+    }
+
+    async fn create_message_streaming(
+        &self,
+        system: &str,
+        messages: &[serde_json::Value],
+        model: &codape_core::types::ModelId,
+        max_tokens: u32,
+        tools: &[codape_core::tool_executor::ToolInfo],
+    ) -> std::pin::Pin<
+        Box<dyn futures::Stream<Item = codape_core::api_client::StreamEvent> + Send + 'static>,
+    > {
+        let response = self
+            .create_message(system, messages, model, max_tokens, tools)
+            .await
+            .expect("the elicitation model answers");
+        let mut events = vec![codape_core::api_client::StreamEvent::TextDelta(
+            response.content,
+        )];
+        events.push(codape_core::api_client::StreamEvent::StopReason(
+            response.stop_reason,
+        ));
+        events.push(codape_core::api_client::StreamEvent::StreamEnd);
+        Box::pin(futures::stream::iter(events))
+    }
+}
+
+/// Start a server whose session has an elicitation bus wired to the engine.
+async fn start_server_with_elicitation() -> SocketAddr {
+    let factory: codape_session::engine_factory::EngineFactory = std::sync::Arc::new(move || {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let bus = codape_core::elicitation_bus::ElicitationBus::new(4);
+        let mut engine = codape_core::engine::QueryEngine::new(
+            Box::new(ElicitThenAnswerModel {
+                calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            }),
+            codape_core::types::ModelId::sonnet(),
+            codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
+            codape_core::permission_engine::PermissionEngine::new(
+                codape_core::permissions::PermissionChecker::new(
+                    codape_core::permissions::PermissionMode::Default,
+                ),
+            ),
+            tx,
+        );
+        engine.set_elicitation_handler(Box::new(
+            codape_core::elicitation::BusElicitationHandler::new(bus.clone()),
+        ));
+        codape_session::engine_factory::SessionEngineParts {
+            engine,
+            events: rx,
+            confirmations: None,
+            elicitation: Some(bus),
+        }
+    });
+    let config = ServerConfig {
+        valid_keys: vec!["key".into()],
+        idle_timeout: Duration::from_secs(3600),
+        max_sessions: 10,
+        rate_limit_per_minute: 100,
+        health_port: None,
+        persist_path: None,
+        allow_anonymous: false,
+    };
+    start_server_with_factory(config, factory).await
+}
+
+#[tokio::test]
+async fn an_elicitation_prompt_round_trips_over_the_websocket() {
+    let addr = start_server_with_elicitation().await;
+    let mut ws = ws_connect(addr).await;
+    ws_auth(&mut ws, "key").await;
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "q1", "type": "query", "content": "pick something"}),
+    )
+    .await;
+
+    let mut request_id = String::new();
+    for _ in 0..20 {
+        let text = ws_recv_text(&mut ws).await;
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        if frame["type"] == "elicitation_request" {
+            request_id = frame["request_id"].as_str().unwrap().to_string();
+            assert_eq!(
+                frame["questions"][0]["question"], "Which option should I use?",
+                "the elicitation must carry the engine's question: {frame}"
+            );
+            break;
+        }
+        assert_ne!(
+            frame["type"], "query_done",
+            "the turn closed without eliciting: {frame}"
+        );
+    }
+    assert!(!request_id.is_empty(), "no elicitation_request arrived");
+
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({
+            "id": request_id,
+            "type": "elicitation_response",
+            "selected": ["Option A"],
+            "cancel": false,
+        }),
+    )
+    .await;
+
+    loop {
+        let text = ws_recv_text(&mut ws).await;
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_ne!(
+            frame["type"], "elicitation_request",
+            "the model answers once re-asked; a second prompt is wrong: {frame}"
+        );
+        if frame["type"] == "query_done" {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_cancelled_elicitation_ends_the_turn() {
+    let addr = start_server_with_elicitation().await;
+    let mut ws = ws_connect(addr).await;
+    ws_auth(&mut ws, "key").await;
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "q1", "type": "query", "content": "pick something"}),
+    )
+    .await;
+
+    let mut request_id = String::new();
+    for _ in 0..20 {
+        let text = ws_recv_text(&mut ws).await;
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        if frame["type"] == "elicitation_request" {
+            request_id = frame["request_id"].as_str().unwrap().to_string();
+            break;
+        }
+        assert_ne!(
+            frame["type"], "query_done",
+            "closed without eliciting: {frame}"
+        );
+    }
+    assert!(!request_id.is_empty(), "no elicitation_request arrived");
+
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({
+            "id": request_id,
+            "type": "elicitation_response",
+            "selected": [],
+            "cancel": true,
+        }),
+    )
+    .await;
+
+    let mut saw_done = false;
+    for _ in 0..20 {
+        let text = ws_recv_text(&mut ws).await;
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        if frame["type"] == "query_done" {
+            saw_done = true;
+            break;
+        }
+    }
+    assert!(
+        saw_done,
+        "a cancelled elicitation must still close the turn"
+    );
 }
