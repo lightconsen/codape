@@ -13,6 +13,34 @@ from __future__ import annotations
 
 from typing import Literal, NotRequired, TypedDict
 
+class ElicitationOption(TypedDict):
+    """An elicitation option presented to the user"""
+    description: str
+    label: str
+
+class ElicitationQuestion(TypedDict):
+    """A single elicitation question"""
+    header: str
+    multi_select: bool
+    options: list[ElicitationOption]
+    question: str
+
+class ImageBlock(TypedDict):
+    """An inline image attached to a message"""
+    data: str
+    media_type: str
+
+class ModPanelUpdateArm0(TypedDict):
+    """ModPanelUpdate arm 0."""
+    elements: list[UiElement]
+    op: Literal['set']
+    slot: str
+
+class ModPanelUpdateArm1(TypedDict):
+    """ModPanelUpdate arm 1."""
+    op: Literal['clear']
+    slot: str
+
 class ResumableSession(TypedDict):
     """A transcript the daemon can resume into a session"""
     age_secs: NotRequired[int]
@@ -24,6 +52,31 @@ class SessionInfo(TypedDict):
     attached: bool
     id: str
     role: str
+
+class UiElementText(TypedDict):
+    """UiElement variant `text`."""
+    style: UiStyle
+    text: str
+    type: Literal['text']
+
+class UiElementBox(TypedDict):
+    """UiElement variant `box`."""
+    children: list[UiElement]
+    title: NotRequired[str | None]
+    type: Literal['box']
+
+class UiElementButton(TypedDict):
+    """UiElement variant `button`."""
+    id: str
+    label: str
+    type: Literal['button']
+
+class WireToolResult(TypedDict):
+    """Serializable tool result for the wire protocol"""
+    images: NotRequired[list[ImageBlock]]
+    is_error: bool
+    output: str
+    tool_call_id: str
 
 class WsAck(TypedDict):
     """The server's reply to an accepted auth frame"""
@@ -158,7 +211,7 @@ class WsResponseToolCallEnd(TypedDict):
     """WsResponse variant `tool_call_end`."""
     id: str
     call_id: str
-    result: object
+    result: WireToolResult
     type: Literal['tool_call_end']
 
 class WsResponsePermissionRequest(TypedDict):
@@ -188,7 +241,7 @@ class WsResponseSessionResumed(TypedDict):
 class WsResponseElicitationRequest(TypedDict):
     """WsResponse variant `elicitation_request`."""
     id: str
-    questions: object
+    questions: list[ElicitationQuestion]
     request_id: str
     type: Literal['elicitation_request']
 
@@ -201,14 +254,14 @@ class WsResponseNotification(TypedDict):
 class WsResponseModUi(TypedDict):
     """WsResponse variant `mod_ui`."""
     id: str
-    elements: object
+    elements: list[UiElement]
     type: Literal['mod_ui']
 
 class WsResponseModPanel(TypedDict):
     """WsResponse variant `mod_panel`."""
     id: str
     type: Literal['mod_panel']
-    updates: object
+    updates: list[ModPanelUpdate]
 
 class WsResponseModRecorded(TypedDict):
     """WsResponse variant `mod_recorded`."""
@@ -231,6 +284,12 @@ class WsResponseError(TypedDict):
 
 PermissionDecision = Literal['approve_session', 'approved', 'denied']
 
+UiStyle = Literal['bold', 'dim', 'error', 'notice', 'plain', 'warning']
+
+ModPanelUpdate = ModPanelUpdateArm0 | ModPanelUpdateArm1
+
+UiElement = UiElementText | UiElementBox | UiElementButton
+
 WsEvent = WsEventSessionReady | WsEventIdleWarning | WsEventSessionClosed | WsEventRateLimited
 
 WsRequest = WsRequestQuery | WsRequestListSessions | WsRequestResumeSession | WsRequestModActivate | WsRequestInterrupt | WsRequestPing | WsRequestCommand | WsRequestPermissionResponse | WsRequestElicitationResponse
@@ -240,9 +299,16 @@ WsResponse = WsResponseQueryOk | WsResponseStreamChunk | WsResponseQueryDone | W
 DaemonFrame = WsAuth | WsAck | WsAuthRejected | WsRequest | WsResponse | WsEvent
 
 __all__ = [
+    "ElicitationOption",
+    "ElicitationQuestion",
+    "ImageBlock",
+    "ModPanelUpdate",
     "PermissionDecision",
     "ResumableSession",
     "SessionInfo",
+    "UiElement",
+    "UiStyle",
+    "WireToolResult",
     "WsAck",
     "WsAuth",
     "WsAuthRejected",

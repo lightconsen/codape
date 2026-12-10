@@ -354,9 +354,6 @@ pub enum WsResponseKind {
         /// The tool call identifier.
         call_id: String,
         /// The tool's output, and whether it failed.
-        // Free-form in the schema: `WireToolResult` lives in codape-core,
-        // which does not carry schemars.
-        #[schemars(with = "serde_json::Value")]
         result: codape_core::wire_protocol::WireToolResult,
     },
     /// The engine needs a person to allow or refuse a tool call.
@@ -400,10 +397,6 @@ pub enum WsResponseKind {
         /// The id to answer with.
         request_id: String,
         /// The questions to put to the person.
-        // Free-form in the schema: `ElicitationQuestion` lives in
-        // codape-core, which does not carry schemars; the stream-json
-        // protocol models the same shape in `codape-events`.
-        #[schemars(with = "serde_json::Value")]
         questions: Vec<codape_core::elicitation::ElicitationQuestion>,
     },
     /// An advisory message from the engine (degradation warnings, and the like).
@@ -418,9 +411,6 @@ pub enum WsResponseKind {
     /// `mod_activate` presses), so a surface that renders one renders both.
     ModUi {
         /// The tree to render.
-        // Free-form in the schema: `UiElement` lives in codape-core, which does
-        // not carry schemars.
-        #[schemars(with = "serde_json::Value")]
         elements: Vec<codape_core::ui_protocol::UiElement>,
     },
     /// A mod changed its panels.
@@ -429,7 +419,6 @@ pub enum WsResponseKind {
     /// describes the whole panel set, so one mod cannot erase another's slot.
     ModPanel {
         /// The slot changes.
-        #[schemars(with = "serde_json::Value")]
         updates: Vec<codape_core::ui_protocol::ModPanelUpdate>,
     },
     /// A `mod_activate` press reached the mod runtime.

@@ -9,7 +9,7 @@ use std::io::Write;
 use tokio::io::AsyncBufReadExt;
 
 /// An elicitation option presented to the user.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ElicitationOption {
     /// Display label for the option.
     pub label: String,
@@ -18,7 +18,7 @@ pub struct ElicitationOption {
 }
 
 /// A single elicitation question.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ElicitationQuestion {
     /// The question to ask the user.
     pub question: String,

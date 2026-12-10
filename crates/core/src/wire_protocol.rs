@@ -220,7 +220,7 @@ pub enum WireRequest {
 }
 
 /// Serializable tool result for the wire protocol.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WireToolResult {
     /// The tool call this result corresponds to.
     pub tool_call_id: String,
