@@ -3,10 +3,49 @@
 //! events and permission prompts into JSON frames.
 
 use codape_core::types::EngineEvent;
+use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// The version of the daemon WebSocket protocol served by this build.
+///
+/// Negotiated on the auth frame: a client may declare the version it speaks
+/// and the server answers with the version in force. Bumped only for changes
+/// an attached client cannot ignore — additive frames and optional fields
+/// ride on the shape tests, mirroring the stream-json policy in
+/// `docs/agent-protocol.md`.
+pub const DAEMON_PROTOCOL_VERSION: u32 = 1;
+
+/// Daemon protocol versions this server will speak.
+pub const SUPPORTED_DAEMON_VERSIONS: [u32; 1] = [1];
+
+/// The first frame on a daemon WebSocket connection.
+///
+/// Every field beyond `token` has a default: the auth frame was once
+/// `{token}` alone (and a raw token string before that), and a daemon must
+/// keep accepting clients written against either.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct WsAuth {
+    /// The bearer token checked against the server's keys.
+    pub token: String,
+    /// `bridge` for the bridge-operator role; anything else is `remote`.
+    #[serde(default)]
+    pub role: Option<String>,
+    /// Attach to an existing live session instead of being issued a fresh
+    /// one — the reattach of a connection that dropped. Fails `session
+    /// busy` when another client holds it, and silently starts fresh when
+    /// the id is unknown (a client's cached id must not wedge reconnects).
+    #[serde(default)]
+    pub session_id: Option<String>,
+    /// The daemon protocol version the client speaks. The server answers
+    /// with `protocol_version` in the ack: the version actually in force,
+    /// falling back to the server default when the request names one this
+    /// build does not know.
+    #[serde(default)]
+    pub version: Option<u32>,
+}
+
 /// Client → Server request message.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[allow(missing_docs)]
 pub struct WsRequest {
     /// Unique request ID for correlation.
@@ -17,12 +56,21 @@ pub struct WsRequest {
 }
 
 /// Type of client request.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Serialize, Deserialize, JsonSchema)]
 #[allow(missing_docs)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsRequestKind {
     /// Send a query/prompt to the assistant.
     Query { content: String },
+    /// Enumerate sessions: the live ones with their attach state, and the
+    /// transcripts the daemon's workspace can resume.
+    ListSessions,
+    /// Start a session from a persisted transcript (`list_sessions`'
+    /// resumable ids); the ack names the new `session_id`.
+    ResumeSession {
+        /// The transcript id to resume.
+        transcript_id: String,
+    },
     /// Interrupt the current query.
     Interrupt,
     /// Ping to keep the connection alive.
@@ -63,12 +111,36 @@ pub enum WsRequestKind {
     },
 }
 
+/// One live session as reported by `list_sessions`.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct SessionInfo {
+    /// The id to attach with on the auth frame.
+    pub id: String,
+    /// Whether a client currently holds the session's connection slot.
+    pub attached: bool,
+    /// `remote` or `bridge`.
+    pub role: String,
+}
+
+/// A transcript the daemon can resume into a session.
+#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+pub struct ResumableSession {
+    /// The transcript id to hand to `resume_session`.
+    pub id: String,
+    /// The session title, when the index knows one.
+    #[serde(default)]
+    pub title: Option<String>,
+    /// Whole seconds since the transcript last saw activity.
+    #[serde(default)]
+    pub age_secs: i64,
+}
+
 /// A client's answer to a permission prompt.
 ///
 /// Serialized as the three decisions a person can make, not as a boolean:
 /// "yes, and stop asking for this tool" is a different answer from "yes,
 /// once", and flattening them loses the one the person chose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum PermissionDecision {
     /// Allow this one call.
@@ -80,7 +152,7 @@ pub enum PermissionDecision {
 }
 
 /// Server → Client response message.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 #[allow(missing_docs)]
 pub struct WsResponse {
     /// Correlates to the request ID.
@@ -91,7 +163,7 @@ pub struct WsResponse {
 }
 
 /// Type of server response.
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 #[allow(missing_docs)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum WsResponseKind {
@@ -132,6 +204,9 @@ pub enum WsResponseKind {
         /// The tool call identifier.
         call_id: String,
         /// The tool's output, and whether it failed.
+        // Free-form in the schema: `WireToolResult` lives in codape-core,
+        // which does not carry schemars.
+        #[schemars(with = "serde_json::Value")]
         result: codape_core::wire_protocol::WireToolResult,
     },
     /// The engine needs a person to allow or refuse a tool call.
@@ -151,6 +226,21 @@ pub enum WsResponseKind {
         /// Whether "allow for the session" is an option.
         allow_session: bool,
     },
+    /// The answer to a `list_sessions` request.
+    SessionList {
+        /// Live sessions the daemon currently holds.
+        sessions: Vec<SessionInfo>,
+        /// Transcripts in the daemon's workspace that can be resumed.
+        resumable: Vec<ResumableSession>,
+    },
+    /// Acknowledgement of a `resume_session` request: the freshly created
+    /// session, seeded with the transcript's conversation.
+    SessionResumed {
+        /// The id to attach to (auth with this `session_id`).
+        session_id: String,
+        /// The transcript the history was seeded from.
+        transcript_id: String,
+    },
     /// The engine is asking the person to choose or type an answer.
     ///
     /// Produced by the elicitation bus pump (the questions wait on the bus,
@@ -160,6 +250,10 @@ pub enum WsResponseKind {
         /// The id to answer with.
         request_id: String,
         /// The questions to put to the person.
+        // Free-form in the schema: `ElicitationQuestion` lives in
+        // codape-core, which does not carry schemars; the stream-json
+        // protocol models the same shape in `codape-events`.
+        #[schemars(with = "serde_json::Value")]
         questions: Vec<codape_core::elicitation::ElicitationQuestion>,
     },
     /// An advisory message from the engine (degradation warnings, and the like).
@@ -181,7 +275,7 @@ pub enum WsResponseKind {
 }
 
 /// Server → Client unsolicited event (not correlated to a request).
-#[derive(Debug, Serialize)]
+#[derive(Debug, Serialize, JsonSchema)]
 #[allow(missing_docs)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum WsEvent {

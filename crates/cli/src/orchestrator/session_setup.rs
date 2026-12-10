@@ -881,6 +881,7 @@ impl StartupOrchestrator {
             rate_limit_per_minute: 60,
             health_port: None,
             persist_path,
+            workspace: Some(std::path::PathBuf::from(cwd)),
         };
 
         let mut server = DaemonServer::with_config(config);

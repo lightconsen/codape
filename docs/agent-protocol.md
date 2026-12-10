@@ -175,6 +175,13 @@ own.
   `codape -p --output-format stream-json`, writes the prompt, reads lines, and
   — when `can_use_tool` is in the handshake — answers `control_request`s from
   a host callback. Types are generated from `schemas/protocol-v1.json`.
+- **Daemon transport**: `codape serve` speaks a WebSocket protocol of its own —
+  sessions that outlive their connection, version negotiation on the auth frame,
+  `list_sessions` and `resume_session`. It is documented in
+  [server-protocol.md](server-protocol.md) and pinned by
+  [`schemas/daemon-ws-v1.json`](../schemas/daemon-ws-v1.json), guarded by the
+  same CI job as this one. The two protocols carry the same elicitation and
+  approval shapes, so a surface that renders one can render the other.
 - **MCP transport**: `codape mcp serve` already exposes the same session as an
   MCP server; consumers that are MCP clients should not need the subprocess
   wrapper at all. MCP carries its own version negotiation, so this surface is

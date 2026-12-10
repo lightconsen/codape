@@ -21,11 +21,12 @@ use crate::filter::{CommandFilter, SafetyLevel};
 
 mod protocol;
 pub use protocol::{
-    PermissionDecision, WsEvent, WsRequest, WsRequestKind, WsResponse, WsResponseKind,
+    DAEMON_PROTOCOL_VERSION, PermissionDecision, ResumableSession, SessionInfo, WsAuth, WsEvent,
+    WsRequest, WsRequestKind, WsResponse, WsResponseKind,
 };
 use protocol::{
-    confirmation_response, elicitation_frame, elicitation_result, next_elicitation, next_prompt,
-    permission_frame, query_frame,
+    SUPPORTED_DAEMON_VERSIONS, confirmation_response, elicitation_frame, elicitation_result,
+    next_elicitation, next_prompt, permission_frame, query_frame,
 };
 
 // ─── Structured JSON Protocol Types ──────────────────────────────────────
@@ -132,6 +133,13 @@ pub struct Session {
     pub last_activity: Instant,
     /// Whether the session is authenticated.
     pub authenticated: bool,
+    /// Whether a client connection currently holds this session.
+    ///
+    /// A session survives its connection: the conversation and the engine
+    /// stay until the idle sweep, and the next auth may reattach to this id.
+    /// While detached no one can watch frames, so a running query is
+    /// interrupted at disconnect; starting one requires being attached.
+    pub attached: bool,
 }
 
 /// Configuration for the daemon server.
@@ -156,6 +164,14 @@ pub struct ServerConfig {
     pub health_port: Option<u16>,
     /// Optional path to SQLite database for session persistence.
     pub persist_path: Option<std::path::PathBuf>,
+    /// The workspace whose transcripts the daemon may list and resume.
+    ///
+    /// Transcripts live under `<cwd>/.codape/transcripts`, so this is what
+    /// `list_sessions` reports as resumable and what `resume_session` reads.
+    /// `None` means the daemon serves queries only: there is no transcript
+    /// store to offer, and `resume_session` says so rather than guessing a
+    /// directory the client did not ask it to read.
+    pub workspace: Option<std::path::PathBuf>,
 }
 
 impl Default for ServerConfig {
@@ -168,6 +184,7 @@ impl Default for ServerConfig {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
         }
     }
 }
@@ -288,6 +305,7 @@ impl Shared {
             created_at: now,
             last_activity: now,
             authenticated: true,
+            attached: true,
         };
         self.sessions.insert(id.clone(), session);
 
@@ -308,6 +326,48 @@ impl Shared {
 }
 
 impl Shared {
+    /// Reattach a new connection to a live detached session.
+    ///
+    /// `Err("session busy")` when another client holds it — v1 serves one
+    /// connection per session — and `Err("session unknown")` when the id is
+    /// gone *or the token is not the one that opened it*, so the caller falls
+    /// back to a fresh session rather than wedging on a cached id. A session
+    /// id is not a credential: two clients holding different valid keys must
+    /// not read each other's conversation, and one error string for both
+    /// cases keeps the check from doubling as an id probe. The role is
+    /// whatever the session was created with; a reconnect cannot widen it.
+    fn attach(&mut self, id: &str, token: &str) -> Result<(), String> {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return Err("session unknown".to_string());
+        };
+        if session.auth_token != token {
+            return Err("session unknown".to_string());
+        }
+        if session.attached {
+            return Err("session busy".to_string());
+        }
+        session.attached = true;
+        session.last_activity = Instant::now();
+        Ok(())
+    }
+
+    /// Release a session from its connection, keeping the conversation alive
+    /// for a reattach until the idle sweep.
+    fn detach(&mut self, session_id: &str) {
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.attached = false;
+            session.last_activity = Instant::now();
+        }
+    }
+
+    /// The token and role a session was opened with, for a `resume_session`
+    /// that must mint under the same credentials.
+    fn session_credentials(&self, session_id: &str) -> Option<(String, SessionRole)> {
+        self.sessions
+            .get(session_id)
+            .map(|s| (s.auth_token.clone(), s.role))
+    }
+
     /// Note that a session was used, so idle cleanup leaves it alone.
     fn record_activity(&mut self, session_id: &str) -> bool {
         if let Some(session) = self.sessions.get_mut(session_id) {
@@ -319,6 +379,10 @@ impl Shared {
     }
 
     /// Drop the sessions that have been idle past the timeout.
+    ///
+    /// This is also what ends a session now that a disconnect only detaches:
+    /// the store row goes with it, or a daemon whose clients come and go would
+    /// accumulate rows for conversations no one can return to.
     fn cleanup_idle(&mut self, timeout: Duration) -> Vec<String> {
         let now = Instant::now();
         let mut removed = Vec::new();
@@ -333,6 +397,11 @@ impl Shared {
         });
         for id in &removed {
             self.engines.remove(id);
+            if let Some(ref mut store) = self.store
+                && let Err(e) = store.remove(id)
+            {
+                warn!("Failed to remove session {id} from store: {e}");
+            }
         }
         removed
     }
@@ -363,6 +432,48 @@ struct Connection {
 }
 
 impl Connection {
+    /// Authenticate the auth frame: reattach a named detached session,
+    /// otherwise mint a fresh one. An unknown `session_id` is not an error —
+    /// a client's stale id starts a new session rather than wedging the
+    /// reconnect; a *busy* id is, because stealing a live client's session
+    /// is worse than a second empty one.
+    fn authenticate_or_attach(&self, auth: &WsAuth) -> Result<(String, bool), String> {
+        if let Some(requested) = auth.session_id.as_deref() {
+            // The lock is scoped to the attempt: falling through authenticates,
+            // which takes it again.
+            let attempt = self.shared.lock().attach(requested, &auth.token);
+            match attempt {
+                Ok(()) => return Ok((requested.to_string(), true)),
+                Err(e) if e == "session busy" => return Err(e),
+                Err(_) => {} // unknown: fall through to a fresh session
+            }
+        }
+        let role = auth
+            .role
+            .as_deref()
+            .and_then(|r| serde_json::from_value::<SessionRole>(serde_json::json!(r)).ok())
+            .unwrap_or_default();
+        self.authenticate(&auth.token, role).map(|id| (id, false))
+    }
+
+    /// Transcripts in the daemon's workspace that `resume_session` accepts.
+    fn list_resumable(&self) -> Vec<ResumableSession> {
+        let Some(workspace) = self.config.workspace.as_ref() else {
+            return Vec::new();
+        };
+        let cwd = workspace.to_string_lossy();
+        codape_session::session_resume::list_recent_sessions(&cwd, 50)
+            .into_iter()
+            .map(|meta| ResumableSession {
+                id: meta.session_id,
+                title: meta.ai_title.or(meta.tag),
+                age_secs: chrono::Utc::now()
+                    .signed_duration_since(meta.last_active_at)
+                    .num_seconds(),
+            })
+            .collect()
+    }
+
     fn authenticate(&self, token: &str, role: SessionRole) -> Result<String, String> {
         let id = self.shared.lock().authenticate(token, role, &self.config)?;
         self.sync_session_count();
@@ -440,14 +551,6 @@ impl Connection {
         self.shared.lock().record_activity(session_id)
     }
 
-    fn disconnect(&self, session_id: &str) -> bool {
-        let removed = self.shared.lock().disconnect(session_id);
-        if removed {
-            self.sync_session_count();
-        }
-        removed
-    }
-
     fn session_count(&self) -> usize {
         self.shared.lock().sessions.len()
     }
@@ -498,24 +601,42 @@ impl Connection {
             }
         };
 
-        // Parse auth JSON: {"token":"...", "role":"bridge"}
-        let (token, role) = serde_json::from_str::<serde_json::Value>(&auth_msg).map_or_else(
-            |_| (auth_msg.to_string(), SessionRole::default()), // fallback: raw token
-            |v| {
-                (
-                    v.get("token")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    v.get("role")
-                        .and_then(|r| serde_json::from_value::<SessionRole>(r.clone()).ok())
-                        .unwrap_or_default(),
-                )
+        // Parse the auth frame: {"token", "role"?, "session_id"?, "version"?}.
+        // A non-JSON first message is a raw token, as before; absent fields
+        // keep the pre-versioning semantics.
+        let auth: WsAuth = serde_json::from_str::<serde_json::Value>(&auth_msg).map_or_else(
+            |_| WsAuth {
+                token: auth_msg.to_string(),
+                role: None,
+                session_id: None,
+                version: None,
+            },
+            |v| WsAuth {
+                token: v
+                    .get("token")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                role: v.get("role").and_then(|r| r.as_str()).map(str::to_string),
+                session_id: v
+                    .get("session_id")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string),
+                version: v
+                    .get("version")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|x| x as u32),
             },
         );
+        // MCP-style negotiation: honor a version the server knows, fall back
+        // to its own otherwise. The ack says which is in force.
+        let protocol_version = auth
+            .version
+            .filter(|v| SUPPORTED_DAEMON_VERSIONS.contains(v))
+            .unwrap_or(DAEMON_PROTOCOL_VERSION);
 
-        let session_id = match self.authenticate(&token, role) {
-            Ok(id) => id,
+        let (session_id, reattached) = match self.authenticate_or_attach(&auth) {
+            Ok(v) => v,
             Err(e) => {
                 warn!("authentication failed: {e}");
                 let _ = ws
@@ -527,9 +648,13 @@ impl Connection {
 
         let _ = ws
             .send(Message::Text(
-                format!(r#"{{"session_id":"{session_id}"}}"#).into(),
+                format!(r#"{{"session_id":"{session_id}","protocol_version":{protocol_version}}}"#)
+                    .into(),
             ))
             .await;
+        if reattached {
+            info!("session {session_id} reattached");
+        }
 
         info!(
             "session {session_id} authenticated, {} active",
@@ -659,12 +784,13 @@ impl Connection {
         // The bus is cloned out before the await: the guard is not `Send`, and
         // holding it across `abandon_all` would make the whole connection
         // future unspawnable.
-        let waiting_bus = {
+        let (waiting_bus, waiting_elicitations) = {
             let shared = self.shared.lock();
-            shared
-                .engines
-                .get(&session_id)
-                .and_then(|slot| slot.confirmations.clone())
+            let slot = shared.engines.get(&session_id);
+            (
+                slot.and_then(|s| s.confirmations.clone()),
+                slot.and_then(|s| s.elicitation.clone()),
+            )
         };
         if let Some(bus) = waiting_bus {
             let abandoned = bus.abandon_all().await;
@@ -672,8 +798,16 @@ impl Connection {
                 debug!("session {session_id} disconnected with {abandoned} unanswered prompt(s)");
             }
         }
+        if let Some(bus) = waiting_elicitations {
+            let abandoned = bus.abandon_all().await;
+            if abandoned > 0 {
+                debug!("session {session_id} disconnected with {abandoned} unanswered question(s)");
+            }
+        }
 
-        self.disconnect(&session_id);
+        // The session survives its connection, detached, so a reconnect can
+        // reattach to the same conversation; the idle sweep owns the rest.
+        self.shared.lock().detach(&session_id);
         info!(
             "session {session_id} disconnected, {} active",
             self.session_count()
@@ -703,6 +837,107 @@ impl Connection {
         };
 
         match req.kind {
+            WsRequestKind::ListSessions => {
+                let sessions: Vec<SessionInfo> = {
+                    let shared = self.shared.lock();
+                    shared
+                        .sessions
+                        .values()
+                        .map(|sess| SessionInfo {
+                            id: sess.id.clone(),
+                            attached: sess.attached,
+                            role: match sess.role {
+                                SessionRole::Remote => "remote",
+                                SessionRole::Bridge => "bridge",
+                            }
+                            .to_string(),
+                        })
+                        .collect()
+                };
+                Some(WsResponse {
+                    id: req.id,
+                    kind: WsResponseKind::SessionList {
+                        sessions,
+                        resumable: self.list_resumable(),
+                    },
+                })
+            }
+            WsRequestKind::ResumeSession { transcript_id } => {
+                if !codape_core::session_id::is_safe_path_segment(&transcript_id) {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "invalid_session_id",
+                        "the transcript id must be a safe path segment",
+                    ));
+                }
+                let Some(workspace) = self.config.workspace.as_ref() else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_workspace",
+                        "this daemon was started without a workspace, so nothing is resumable",
+                    ));
+                };
+                let messages = match codape_session::session_resume::load_resume_messages(
+                    &workspace.to_string_lossy(),
+                    &transcript_id,
+                ) {
+                    Ok(messages) => messages,
+                    Err(e) => {
+                        return Some(WsResponse::error(
+                            &req.id,
+                            "not_resumable",
+                            &format!("could not read transcript {transcript_id}: {e}"),
+                        ));
+                    }
+                };
+                let Some(factory) = self.engine_factory.clone() else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_engine",
+                        "this server was started without a query engine",
+                    ));
+                };
+                let Some((token, role)) = self.shared.lock().session_credentials(session_id) else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_session",
+                        "the requesting session is gone",
+                    ));
+                };
+                let minted = self.shared.lock().authenticate(&token, role, &self.config);
+                let new_id = match minted {
+                    Ok(id) => id,
+                    Err(e) => {
+                        return Some(WsResponse::error(&req.id, "max_sessions", &e));
+                    }
+                };
+                // Create and seed the engine slot now, so the resumed history
+                // is in place before the first query even if no one ever
+                // attaches to start one.
+                let mut parts = factory();
+                let mut resumed = parts.engine.session().clone();
+                resumed.messages = messages;
+                parts.engine.set_session(resumed);
+                let slot = SessionEngineSlot {
+                    interrupt: parts.engine.interrupt_handle(),
+                    engine: Arc::new(tokio::sync::Mutex::new(SessionEngine {
+                        engine: parts.engine,
+                        events: parts.events,
+                    })),
+                    confirmations: parts.confirmations,
+                    elicitation: parts.elicitation,
+                };
+                // The fresh session is detached until the client attaches.
+                self.shared.lock().detach(&new_id);
+                self.shared.lock().engines.insert(new_id.clone(), slot);
+                Some(WsResponse {
+                    id: req.id,
+                    kind: WsResponseKind::SessionResumed {
+                        session_id: new_id,
+                        transcript_id,
+                    },
+                })
+            }
             WsRequestKind::Query { content } => {
                 debug!(
                     "query from session {session_id}: {}",
@@ -1301,6 +1536,7 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
         })
     }
 
@@ -1336,6 +1572,7 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
         });
         assert_eq!(server.authenticate("").unwrap_err(), "empty API key");
         assert_eq!(server.authenticate("  ").unwrap_err(), "empty API key");
@@ -1364,6 +1601,7 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
         });
         let id = server.authenticate("anything").unwrap();
         assert!(server.get_session(&id).is_some());
@@ -1381,6 +1619,7 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
         });
         let first = server.authenticate("a").unwrap();
         let second = server.authenticate("b").unwrap();
@@ -1432,6 +1671,7 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: Some(path.clone()),
+            workspace: None,
         });
 
         assert!(server.get_session("sess_9").is_some(), "rows were restored");
@@ -1456,6 +1696,7 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
         });
         let id = server.authenticate("tok").unwrap();
         // Wait for timeout
@@ -1475,6 +1716,7 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
         });
         let id = server.authenticate("tok").unwrap();
         // Activity right before timeout
@@ -1496,6 +1738,7 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
         });
         server.authenticate("a").unwrap();
         server.authenticate("b").unwrap();
@@ -1773,5 +2016,67 @@ mod tests {
         let mut server = server_with_keys();
         let id = server.authenticate_as("key1", SessionRole::Bridge).unwrap();
         assert_eq!(server.get_session(&id).unwrap().role, SessionRole::Bridge);
+    }
+
+    /// The conversation is the session's, not the connection's: dropping the
+    /// socket leaves the session detached, and the same id can be taken up
+    /// again. Before this, `disconnect` deleted the session on hangup, so a
+    /// network blip cost the history.
+    #[test]
+    fn a_detached_session_takes_its_next_connection() {
+        let mut server = server_with_keys();
+        let id = server.authenticate("key1").unwrap();
+        // Authenticating attaches the session to that connection.
+        assert_eq!(
+            server.shared.lock().attach(&id, "key1").unwrap_err(),
+            "session busy"
+        );
+
+        server.shared.lock().detach(&id);
+        assert!(!server.get_session(&id).unwrap().attached);
+        server.shared.lock().attach(&id, "key1").unwrap();
+        assert!(server.get_session(&id).unwrap().attached);
+        // Reattaching is not a new session: the slot count did not move.
+        assert_eq!(server.session_count(), 1);
+    }
+
+    /// A session id is not a credential. Two clients holding different valid
+    /// keys must not read each other's conversation, and the reply for "not
+    /// yours" is the reply for "no such session" so the check cannot be used
+    /// to enumerate ids.
+    #[test]
+    fn another_keys_token_cannot_take_over_a_session() {
+        let mut server = server_with_keys();
+        let id = server.authenticate("key1").unwrap();
+        server.shared.lock().detach(&id);
+        assert_eq!(
+            server.shared.lock().attach(&id, "key2").unwrap_err(),
+            "session unknown"
+        );
+        // The refusal left the session alone: its own token still attaches.
+        server.shared.lock().attach(&id, "key1").unwrap();
+    }
+
+    /// A client's cached id from a sweeped-away session must not wedge its
+    /// reconnect: an unknown id is reported, and the caller starts fresh.
+    #[test]
+    fn an_unknown_id_is_not_reattachable() {
+        let server = server_with_keys();
+        assert_eq!(
+            server
+                .shared
+                .lock()
+                .attach("sess_gone", "key1")
+                .unwrap_err(),
+            "session unknown"
+        );
+    }
+
+    /// Detaching a session that is already gone is not an error: the idle
+    /// sweep can win the race against a connection closing.
+    #[test]
+    fn detaching_a_gone_session_is_harmless() {
+        let server = server_with_keys();
+        server.shared.lock().detach("sess_gone");
     }
 }

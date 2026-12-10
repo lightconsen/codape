@@ -237,12 +237,14 @@ jobs:
       - name: Check the git-spawn allowlist
         run: python3 scripts/check-git-spawns.py
 
-  # `schemas/protocol-v1.json` is the machine-readable contract a stream-json
-  # host parses before it has any typed model of the frames (docs/agent-
-  # protocol.md). It is generated from `codape-events`, never hand-edited:
-  # a wire-type change that did not regenerate and review the schema fails
-  # here. Review the regenerated diff — removing or retyping a field a
-  # tolerant reader cannot skip is a protocol version bump, not a v1 edit.
+  # The two committed wire contracts: `schemas/protocol-v1.json` is what a
+  # stream-json host parses before it has any typed model of the frames
+  # (docs/agent-protocol.md), and `schemas/daemon-ws-v1.json` is what a daemon
+  # client speaks (docs/server-protocol.md). Both are generated — from
+  # `codape-events` and `codape-server` — and never hand-edited: a wire-type
+  # change that did not regenerate and review the schema fails here. Review the
+  # regenerated diff — removing or retyping a field a tolerant reader cannot
+  # skip is a protocol version bump, not a v1 edit.
   protocol-schema:
     name: Protocol schema
     runs-on: ubuntu-latest
