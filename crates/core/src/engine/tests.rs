@@ -1654,6 +1654,33 @@ fn a_model_in_the_table_can_recover_from_an_empty_answer() {
     assert_eq!(retry_ceiling(32_768, 40_000, guessed), None);
 }
 
+/// The coq-block-bound branch, now reachable.
+///
+/// That trial died with `error_no_output` after a thinking-only answer, and the
+/// cause was upstream of the engine: the model id was `z-ai/glm-5.3-flash`, the
+/// router namespace kept it off the context-window table, the resolution came back
+/// `Unknown`, and [`retry_ceiling`] refuses to raise a ceiling it considers a guess
+/// — so an answer that had only ever thought ended the turn instead of being asked
+/// again with room. Resolving the same id through the `glm-5` family entry is the
+/// fix; the paired Claude Code arm passed the same task on the same gateway and
+/// model, so the deeper ceiling was reachable, not the limit.
+#[test]
+fn a_gateway_namespaced_model_can_still_raise_its_own_ceiling() {
+    use crate::types::{
+        ContextWindowResolver, ContextWindowSource, ResolvedContextWindow, UNKNOWN_CONTEXT_WINDOW,
+    };
+
+    let window = ContextWindowResolver::default().resolve_detailed("z-ai/glm-5.3-flash");
+    assert_eq!(window.source, ContextWindowSource::Table);
+    assert_eq!(window.tokens, 200_000);
+    assert_eq!(retry_ceiling(32_768, 40_000, window), Some(65_536));
+
+    // The state the trial actually ran in, kept as the control: a guessed window
+    // offers no ceiling, and that is what turned one empty answer into a failure.
+    let guessed = ResolvedContextWindow::new(UNKNOWN_CONTEXT_WINDOW, ContextWindowSource::Unknown);
+    assert_eq!(retry_ceiling(32_768, 40_000, guessed), None);
+}
+
 /// A provider outage ends the turn as `ApiUnavailable`, whatever the
 /// message says. The turn loop used to decide by reading the message —
 /// `e.starts_with("The AI service is temporarily unavailable")` — so the

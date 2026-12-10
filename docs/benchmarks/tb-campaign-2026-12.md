@@ -391,10 +391,27 @@ and should stop consuming investigation time.
 
 ### What to do next
 
-1. `coq-block-bound` as the reproduction case for wall-continuation: a run that ends
-   `error_no_output` with a non-zero tool history should re-enter with a further
-   budget rather than terminate, the way the stall-continuation path already does
-   for `bun`/`wal`.
+1. ~~`coq-block-bound` as the reproduction case for wall-continuation~~ — **root
+   cause found, fixed**: the death was upstream of the loop. The run's model id was
+   `z-ai/glm-5.3-flash`; `normalized_model_name` stripped only a hand-listed set of
+   router namespaces (`openrouter/`, `anthropic/`, `deepseek/`, …) and
+   `family_matches` continued a family on `-` alone, so neither the namespaced name
+   nor a stripped `glm-5.3-flash` hit the table entry `("glm-5", 200_000)`. The
+   resolution came back `UNKNOWN_CONTEXT_WINDOW` (32 000) with
+   `source = Unknown`, and `retry_ceiling` refuses to raise a ceiling it counts as a
+   guess — so the thinking-only answer at step 5 ended the turn as
+   `TokenLimitStop { produced: false }` → `error_no_output`, with **no retry offered
+   at all**. Step 2 of the same trial was the identical shape and *did* recover, via
+   the non-streaming empty-answer retry, which needs no ceiling and so masked the
+   bug. Fixed by dropping any remaining router namespace before lookup and adding a
+   relaxed pass (dot as a family boundary) that runs only when the strict pass finds
+   nothing; the paired regression test asserts `retry_ceiling(32_768, …)` is
+   `Some(65_536)` for `z-ai/glm-5.3-flash` where it was `None` before. The
+   `glm-4`/`glm-4.6` ordering is pinned by a test too, because that pair is listed
+   apart on purpose. Re-measuring `coq-block-bound` is the remaining step: the fix
+   makes a second attempt possible, not obviously a sufficient one — the gateway
+   treats a raised thinking budget as a soft cap, which is what kept
+   `photonic-waveguide-routing` short even after #179.
 2. Re-measure `production-planning` (the one outright pass) if any harness change
    touches planning-length runs, since it is the only clean positive control here.
 3. Do not requeue `ctr-optimization` on a two-vCPU host; it needs either more CPUs
