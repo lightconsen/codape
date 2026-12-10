@@ -48,6 +48,14 @@ impl super::ReplLoop {
         self.host.protocol_sink = sink;
     }
 
+    /// Whether a mod runtime that can answer a button press is installed.
+    ///
+    /// The stream-json handshake advertises the `mod_ui` capability from this:
+    /// a host may press a button only if there is a worker behind it to wake.
+    pub(crate) const fn has_mod_ui(&self) -> bool {
+        self.mod_ui.ui_handle.is_some()
+    }
+
     pub const fn with_headless_permission_control(&mut self, enabled: bool) {
         self.host.permissions.headless_control = enabled;
     }

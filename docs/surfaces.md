@@ -38,6 +38,7 @@ HookFireResult.ui ──► EngineEvent::ModUi(Vec<UiElement>)
         └─ out-of-process host:
               core::wire_protocol  → WireEvent::ModUi { elements }
               stream-json          → {"type":"system","subtype":"mod_ui","elements":[...]}
+                       {"type":"mod_action","id":"…"}  ← the host's press, on stdin
 ```
 
 Activation is surface-agnostic: a surface delivers the button `id` to
@@ -111,8 +112,13 @@ editor needs an implementation this repository does not have.
 3. Pass `active_descriptor()` as `ModSession.surface`.
 4. Route button activation to `ModUiHandle::activate`.
 5. For an out-of-process host, consume `WireEvent::ModUi` (or the stream-json
-   `system`/`mod_ui` frame) and send activation back through the same protocol
-   the host already uses for control requests.
+   `system`/`mod_ui` frame) and send activation back over the same channel the
+   host already answers on: the stream-json run reads `{"type":"mod_action",
+   "id":"…"}` lines from stdin and replies with fresh `mod_ui`/`mod_panel`
+   frames, advertised by the handshake's `mod_ui` capability and implemented in
+   `ReplLoop::emit_mod_activation`. The daemon's WebSocket carries neither the
+   frames nor the press yet, and served sessions do not load mods at all —
+   that is the other half of this seam, not a third protocol.
 6. If the host has somewhere to keep a panel, consume `WireEvent::ModPanel`
    (the `system`/`mod_panel` frame) and apply each `set`/`clear` to a slot of
    its own. Skipping this step is fine — panels are the one contribution a host

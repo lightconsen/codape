@@ -31,6 +31,7 @@ host can parse it before it has any typed model of the rest of the stream.
 | `can_use_tool` | tool approvals are asked with `control_request` frames on stdout and answered with `control_response` frames on stdin |
 | `elicitation` | the agent's clarification questions are asked with `control_request` frames (subtype `elicitation`) and answered with `control_response` frames carrying the selections |
 | `tool_input_in_stream` | `tool_use` frames carry the tool's own input, not a summary (`--verbose-tool-input`) |
+| `mod_ui` | a mod runtime is installed, so the host may press a mod's button with a `mod_action` frame on stdin (§Mod UI) |
 
 A host branches on the capability keys, not on the version alone, and not on
 the binary's `--version`: a key missing from the handshake means this run
@@ -50,6 +51,10 @@ These do **not** bump the version — they ride on capabilities or on the
 reader rules below:
 
 - adding a new `system` subtype,
+- adding an inbound frame kind the host chooses whether to send (gated by a
+  capability key — `mod_action` arrived this way, under `mod_ui`, without a
+  version bump: a host that never presses is unaffected by the run accepting
+  presses),
 - adding an optional field that readers already ignore when absent,
 - adding an outbound frame kind (unknown kinds are skipped, so they are
   additive by definition).
@@ -72,11 +77,12 @@ and never sends a frame a tolerant reader must understand to stay correct.
 |---|---|---|
 | `assistant` | agent → host | a complete model step: `message.content` blocks (`text`, `tool_use`), `parent_tool_use_id` when nested under a sub-agent tool use |
 | `user` | agent → host | injected user content: queued input or `tool_result` blocks |
-| `system` | agent → host | notices, discriminated by `subtype`: `init` (§Handshake), `compact_boundary`, `status` |
+| `system` | agent → host | notices, discriminated by `subtype`: `init` (§Handshake), `compact_boundary`, `compaction`, `status`, `informational`, `mod_ui`, `mod_panel` (§Mod UI) |
 | `result` | agent → host | the turn's one closing frame (§Results) |
 | `stream_event` | agent → host | a raw model-API event forwarded unmodified (`content_block_delta`, `message_start`, …) |
-| `control_request` | agent → host | an out-of-band question — today only `can_use_tool` (§Approvals) |
+| `control_request` | agent → host | an out-of-band question — today `can_use_tool` (§Approvals) and `elicitation` (§Elicitations) |
 | `control_response` | **host → agent** | the answer to a `control_request`, written to the agent's stdin |
+| `mod_action` | **host → agent** | a press of a button a mod drew, written to the agent's stdin (§Mod UI) |
 
 ## Results
 
@@ -143,6 +149,53 @@ The host answers by echoing `request_id`:
 `cancel` (the host declines; the turn proceeds with the question unanswered).
 Like approvals there is no answer timeout — but a host that closes stdin
 before answering leaves the engine waiting.
+
+## Mod UI (`mod_ui`, `mod_action`)
+
+Mods draw. What they draw crosses this protocol as data, not as pixels: an
+element tree that any surface renders in its own idiom. The frames are
+`system`/`mod_ui` (a block for the transcript) and `system`/`mod_panel`
+(persistent slot changes), and both travel whether or not anyone can click:
+
+```json
+{"type":"system","subtype":"mod_ui","session_id":"abc123",
+ "elements":[{"type":"box","title":"Report","children":[
+   {"type":"text","text":"checked src/lib.rs","style":"dim"},
+   {"type":"button","label":"Show details","id":"show-details"}]}]}
+
+{"type":"system","subtype":"mod_panel","session_id":"abc123",
+ "updates":[{"op":"set","slot":"status","elements":[{"type":"text","text":"3 open","style":"plain"}]}]}
+```
+
+Three element types (`text` with a `style` of `plain`/`bold`/`dim`/`warning`/
+`error`/`notice`, `box` with optional `title` and children, `button` with
+`label` and `id`) and two panel ops (`set`, `clear`, applied in order to slots
+the host owns; at most four slots, depth 32, 1,024 elements per tree — the same
+caps the terminal enforces). Panels are updates rather than a whole new panel set
+on purpose: a mod that knows one slot must not be able to erase another's.
+
+To press a button, the host writes the id to stdin:
+
+```json
+{"type":"mod_action","id":"show-details"}
+```
+
+That is the whole exchange. A press answers no `control_request`, so it carries
+no `request_id` and gets no reply of its own: what the mod's handler returned
+arrives as **new** `mod_ui` / `mod_panel` frames, which is why the press is its
+own frame type instead of a third control subtype — a `control_request` would
+promise the agent is waiting, and it is not. An id with no handler is ignored by
+the runtime (a host that guesses presses nothing); an activation that *fails* —
+the worker out of its reply budget, the timeout breaker tripped — is reported as
+a `system`/`informational` frame, because waiting for a repaint that will not
+come is the one thing a host cannot debug.
+
+A press is routed while a turn is running; between turns nothing reads stdin, so
+a host that presses after the closing `result` is racing the process exiting.
+
+The capability `mod_ui` says a runtime is installed and presses will be routed.
+The frames themselves are not gated: a host that only renders can follow them
+even in a run where nothing can answer a click.
 
 ## The schema and its guard
 

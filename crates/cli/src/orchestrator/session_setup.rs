@@ -466,6 +466,10 @@ impl StartupOrchestrator {
                     codape_events::capability::STREAM_EVENTS: true,
                     codape_events::capability::CAN_USE_TOOL: true,
                     codape_events::capability::ELICITATION: true,
+                    // Only when a mod runtime is installed: the key promises
+                    // the host can press a button and something will answer it,
+                    // and an absent runtime has nothing to answer with.
+                    codape_events::capability::MOD_UI: repl.has_mod_ui(),
                     codape_events::capability::TOOL_INPUT_IN_STREAM:
                         self.ctx.io.verbose_tool_input,
                 })

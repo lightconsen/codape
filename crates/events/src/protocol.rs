@@ -126,6 +126,18 @@ pub mod capability {
     pub const STREAM_EVENTS: &str = "stream_events";
     /// `tool_use` blocks carry the tool's own input, not just a summary.
     pub const TOOL_INPUT_IN_STREAM: &str = "tool_input_in_stream";
+    /// The run emits the element trees and panel updates its mods draw
+    /// (`system` frames of subtype `mod_ui` and `mod_panel`), **and** accepts
+    /// the host's button presses on stdin as `mod_action` frames.
+    ///
+    /// The two halves travel together on purpose. Advertising a frame the host
+    /// only reads costs nothing, but a host that answers a button the agent
+    /// will never route is worse than one that never saw it: without a mod
+    /// runtime installed there is no worker to wake, so the press would vanish
+    /// silently. A key missing here still means the stream may carry `mod_ui`
+    /// frames to render — mods draw whether or not anyone can click — but a
+    /// `mod_action` frame will not be acted on.
+    pub const MOD_UI: &str = "mod_ui";
 }
 
 /// The parameters of the handshake frame a [`MessageSink`] writes before
@@ -174,6 +186,16 @@ pub enum ProtocolMessage {
     /// This frame travels in the opposite direction from every other frame in
     /// the enum: the host writes it to the agent's stdin.
     ControlResponse(ControlResponseFrame),
+    /// A host's press of a button a mod drew.
+    ///
+    /// Unlike a control response this answers no request: the tree that showed
+    /// the button arrived earlier as a `system` / `mod_ui` frame, and what the
+    /// activation returns arrives the same way — as new `mod_ui` and
+    /// `mod_panel` frames, never as a reply to this line. That is why it is its
+    /// own frame type rather than a third `control_request` subtype, which
+    /// would promise a request the agent is waiting on. It too travels
+    /// host-to-agent, on stdin, under the `mod_ui` capability.
+    ModAction(ModActionFrame),
 }
 
 impl ProtocolMessage {
@@ -211,6 +233,7 @@ impl ProtocolMessage {
             Self::StreamEvent(_) => "stream_event",
             Self::ControlRequest(_) => "control_request",
             Self::ControlResponse(_) => "control_response",
+            Self::ModAction(_) => "mod_action",
         }
     }
 
@@ -586,6 +609,46 @@ impl ControlRequestFrame {
             ));
         }
         Ok(frame)
+    }
+}
+
+/// A host's press of a mod's button, on stdin.
+///
+/// `id` is the button id as the mod named it in `$.ui.button(label, id)`. An id
+/// no handler is registered for is ignored by the runtime — a host that guesses
+/// presses nothing — so this frame carries no correlation id and expects no
+/// answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModActionFrame {
+    /// The button id the host pressed.
+    pub id: String,
+}
+
+impl ModActionFrame {
+    /// Parse one stdin line, requiring it to be a `mod_action` frame.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlFrameError`] for malformed JSON or a different frame type.
+    pub fn parse_line(line: &str) -> Result<Self, ControlFrameError> {
+        let message: ProtocolMessage = serde_json::from_str(line)?;
+        match message {
+            ProtocolMessage::ModAction(frame) => Ok(frame),
+            other => Err(ControlFrameError::WrongType {
+                expected: "mod_action",
+                actual: other.kind(),
+            }),
+        }
+    }
+
+    /// The id this line presses, when it is a `mod_action` frame.
+    ///
+    /// The headless stdin reader tries this before the control-response parse:
+    /// a line it cannot recognize is dropped with a debug log, and a button the
+    /// host pressed deserves better than silence about whether it arrived.
+    #[must_use]
+    pub fn id_from_line(line: &str) -> Option<String> {
+        Self::parse_line(line).ok().map(|frame| frame.id)
     }
 }
 
@@ -1487,6 +1550,7 @@ mod tests {
             "StreamEventFrame",
             "ControlRequestFrame",
             "ControlResponseFrame",
+            "ModActionFrame",
         ] {
             assert!(defs.contains_key(frame), "missing {frame} in the schema");
         }
@@ -1511,6 +1575,49 @@ mod tests {
             "the committed schema drifted; regenerate it with \
              cargo run -p codape-events --bin codape-events-schema > schemas/protocol-v1.json"
         );
+    }
+
+    /// A button press is the one frame the host writes that is not an answer to
+    /// a request, so its shape is pinned here: `type` and `id`, nothing else.
+    #[test]
+    fn a_mod_action_frame_is_one_line_and_carries_only_its_id() {
+        let frame = ProtocolMessage::ModAction(ModActionFrame {
+            id: "show-details".to_string(),
+        });
+        let line = frame.to_line();
+        assert_eq!(line, "{\"type\":\"mod_action\",\"id\":\"show-details\"}\n");
+        assert_eq!(frame.kind(), "mod_action");
+        assert_eq!(
+            ModActionFrame::parse_line(line.trim_end())
+                .expect("parses back")
+                .id,
+            "show-details"
+        );
+    }
+
+    /// A host that writes the wrong frame gets a typed refusal, not a silent
+    /// drop: an approval answered as a button press must not look like nothing
+    /// arrived.
+    #[test]
+    fn a_mod_action_line_rejects_other_frame_types() {
+        let control = serde_json::to_string(&ProtocolMessage::ControlResponse(
+            ControlResponseFrame::allow("r1", ""),
+        ))
+        .expect("a control response serializes");
+        let error = ModActionFrame::parse_line(&control).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ControlFrameError::WrongType {
+                    expected: "mod_action",
+                    actual: "control_response"
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(ModActionFrame::parse_line("{ not json").is_err());
+        // No id is not a press.
+        assert!(ModActionFrame::parse_line(r#"{"type":"mod_action"}"#).is_err());
     }
 
     #[test]
