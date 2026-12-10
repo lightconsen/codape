@@ -56,6 +56,50 @@ impl super::ReplLoop {
         self.mod_ui.ui_handle.is_some()
     }
 
+    /// Declare the surface mods should see, and whether this loop is interactive.
+    ///
+    /// Set by the orchestrator from `--surface` / `CODAPE_SURFACE` alongside the
+    /// interactive flag, before `apply_cli_config` builds the mod runtime that
+    /// reads them.
+    pub fn with_surface(
+        &mut self,
+        declared: Option<String>,
+        interactive: bool,
+        press_channel: bool,
+    ) {
+        self.surface_claim = declared;
+        self.interactive = interactive;
+        self.press_channel = press_channel;
+    }
+
+    /// The surface a headless run reports to mods.
+    ///
+    /// The id is the host's to claim (it knows whether it is an editor panel or a
+    /// web backend); the capabilities are the run's to derive, because they describe
+    /// what this process can deliver rather than what is watching. `activatable` is
+    /// whether a press has a channel back in — the stream-json control line — and a
+    /// headless run never reports a mouse or a picture, since it draws neither.
+    pub(crate) fn headless_surface(
+        declared: Option<&str>,
+        activatable: bool,
+    ) -> codape_core::surface::SurfaceDescriptor {
+        let id = declared.unwrap_or(codape_core::surface::SurfaceId::TERMINAL);
+        codape_core::surface::SurfaceDescriptor::new(
+            id,
+            codape_core::surface::SurfaceCapabilities::headless(activatable),
+        )
+        .unwrap_or_else(|error| {
+            // `--surface` validates at parse time, so reaching here means an
+            // internal caller passed a bad id. Falling back keeps a mis-declared
+            // surface a rendering question rather than a crash.
+            tracing::warn!(%error, "invalid surface id; reporting the terminal");
+            codape_core::surface::SurfaceDescriptor {
+                id: codape_core::surface::SurfaceId::terminal(),
+                capabilities: codape_core::surface::SurfaceCapabilities::headless(activatable),
+            }
+        })
+    }
+
     pub const fn with_headless_permission_control(&mut self, enabled: bool) {
         self.host.permissions.headless_control = enabled;
     }
@@ -857,10 +901,31 @@ impl super::ReplLoop {
                         // makes its id and capabilities reach mods through
                         // `e.surface` / `e.surfaceCapabilities`.
                         let mut surfaces = codape_core::surface::SurfaceRegistry::new();
-                        if let Err(error) =
-                            surfaces.register(Arc::new(codape_ui::surface::TerminalSurface::new()))
-                        {
-                            tracing::warn!(%error, "could not register the terminal surface");
+                        // An interactive loop is the terminal: it draws, it has a
+                        // pointer, and a `--surface` claim would only mislead. A
+                        // headless run draws nothing, so it reports the identity the
+                        // host declared with the capabilities the channel actually
+                        // has — mods branch on `e.surface` and `mouse`, and telling
+                        // them a terminal was clicking buttons nothing could click
+                        // was the old lie.
+                        let surface: Arc<dyn codape_core::surface::UiSurface + Send + Sync> =
+                            if self.interactive {
+                                if self.surface_claim.is_some() {
+                                    tracing::debug!(
+                                        "--surface is for headless runs; the interactive loop is the terminal"
+                                    );
+                                }
+                                Arc::new(codape_ui::surface::TerminalSurface::new())
+                            } else {
+                                Arc::new(codape_ui::surface::TextSurface::new(
+                                    Self::headless_surface(
+                                        self.surface_claim.as_deref(),
+                                        self.press_channel,
+                                    ),
+                                ))
+                            };
+                        if let Err(error) = surfaces.register(surface) {
+                            tracing::warn!(%error, "could not register the session surface");
                         }
                         let mod_session = codape_mods::ModSession {
                             cwd: session_cwd.to_string_lossy().to_string(),

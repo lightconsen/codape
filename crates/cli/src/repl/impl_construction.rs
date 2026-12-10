@@ -159,6 +159,11 @@ impl ReplLoop {
             history: Vec::new(),
             command_history: CommandHistory::new(1000),
             mod_ui: ModUiState::default(),
+            surface_claim: None,
+            press_channel: false,
+            // A loop built without the orchestrator is the terminal; the
+            // orchestrator overrides these via `with_surface`.
+            interactive: true,
             cron_rx: None,
             config_watcher: None,
             config_changed_rx: None,
@@ -681,6 +686,11 @@ impl ReplLoop {
             history: Vec::new(),
             command_history: CommandHistory::new(1000),
             mod_ui: ModUiState::default(),
+            surface_claim: None,
+            press_channel: false,
+            // A loop built without the orchestrator is the terminal; the
+            // orchestrator overrides these via `with_surface`.
+            interactive: true,
             cron_rx: Some(cron_rx),
             config_watcher,
             config_changed_rx,

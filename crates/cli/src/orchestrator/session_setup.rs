@@ -457,6 +457,11 @@ impl StartupOrchestrator {
         if let Some(ref pm) = self.ctx.plugins.manager {
             repl.with_plugin_manager(Arc::clone(pm));
         }
+        // Declared before `configure_repl`, because the mod runtime is loaded
+        // inside it and reads this into `e.surface`. `streaming_protocol` is the
+        // press channel: a stream-json host can answer a button, a text-only run
+        // cannot, and that difference is what a mod branches on.
+        repl.with_surface(self.ctx.io.surface.clone(), interactive, streaming_protocol);
         self.configure_repl(&mut repl, interactive);
         if streaming_protocol {
             let handshake = codape_events::Handshake {

@@ -199,6 +199,7 @@ impl StartupOrchestrator {
         self.ctx.limits.infer_artifacts = !args.no_required_artifacts;
         self.ctx.limits.verify_on_finish = args.verify_on_finish;
         self.ctx.io.verbose_tool_input = args.verbose_tool_input;
+        self.ctx.io.surface.clone_from(&args.surface);
         self.ctx.io.replay_user_messages = args.replay_user_messages;
         self.ctx.io.include_partial_messages = args.include_partial_messages;
         self.ctx.model.effort.clone_from(&args.effort);

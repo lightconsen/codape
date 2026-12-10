@@ -152,6 +152,25 @@ pub struct SurfaceCapabilities {
 }
 
 impl SurfaceCapabilities {
+    /// What a **headless** run can present, given whether a press can reach it.
+    ///
+    /// A headless codape is not showing anything to anyone: it writes frames. The
+    /// element tree still travels (a host renders it), and a button still means
+    /// something *if* the host has a channel to answer with — the stream-json
+    /// control line for presses. Pointer events and pictures never cross either
+    /// way, so both are false whatever the process happens to be attached to.
+    ///
+    /// Before this existed a `-p` run reported [`Self::TERMINAL`], which told mods
+    /// a mouse was clicking buttons that nothing could click.
+    #[must_use]
+    pub const fn headless(activatable: bool) -> Self {
+        Self {
+            interactive: activatable,
+            mouse: false,
+            images: false,
+        }
+    }
+
     /// The terminal: keyboard focus and mouse clicks, no image protocol.
     pub const TERMINAL: Self = Self {
         interactive: true,
@@ -331,6 +350,28 @@ mod tests {
         ))
     }
 
+    /// A headless run advertises only what its channel can carry. `activatable`
+    /// is the difference between stream-json (where a host can write a press) and
+    /// plain `-p` (where it cannot), and mouse/images are false either way — a
+    /// headless codape draws nothing, however real the terminal behind it is.
+    #[test]
+    fn headless_capabilities_follow_the_press_channel_only() {
+        let live = SurfaceCapabilities::headless(true);
+        assert!(live.interactive);
+        assert!(!live.mouse);
+        assert!(!live.images);
+
+        let silent = SurfaceCapabilities::headless(false);
+        assert!(!silent.interactive, "no channel, no affordance");
+        assert!(!silent.mouse);
+        assert!(!silent.images);
+
+        // The point of the function is the contrast with `TERMINAL`, which says
+        // `mouse: true`; asserting that difference here would be asserting a
+        // constant, so it is pinned where it is observable instead — the
+        // derivation in `crates/cli` and the `--surface` end-to-end tests in
+        // `crates/cli/tests/e2e_mod_ui_stream.rs`.
+    }
     #[test]
     fn surface_ids_are_validated() {
         assert_eq!(SurfaceId::new("").unwrap_err(), SurfaceError::Empty);

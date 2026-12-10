@@ -171,13 +171,16 @@ raw lines and a socket.
    `mod_ui` trees are transcript content. Never apply a panel update by replacing
    your whole panel set — updates are per slot, in order, precisely so one mod
    cannot erase another's.
-10. **Say what you are.** The daemon's auth frame takes a `surface` id — `ide`,
-    `desktop`, `web`, or your own name — and mods read it as `e.surface` to decide
-    what to draw at all. Attach without it and every one of those checks answers
-    `web`, which is the daemon's honest ignorance rather than your host's identity.
-    What you *cannot* declare is capabilities: the daemon reports
-    `interactive: true, mouse: false, images: false` because that is what the socket
-    carries, so a mod never renders an affordance your transport cannot deliver.
+10. **Say what you are.** Mods read `e.surface` to decide whether to draw something
+    at all, and no transport can guess your identity for you. Declare it: on the
+    daemon, the auth frame's `surface`; on a subprocess, `--surface` or
+    `CODAPE_SURFACE`. Skip it and every `ide`-aware mod answers false forever —
+    the daemon says `web`, the subprocess keeps the honest `terminal`. What you
+    cannot declare either way is capabilities: they are derived from the channel
+    (`interactive: true` only where a press can actually arrive, `mouse`/`images`
+    false because nothing crosses), so a mod never renders an affordance your
+    transport cannot deliver — and a text-only `-p` run correctly reports that it
+    has no buttons to press.
 11. **Distinguish "did not finish" from "finished".** `result.is_error` is false
     only for `success`. `error_no_output` means a turn produced nothing (usually a
     reasoning budget that filled with thinking — see the model-table note in
