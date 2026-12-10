@@ -89,31 +89,33 @@ async fn start_server_recording_handles(
 
     let addr = start_server_with_factory(
         config,
-        std::sync::Arc::new(move || {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut engine = codape_core::engine::QueryEngine::new(
-                Box::new(SlowScriptedModel { answer, delay }),
-                codape_core::types::ModelId::sonnet(),
-                codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
-                codape_core::permission_engine::PermissionEngine::new(
-                    codape_core::permissions::PermissionChecker::new(
-                        codape_core::permissions::PermissionMode::BypassPermissions,
+        std::sync::Arc::new(
+            move |_request: codape_session::engine_factory::EngineRequest| {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                let mut engine = codape_core::engine::QueryEngine::new(
+                    Box::new(SlowScriptedModel { answer, delay }),
+                    codape_core::types::ModelId::sonnet(),
+                    codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
+                    codape_core::permission_engine::PermissionEngine::new(
+                        codape_core::permissions::PermissionChecker::new(
+                            codape_core::permissions::PermissionMode::BypassPermissions,
+                        ),
                     ),
-                ),
-                tx,
-            );
-            engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
-            if let Ok(mut recorded) = recorder.lock() {
-                recorded.push(engine.interrupt_handle());
-            }
-            codape_session::engine_factory::SessionEngineParts {
-                engine,
-                events: rx,
-                confirmations: None,
-                elicitation: None,
-                mod_ui: None,
-            }
-        }),
+                    tx,
+                );
+                engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
+                if let Ok(mut recorded) = recorder.lock() {
+                    recorded.push(engine.interrupt_handle());
+                }
+                codape_session::engine_factory::SessionEngineParts {
+                    engine,
+                    events: rx,
+                    confirmations: None,
+                    elicitation: None,
+                    mod_ui: None,
+                }
+            },
+        ),
     )
     .await;
 
@@ -210,28 +212,30 @@ async fn start_server_with_factory(
 /// Start a server, optionally with an engine whose model answers `answer`.
 async fn start_server_with(config: ServerConfig, answer: Option<&'static str>) -> SocketAddr {
     let factory = answer.map(|answer| {
-        std::sync::Arc::new(move || {
-            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-            let mut engine = codape_core::engine::QueryEngine::new(
-                Box::new(ScriptedModel(answer)),
-                codape_core::types::ModelId::sonnet(),
-                codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
-                codape_core::permission_engine::PermissionEngine::new(
-                    codape_core::permissions::PermissionChecker::new(
-                        codape_core::permissions::PermissionMode::BypassPermissions,
+        std::sync::Arc::new(
+            move |_request: codape_session::engine_factory::EngineRequest| {
+                let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+                let mut engine = codape_core::engine::QueryEngine::new(
+                    Box::new(ScriptedModel(answer)),
+                    codape_core::types::ModelId::sonnet(),
+                    codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
+                    codape_core::permission_engine::PermissionEngine::new(
+                        codape_core::permissions::PermissionChecker::new(
+                            codape_core::permissions::PermissionMode::BypassPermissions,
+                        ),
                     ),
-                ),
-                tx,
-            );
-            engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
-            codape_session::engine_factory::SessionEngineParts {
-                engine,
-                events: rx,
-                confirmations: None,
-                elicitation: None,
-                mod_ui: None,
-            }
-        }) as codape_session::engine_factory::EngineFactory
+                    tx,
+                );
+                engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
+                codape_session::engine_factory::SessionEngineParts {
+                    engine,
+                    events: rx,
+                    confirmations: None,
+                    elicitation: None,
+                    mod_ui: None,
+                }
+            },
+        ) as codape_session::engine_factory::EngineFactory
     });
 
     start_on_free_port(config, factory).await
@@ -1246,33 +1250,35 @@ async fn start_server_with_prompts() -> (SocketAddr, std::sync::Arc<std::sync::M
 {
     let executor = RecordingExecutor::default();
     let executed = std::sync::Arc::clone(&executor.executed);
-    let factory: codape_session::engine_factory::EngineFactory = std::sync::Arc::new(move || {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let bus = codape_core::confirmation_bus::ConfirmationBus::new(4);
-        let mut engine = codape_core::engine::QueryEngine::new(
-            Box::new(ToolThenAnswerModel {
-                calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            }),
-            codape_core::types::ModelId::sonnet(),
-            codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
-            // Default, not bypass: the prompt is the thing under test.
-            codape_core::permission_engine::PermissionEngine::new(
-                codape_core::permissions::PermissionChecker::new(
-                    codape_core::permissions::PermissionMode::Default,
+    let factory: codape_session::engine_factory::EngineFactory = std::sync::Arc::new(
+        move |_request: codape_session::engine_factory::EngineRequest| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let bus = codape_core::confirmation_bus::ConfirmationBus::new(4);
+            let mut engine = codape_core::engine::QueryEngine::new(
+                Box::new(ToolThenAnswerModel {
+                    calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                }),
+                codape_core::types::ModelId::sonnet(),
+                codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
+                // Default, not bypass: the prompt is the thing under test.
+                codape_core::permission_engine::PermissionEngine::new(
+                    codape_core::permissions::PermissionChecker::new(
+                        codape_core::permissions::PermissionMode::Default,
+                    ),
                 ),
-            ),
-            tx,
-        );
-        engine.set_tool_executor(Box::new(executor.clone()));
-        engine.set_confirmation_bus(bus.clone());
-        codape_session::engine_factory::SessionEngineParts {
-            engine,
-            events: rx,
-            confirmations: Some(bus),
-            elicitation: None,
-            mod_ui: None,
-        }
-    });
+                tx,
+            );
+            engine.set_tool_executor(Box::new(executor.clone()));
+            engine.set_confirmation_bus(bus.clone());
+            codape_session::engine_factory::SessionEngineParts {
+                engine,
+                events: rx,
+                confirmations: Some(bus),
+                elicitation: None,
+                mod_ui: None,
+            }
+        },
+    );
     let config = ServerConfig {
         valid_keys: vec!["key".into()],
         idle_timeout: Duration::from_secs(3600),
@@ -1512,33 +1518,35 @@ impl codape_core::api_client::ApiClient for ElicitThenAnswerModel {
 
 /// Start a server whose session has an elicitation bus wired to the engine.
 async fn start_server_with_elicitation() -> SocketAddr {
-    let factory: codape_session::engine_factory::EngineFactory = std::sync::Arc::new(move || {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let bus = codape_core::elicitation_bus::ElicitationBus::new(4);
-        let mut engine = codape_core::engine::QueryEngine::new(
-            Box::new(ElicitThenAnswerModel {
-                calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
-            }),
-            codape_core::types::ModelId::sonnet(),
-            codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
-            codape_core::permission_engine::PermissionEngine::new(
-                codape_core::permissions::PermissionChecker::new(
-                    codape_core::permissions::PermissionMode::Default,
+    let factory: codape_session::engine_factory::EngineFactory = std::sync::Arc::new(
+        move |_request: codape_session::engine_factory::EngineRequest| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let bus = codape_core::elicitation_bus::ElicitationBus::new(4);
+            let mut engine = codape_core::engine::QueryEngine::new(
+                Box::new(ElicitThenAnswerModel {
+                    calls: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+                }),
+                codape_core::types::ModelId::sonnet(),
+                codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
+                codape_core::permission_engine::PermissionEngine::new(
+                    codape_core::permissions::PermissionChecker::new(
+                        codape_core::permissions::PermissionMode::Default,
+                    ),
                 ),
-            ),
-            tx,
-        );
-        engine.set_elicitation_handler(Box::new(
-            codape_core::elicitation::BusElicitationHandler::new(bus.clone()),
-        ));
-        codape_session::engine_factory::SessionEngineParts {
-            engine,
-            events: rx,
-            confirmations: None,
-            elicitation: Some(bus),
-            mod_ui: None,
-        }
-    });
+                tx,
+            );
+            engine.set_elicitation_handler(Box::new(
+                codape_core::elicitation::BusElicitationHandler::new(bus.clone()),
+            ));
+            codape_session::engine_factory::SessionEngineParts {
+                engine,
+                events: rx,
+                confirmations: None,
+                elicitation: Some(bus),
+                mod_ui: None,
+            }
+        },
+    );
     let config = ServerConfig {
         valid_keys: vec!["key".into()],
         idle_timeout: Duration::from_secs(3600),
@@ -1757,7 +1765,7 @@ impl codape_core::api_client::ApiClient for HistoryEcho {
 
 /// An engine factory whose model reports how long the conversation is.
 fn history_echo_factory() -> codape_session::engine_factory::EngineFactory {
-    std::sync::Arc::new(|| {
+    std::sync::Arc::new(|_request| {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let mut engine = codape_core::engine::QueryEngine::new(
             Box::new(HistoryEcho),
@@ -2135,50 +2143,52 @@ fn mod_factory(
     answer: &'static str,
     mods_dir: std::path::PathBuf,
 ) -> codape_session::engine_factory::EngineFactory {
-    std::sync::Arc::new(move || {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let bus = codape_core::elicitation_bus::ElicitationBus::new(4);
-        let mut engine = codape_core::engine::QueryEngine::new(
-            Box::new(ScriptedModel(answer)),
-            codape_core::types::ModelId::sonnet(),
-            codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
-            codape_core::permission_engine::PermissionEngine::new(
-                codape_core::permissions::PermissionChecker::new(
-                    codape_core::permissions::PermissionMode::BypassPermissions,
+    std::sync::Arc::new(
+        move |_request: codape_session::engine_factory::EngineRequest| {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let bus = codape_core::elicitation_bus::ElicitationBus::new(4);
+            let mut engine = codape_core::engine::QueryEngine::new(
+                Box::new(ScriptedModel(answer)),
+                codape_core::types::ModelId::sonnet(),
+                codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
+                codape_core::permission_engine::PermissionEngine::new(
+                    codape_core::permissions::PermissionChecker::new(
+                        codape_core::permissions::PermissionMode::BypassPermissions,
+                    ),
                 ),
-            ),
-            tx,
-        );
-        engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
-        let session = codape_mods::ModSession {
-            cwd: "/tmp".to_string(),
-            model: "claude-sonnet-4-6".to_string(),
-            permission_mode: "BypassPermissions".to_string(),
-            surface: codape_core::surface::SurfaceDescriptor::new(
-                codape_core::surface::SurfaceId::WEB,
-                codape_core::surface::SurfaceCapabilities {
-                    interactive: true,
-                    mouse: false,
-                    images: false,
-                },
-            )
-            .expect("web is a known surface id"),
-        };
-        let runtime = codape_mods::ModRuntime::load_dir(&mods_dir, session).expect("mods load");
-        let executor = codape_mods::JsHookExecutor::new(runtime);
-        let mod_ui = executor.ui_handle();
-        engine.set_hooks(std::sync::Arc::new(executor));
-        engine.set_elicitation_handler(Box::new(
-            codape_core::elicitation::BusElicitationHandler::new(bus.clone()),
-        ));
-        codape_session::engine_factory::SessionEngineParts {
-            engine,
-            events: rx,
-            confirmations: None,
-            elicitation: Some(bus),
-            mod_ui: Some(mod_ui),
-        }
-    })
+                tx,
+            );
+            engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
+            let session = codape_mods::ModSession {
+                cwd: "/tmp".to_string(),
+                model: "claude-sonnet-4-6".to_string(),
+                permission_mode: "BypassPermissions".to_string(),
+                surface: codape_core::surface::SurfaceDescriptor::new(
+                    codape_core::surface::SurfaceId::WEB,
+                    codape_core::surface::SurfaceCapabilities {
+                        interactive: true,
+                        mouse: false,
+                        images: false,
+                    },
+                )
+                .expect("web is a known surface id"),
+            };
+            let runtime = codape_mods::ModRuntime::load_dir(&mods_dir, session).expect("mods load");
+            let executor = codape_mods::JsHookExecutor::new(runtime);
+            let mod_ui = executor.ui_handle();
+            engine.set_hooks(std::sync::Arc::new(executor));
+            engine.set_elicitation_handler(Box::new(
+                codape_core::elicitation::BusElicitationHandler::new(bus.clone()),
+            ));
+            codape_session::engine_factory::SessionEngineParts {
+                engine,
+                events: rx,
+                confirmations: None,
+                elicitation: Some(bus),
+                mod_ui: Some(mod_ui),
+            }
+        },
+    )
 }
 
 /// A served session's mod tree reaches the client during the query, and the

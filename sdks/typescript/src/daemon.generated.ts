@@ -54,6 +54,19 @@ export type WsAuth =
   * the id is unknown (a client's cached id must not wedge reconnects).
   */
   session_id?: string | null;
+  /**
+  * What the host presenting this session is, as a surface id
+  * (`ide`, `desktop`, `web`, or the host's own `[a-z0-9_-]` name).
+  *
+  * Mods read it as `e.surface`, and it is the only part of a surface's
+  * identity that a client may claim: what the surface *can present* is a fact
+  * about this transport, not about the host, so capabilities never come from
+  * here (see `SERVED_SURFACE_CAPABILITIES` in `codape-session`). A value that
+  * is not a valid id falls back to `web` rather than failing the connection —
+  * the field is a presentation hint, and refusing auth over one would turn a
+  * typo into an outage.
+  */
+  surface?: string | null;
   /** The bearer token checked against the server's keys. */
   token: string;
   /**

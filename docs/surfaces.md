@@ -6,9 +6,13 @@ and not a rendering API. The abstraction in `codape-core::surface` answers one
 question — *which front end is showing this session, and what can it present?* —
 and gives the engine, the mod runtime and every host the same answer.
 
-Codape ships **one** surface implementation, the terminal. The abstraction
-exists so that adding a second one is a host-side project, not a fork of the
-engine or the mod runtime. This file is the presentation half;
+Codape ships **one** surface implementation, the terminal — the only
+`UiSurface` this repository renders. The abstraction exists so that adding a
+second one is a host-side project, not a fork of the engine or the mod runtime,
+and that is not just a claim about intent: the element tree, the panel updates,
+the button press and the surface's *identity* all cross the machine-readable
+protocols, so a host outside this process can be a surface with nothing to
+install beyond a socket or a subprocess. This file is the presentation half;
 [building-surfaces.md](building-surfaces.md) is the transport half — which
 protocol to drive, what a host must handle, and how to test it.
 
@@ -91,19 +95,62 @@ terminal.
   already knows.
 - The CLI registers exactly that surface when it builds the mod session, and
   passes `active_descriptor()` into `ModSession`.
-- `core::wire_protocol` and the stream-json protocol both carry mod UI, so a
-  surface outside this process receives the same tree.
-- Mod panels carry the same way: `WireEvent::ModPanel` and the `mod_panel`
-  frame. The terminal draws them from `codape_ui::panel::PanelStore` in a band
-  between the transcript and the prompt; a headless run ignores them, having no
-  surface to hold a slot.
+- Every machine-readable transport carries the tree **and** the activation:
+  `WireEvent::ModUi` with `WireRequest::ModActivate`, the stream-json
+  `system`/`mod_ui` frame with a `mod_action` line on stdin, and the daemon's
+  `mod_ui` frame with `mod_activate`. A host can render a mod's UI and click its
+  buttons without this repository's code in its process.
+- Mod panels carry the same way: `WireEvent::ModPanel` and the `mod_panel` frame
+  (or the daemon's `mod_panel`). The terminal draws them from
+  `codape_ui::panel::PanelStore` in a band between the transcript and the prompt.
+  A headless run draws none — it has no slot to hold — but it still *emits* them,
+  because those frames are the host's contract rather than this process's
+  rendering plan.
 
-Only the terminal is registered as a `UiSurface`. An editor reaches a running
-session through a different path — `codape ide bridge`, a stdio MCP server that
-talks to the daemon over WebSocket (see [mcp.md](mcp.md#reaching-a-running-session-from-an-editor)).
-That path carries text tool calls, not the mod element tree, so an IDE host for
-`UiSurface` is still unbuilt: a surface that renders `UiElement`s inside an
-editor needs an implementation this repository does not have.
+Only the terminal is registered as a `UiSurface` *in this process*: nothing here
+draws `UiElement`s inside an editor. An editor that attaches to the daemon as a
+surface does get the tree, the panels and the press — what it has to write itself
+is the renderer, which is the point of the split. `codape ide bridge` reaches a
+running session over the daemon (see
+[mcp.md](mcp.md#reaching-a-running-session-from-an-editor)), and served sessions
+load mods on the same `CODAPE_MODS` opt-in the CLI uses, so the path an
+element-rendering host needs exists end to end. What remains unbuilt is the host:
+an editor-side renderer for `UiElement`.
+
+## Identity over the protocol
+
+A mod asks the surface one question — *where am I* — through `e.surface` and
+`e.surfaceCapabilities`. For a session served by `codape serve`, the id comes from
+the client and the capabilities come from the transport, and that split is the
+whole design:
+
+| | Who decides | Why |
+|---|---|---|
+| `e.surface` (the id) | **the host**, on the auth frame (`surface`) | Only the client knows whether it is an editor panel, a desktop window or a browser. Before the field existed every served session answered `web`, which made a mod's `ide` check permanently false rather than merely default. |
+| `e.surfaceCapabilities` | **the daemon**, always `{ interactive: true, mouse: false, images: false }` | These are facts about what the wire carries. A press reaches a button, so `interactive` is true. No pointer event and no image ever crosses the socket, so `mouse` and `images` are false whatever the host is. Letting a client claim `mouse: true` would only persuade mods to draw affordances that can never be clicked. |
+
+Four rules fall out of it:
+
+- **An invalid or absent declaration becomes `web`, not an error.** The field is a
+  presentation hint; refusing a connection over a typo would turn a cosmetic
+  mistake into an outage. `resolve_surface`
+  ([`server/src/session/protocol.rs`](../crates/server/src/session/protocol.rs))
+  validates the id and logs when it discards one.
+- **The id is a name, not an enum.** `SurfaceId` accepts any `[a-z0-9_-]` string,
+  so `my-app` is a legitimate answer and a mod may branch on it; the
+  `KNOWN_SURFACE_IDS` four are the names this project has spoken for.
+- **The surface belongs to whoever builds the engine.** A mod runtime reads the
+  descriptor when it loads, and the engine is built on the session's first query —
+  so a reattaching client that declares a different id does not retroactively
+  change what the mods already saw. Attaching late means inheriting the first
+  connection's answer.
+- **`terminal` is never a served session's answer.** Nothing over a socket is the
+  terminal, and a mod that only makes sense there is meant to check for it.
+
+```jsonc
+// the auth frame of a surface declaring itself
+{"token": "…", "role": "remote", "surface": "ide", "version": 1}
+```
 
 ## Adding a surface
 
@@ -111,7 +158,10 @@ editor needs an implementation this repository does not have.
    `render_text()`; render `UiElement`s with the host's own widgets.
 2. Register it in a `SurfaceRegistry` and `set_active` when that host is the
    one presenting the session.
-3. Pass `active_descriptor()` as `ModSession.surface`.
+3. Pass `active_descriptor()` as `ModSession.surface`. A host that is out of
+   process declares the same fact on the daemon's auth frame
+   (`{"token": …, "surface": "ide"}`) — the only part of a surface's identity a
+   client may declare; see *Identity over the protocol* above.
 4. Route button activation to `ModUiHandle::activate`.
 5. For an out-of-process host, consume `WireEvent::ModUi` (or the stream-json
    `system`/`mod_ui` frame) and send activation back over the same channel the
@@ -162,6 +212,8 @@ dependencies, and both the session and the UI need to build one.
   on any surface; the flag describes the surface, not the mod API. See
   [ui.md](ui.md#pictures-in-the-transcript).
 - A surface that reports `interactive: false` still receives hooks and UI; it is
-  the host's job to hide affordances it cannot honour.
+  the host's job to hide affordances it cannot honour. A *served* session cannot
+  make that report at all: it is given `interactive: true`, because a press
+  crosses its socket — by construction, not by claim.
 - The registry is in-memory and per session. Persisting a preference for a
   surface is a host concern, not part of this contract.

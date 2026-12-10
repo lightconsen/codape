@@ -144,6 +144,16 @@ class Harness:
                 pass
 
 
+SURFACE_MOD_JS = (
+    "function register(on) {"
+    ' on("UserPromptSubmit", "*", function ($, e) {'
+    "  $.ui.render($.ui.text("
+    '   "surface=" + e.surface +'
+    '   " interactive=" + e.surfaceCapabilities.interactive +'
+    '   " mouse=" + e.surfaceCapabilities.mouse, "dim")); }); }'
+)
+
+
 class DaemonTest(unittest.TestCase):
     harnesses: list[Harness] = []
 
@@ -280,6 +290,36 @@ class DaemonTest(unittest.TestCase):
         with self.assertRaises(DaemonError) as refused:
             session.wait_for(lambda frame: session.kind_of(frame) == "error", timeout=15)
         self.assertEqual(refused.exception.code, "no_mods")
+
+    def test_a_declared_surface_reaches_the_mod(self):
+        """`e.surface` is the mod's only way to ask where it is drawn.
+
+        The id comes from the client, the capabilities from the transport: a host
+        may say it is an editor, but it cannot talk a mod into drawing a pointer
+        affordance no socket will ever deliver. Asserting both halves here, because
+        a unit test of the parse would prove neither.
+        """
+        mods = tempfile.mkdtemp(prefix="codape-py-surface-")
+        pathlib.Path(mods, "surface.js").write_text(SURFACE_MOD_JS, encoding="utf-8")
+        harness = self.start(mods=mods)
+        session = harness.connect(surface="ide")
+        self.addCleanup(session.close)
+
+        seen: list[dict] = []
+        session.query("hello", on_frame=seen.append)
+        tree = next(
+            (
+                frame
+                for frame in seen
+                if session.kind_of(frame) == "mod_ui" and "surface=" in json.dumps(frame)
+            ),
+            None,
+        )
+        self.assertIsNotNone(tree, f"no surface tree arrived: {[session.kind_of(f) for f in seen]}")
+        text = json.dumps(tree)
+        self.assertIn("surface=ide", text)
+        self.assertIn("interactive=true", text)
+        self.assertIn("mouse=false", text)
 
     def test_a_mod_tree_arrives_and_a_press_is_answered(self):
         mods = tempfile.mkdtemp(prefix="codape-py-mods-")

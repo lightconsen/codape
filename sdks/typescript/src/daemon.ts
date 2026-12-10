@@ -72,6 +72,18 @@ export interface DaemonOptions {
   session?: string;
   /** The protocol version this client speaks; the ack is the fact to branch on. */
   version?: number;
+  /**
+   * What this host is, as a surface id: `ide`, `desktop`, `web`, or the host's own
+   * name. Mods see it as `e.surface` and use it to decide what to draw at all.
+   *
+   * Declare it. A served session with no declaration reports `web`, which is the
+   * daemon's honest ignorance rather than your host's identity. What the surface
+   * *can present* is not settable here on purpose: a press crosses this socket, so
+   * `interactive` is true; no pointer event or image ever does, so `mouse` and
+   * `images` are false whatever you are — a client that could claim `mouse: true`
+   * would only persuade mods to draw affordance that can never be clicked.
+   */
+  surface?: string;
   /** Answer prompts automatically. Without it, wait for {@link answerPermission}. */
   onPermission?: (prompt: PermissionPrompt) => PermissionDecision | Promise<PermissionDecision>;
   /** Answer questions automatically. Without it, wait for {@link answerElicitation}. */
@@ -175,6 +187,7 @@ export class CodapeSession {
           token: options.token,
           role: options.role,
           session_id: options.session,
+          surface: options.surface,
           version: options.version,
         };
         socket.send(JSON.stringify(auth));

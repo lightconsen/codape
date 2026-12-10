@@ -4,7 +4,7 @@
 use codape_commands::registry::{CommandRegistry, register_all_commands};
 use codape_core::engine::{QueryEngine, SubmitOptions};
 use codape_core::types::EngineEvent;
-use codape_session::engine_factory::{EngineFactory, SessionEngineParts};
+use codape_session::engine_factory::{EngineFactory, EngineRequest, SessionEngineParts};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -26,7 +26,7 @@ pub use protocol::{
 };
 use protocol::{
     SUPPORTED_DAEMON_VERSIONS, confirmation_response, elicitation_frame, elicitation_result,
-    mod_frames, next_elicitation, next_prompt, permission_frame, query_frame,
+    mod_frames, next_elicitation, next_prompt, permission_frame, query_frame, resolve_surface,
 };
 
 // ─── Structured JSON Protocol Types ──────────────────────────────────────
@@ -615,6 +615,7 @@ impl Connection {
                 token: auth_msg.to_string(),
                 role: None,
                 session_id: None,
+                surface: None,
                 version: None,
             },
             |v| WsAuth {
@@ -626,6 +627,10 @@ impl Connection {
                 role: v.get("role").and_then(|r| r.as_str()).map(str::to_string),
                 session_id: v
                     .get("session_id")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string),
+                surface: v
+                    .get("surface")
                     .and_then(|s| s.as_str())
                     .map(str::to_string),
                 version: v
@@ -641,6 +646,10 @@ impl Connection {
             .filter(|v| SUPPORTED_DAEMON_VERSIONS.contains(v))
             .unwrap_or(DAEMON_PROTOCOL_VERSION);
 
+        // Resolved once for the connection: whichever query first builds this
+        // session's engine carries this surface into the mod runtime, and the
+        // surface cannot change under a runtime that already answered on it.
+        let surface = resolve_surface(auth.surface.as_deref());
         let (session_id, reattached) = match self.authenticate_or_attach(&auth) {
             Ok(v) => v,
             Err(e) => {
@@ -737,7 +746,13 @@ impl Connection {
                             // A query answers through the channel as it runs;
                             // everything else answers here.
                             let Some(response) =
-                                self.handle_message(&session_id, &text, &out_tx, &mut running_queries)
+                                self.handle_message(
+                                    &session_id,
+                                    &text,
+                                    &out_tx,
+                                    &mut running_queries,
+                                    &surface,
+                                )
                             else {
                                 continue;
                             };
@@ -830,6 +845,7 @@ impl Connection {
         text: &str,
         out: &tokio::sync::mpsc::UnboundedSender<String>,
         running_queries: &mut HashMap<String, codape_core::engine::InterruptHandle>,
+        surface: &codape_core::surface::SurfaceDescriptor,
     ) -> Option<WsResponse> {
         let req: WsRequest = match serde_json::from_str(text) {
             Ok(r) => r,
@@ -920,7 +936,9 @@ impl Connection {
                 // Create and seed the engine slot now, so the resumed history
                 // is in place before the first query even if no one ever
                 // attaches to start one.
-                let mut parts = factory();
+                let mut parts = factory(EngineRequest {
+                    surface: surface.clone(),
+                });
                 let mut resumed = parts.engine.session().clone();
                 resumed.messages = messages;
                 parts.engine.set_session(resumed);
@@ -975,7 +993,9 @@ impl Connection {
                             confirmations,
                             elicitation,
                             mod_ui,
-                        } = factory();
+                        } = factory(EngineRequest {
+                            surface: surface.clone(),
+                        });
                         let slot = SessionEngineSlot {
                             interrupt: engine.interrupt_handle(),
                             engine: Arc::new(tokio::sync::Mutex::new(SessionEngine {
@@ -2148,6 +2168,68 @@ mod tests {
                 .unwrap_err(),
             "session unknown"
         );
+    }
+
+    /// A declared surface is what a mod sees, so the parse has to be tested on the
+    /// inputs that arrive from arbitrary clients, not only the good one.
+    #[test]
+    fn an_auth_frame_declares_its_surface_and_invalid_ones_fall_back_to_web() {
+        use codape_core::surface::SurfaceId;
+        assert_eq!(resolve_surface(Some("ide")).id.as_str(), SurfaceId::IDE);
+        assert_eq!(
+            resolve_surface(Some("  desktop ")).id.as_str(),
+            SurfaceId::DESKTOP
+        );
+        // A host may name itself something this repository has never heard of; the
+        // id is a name, not an enum, and mods branch on the string.
+        assert_eq!(resolve_surface(Some("my-app")).id.as_str(), "my-app");
+        // Absent, blank and unusable spellings all mean the same thing to the
+        // daemon: it does not know, so it says the honest default.
+        for declared in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("Web App"),
+            Some("a/b"),
+            Some("has space"),
+        ] {
+            let surface = resolve_surface(declared);
+            assert_eq!(
+                surface.id.as_str(),
+                SurfaceId::WEB,
+                "{declared:?} should fall back to web"
+            );
+        }
+    }
+
+    /// Capabilities are the transport's claim, never the client's: the auth frame
+    /// has no field for them, so a host cannot make a mod draw a pointer affordance
+    /// the socket will never carry.
+    #[test]
+    fn a_served_session_reports_the_daemons_own_capabilities() {
+        let surface = resolve_surface(Some("desktop"));
+        assert!(
+            surface.capabilities.interactive,
+            "a press crosses the socket"
+        );
+        assert!(
+            !surface.capabilities.mouse,
+            "no pointer event crosses the socket: {:?}",
+            surface.capabilities
+        );
+        assert!(!surface.capabilities.images, "no image crosses the socket");
+    }
+
+    /// The engine request carries the surface into the mod runtime at build time.
+    #[test]
+    fn an_unbuilt_request_defaults_to_the_served_surface() {
+        let request = codape_session::engine_factory::EngineRequest::default();
+        assert_eq!(
+            request.surface.id.as_str(),
+            codape_core::surface::SurfaceId::WEB
+        );
+        assert!(request.surface.capabilities.interactive);
+        assert!(!request.surface.capabilities.mouse);
     }
 
     /// Detaching a session that is already gone is not an error: the idle

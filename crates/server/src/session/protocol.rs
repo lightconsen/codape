@@ -36,6 +36,18 @@ pub struct WsAuth {
     /// the id is unknown (a client's cached id must not wedge reconnects).
     #[serde(default)]
     pub session_id: Option<String>,
+    /// What the host presenting this session is, as a surface id
+    /// (`ide`, `desktop`, `web`, or the host's own `[a-z0-9_-]` name).
+    ///
+    /// Mods read it as `e.surface`, and it is the only part of a surface's
+    /// identity that a client may claim: what the surface *can present* is a fact
+    /// about this transport, not about the host, so capabilities never come from
+    /// here (see `SERVED_SURFACE_CAPABILITIES` in `codape-session`). A value that
+    /// is not a valid id falls back to `web` rather than failing the connection —
+    /// the field is a presentation hint, and refusing auth over one would turn a
+    /// typo into an outage.
+    #[serde(default)]
+    pub surface: Option<String>,
     /// The daemon protocol version the client speaks. The server answers
     /// with `protocol_version` in the ack: the version actually in force,
     /// falling back to the server default when the request names one this
@@ -148,6 +160,35 @@ pub struct ResumableSession {
     /// Whole seconds since the transcript last saw activity.
     #[serde(default)]
     pub age_secs: i64,
+}
+
+/// The surface a connection presents, resolved from what the client declared.
+///
+/// Unparseable or absent declarations become `web` with the capabilities the
+/// daemon knows it has. This is a pure function precisely so the fallback can be
+/// tested without a socket: the interesting case is the wrong input.
+#[must_use]
+pub(super) fn resolve_surface(declared: Option<&str>) -> codape_core::surface::SurfaceDescriptor {
+    codape_core::surface::SurfaceDescriptor::new(
+        declared
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .unwrap_or(codape_core::surface::SurfaceId::WEB),
+        codape_session::engine_factory::SERVED_SURFACE_CAPABILITIES,
+    )
+    .unwrap_or_else(|_| {
+        // An id the validator rejected is a client bug worth a log, but refusing a
+        // connection over a presentation hint is not.
+        tracing::warn!(
+            surface = %declared.unwrap_or_default(),
+            "invalid surface declaration on the auth frame; serving as web"
+        );
+        codape_core::surface::SurfaceDescriptor::new(
+            codape_core::surface::SurfaceId::WEB,
+            codape_session::engine_factory::SERVED_SURFACE_CAPABILITIES,
+        )
+        .unwrap_or_else(|_| codape_core::surface::SurfaceDescriptor::terminal())
+    })
 }
 
 /// A client's answer to a permission prompt.
