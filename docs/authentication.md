@@ -194,19 +194,20 @@ exposed deployment is: proxy terminates TLS → forwards to loopback `codape ser
 Since the daemon sees a plain local connection, the token is what distinguishes
 clients, and the proxy must not be reachable without it.
 
-## Two asymmetries worth knowing
+## Two things worth knowing
 
-- **Teleport's server requires a bearer token; its bundled client never sends
-  one.** [`server/src/teleport.rs`](../crates/server/src/teleport.rs) authenticates
-  every request before dispatch, while
-  [`bridge/src/teleport.rs`](../crates/bridge/src/teleport.rs) uses a bare HTTP
-  client configured only by `CODAPE_TELEPORT_URL` — no `Authorization` header. So a
-  token-configured rendezvous is unreachable from the stock `/teleport --share`
-  flow: it works today only against a service that has no token configured, which
-  in turn works only because such a service cannot bind non-loopback. The honest
-  fix is for the client to send the configured token; until then, do not treat the
-  rendezvous as the access-control boundary for a share — the share token is the
-  capability, and anyone who reads it can read that session.
+- **Teleport: the service always required a bearer token; the client only sends
+  one now.** [`server/src/teleport.rs`](../crates/server/src/teleport.rs)
+  authenticates before dispatch, while
+  [`bridge/src/teleport.rs`](../crates/bridge/src/teleport.rs) originally used a
+  bare HTTP client configured only by `CODAPE_TELEPORT_URL` — so a
+  token-configured rendezvous was unreachable from `/teleport --share`, and the
+  failure said nothing more than `401 Unauthorized`. The client now presents
+  `CODAPE_TELEPORT_TOKEN`, falling back to the first `CODAPE_API_KEYS` entry (the
+  list the service itself reads), and the service's own instruction is carried into
+  the error. Still true, and deliberate: the **share token is a capability**, not an
+  identity — anyone holding it can read that session, which is why `list` sits
+  behind the service token and a finished share should be revoked.
 - **The bridge gateway relays frames and says out loud that it does not
   authenticate the operator**
   ([`server/src/gateway.rs`](../crates/server/src/gateway.rs)): the mailbox "does

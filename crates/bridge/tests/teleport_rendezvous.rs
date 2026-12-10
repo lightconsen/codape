@@ -33,6 +33,81 @@ async fn start_service() -> String {
     format!("http://{address}")
 }
 
+/// The service started with a token list, as `codape teleport-service` does
+/// when `CODAPE_API_KEYS` is set.
+async fn start_service_with_token(token: &str) -> String {
+    let service = codape_server::teleport::TeleportService::new(0)
+        .with_auth(codape_server::ServiceAuth::new([token.to_string()]));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind a loopback port");
+    let address = listener.local_addr().expect("local address");
+    tokio::spawn(async move {
+        let _ = service.run_on(listener).await;
+    });
+    format!("http://{address}")
+}
+
+/// The defect this pair of tests exists for.
+///
+/// The service authenticated every request while the client sent no
+/// `Authorization` header at all, so a rendezvous started with tokens was
+/// unreachable from `/teleport --share` — and the failure read
+/// `sharing failed (401 Unauthorized)`, which names a status and hides the fix.
+#[tokio::test]
+async fn an_anonymous_client_is_refused_and_told_what_to_send() {
+    let base = start_service_with_token("teleport-key").await;
+    let anonymous = TeleportManager::new().with_rendezvous(TeleportRendezvous::new(&base));
+
+    let error = anonymous
+        .share(&session())
+        .await
+        .expect_err("a service with a token must not accept an anonymous share");
+    let message = error.to_string();
+    assert!(message.contains("401"), "{message}");
+    assert!(
+        message.contains("Authorization"),
+        "the service's own instruction must reach the caller, not just the status: {message}"
+    );
+}
+
+/// With the token presented — the way `from_env` resolves it from
+/// `CODAPE_TELEPORT_TOKEN` or the service's key list — the whole flow works
+/// against an authenticated service.
+#[tokio::test]
+async fn a_client_with_the_service_token_shares_joins_lists_and_revokes() {
+    let base = start_service_with_token("teleport-key").await;
+    let share_side = TeleportManager::new()
+        .with_rendezvous(TeleportRendezvous::new(&base).with_token("teleport-key"));
+    let join_side = TeleportManager::new()
+        .with_rendezvous(TeleportRendezvous::new(&base).with_token("teleport-key"));
+
+    let token = share_side
+        .share(&session())
+        .await
+        .expect("a bearer token opens the service");
+    let joined = join_side.join(&token).await.expect("join");
+    assert_eq!(joined.messages.len(), 2);
+    assert_eq!(join_side.list().await.expect("list").len(), 1);
+    assert!(join_side.revoke(&token).await.expect("revoke"));
+}
+
+/// A wrong token is a different answer from a missing one, and neither is
+/// reported as a missing share.
+#[tokio::test]
+async fn a_wrong_token_is_refused_rather_than_empty() {
+    let base = start_service_with_token("teleport-key").await;
+    let wrong =
+        TeleportManager::new().with_rendezvous(TeleportRendezvous::new(&base).with_token("nope"));
+    let error = wrong
+        .list()
+        .await
+        .expect_err("the wrong token must not list shares");
+    let message = error.to_string();
+    assert!(message.contains("403"), "{message}");
+    assert!(message.contains("invalid token"), "{message}");
+}
+
 #[tokio::test]
 async fn a_session_shared_on_one_machine_joins_on_another() {
     let base = start_service().await;
