@@ -87,6 +87,10 @@ Two things the wrapper cannot do for a host:
 
 ## Tests
 
+The test script passes `test/*.test.ts` rather than `test/`: Node 22 treats a
+directory argument as a module to load (`Cannot find module .../test`) while Node
+24+ walks it, and CI runs the oldest version this package claims to support.
+
 ```sh
 npm test                      # the wrapper against a scripted agent
 cargo build -p codape-cli --bins
