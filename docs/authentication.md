@@ -117,7 +117,9 @@ unusable by an editor unless the user invented a key. It now mints one:
 let token = format!("local_{}", uuid::Uuid::new_v4().simple());
 ```
 
-and records it in `~/.codape/daemon.pid` together with `{pid, address, version}`,
+and records it in `<config home>/daemon.pid` together with `{pid, address, version}`
+(the config home: `CLAUDE_CONFIG_DIR` when set, else `~/.codape` — the file follows the
+config home, not the home directory),
 through a write that creates the file mode **0600** (`write_private` in
 [`cli/src/daemon.rs`](../crates/cli/src/daemon.rs); the mode is set at creation,
 because a file left by an older build keeps its old mode through `open`, so an
@@ -160,7 +162,7 @@ session) so the check cannot be used to enumerate live ids.
 The repo has a small number of hard conventions that any deployment doc has to fit
 rather than contradict:
 
-- **`0600`, set at creation.** `~/.codape/daemon.pid`,
+- **0600**, set at creation. `<config home>/daemon.pid`,
   `~/.codape/bridge_tokens.json`, `~/.codape/mcp_tokens.json`, and
   `codape mcp export-token` output. The mode is applied when the file is created
   (and an existing file is tightened), because `open` keeps an old file's mode and

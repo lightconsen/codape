@@ -126,7 +126,10 @@ import { CodapeSession } from '@codape/sdk';
 // Find a running daemon the way an editor does: the state file records the
 // bound address (chosen at bind time, so it cannot be assumed) and the local
 // token, and the protocol version the daemon speaks.
-const session = await CodapeSession.fromStateFile(`${home}/.codape/daemon.pid`);
+// The state file follows the config home, not the home directory: with
+// CLAUDE_CONFIG_DIR set (what an isolated run should use) it is
+// `$CLAUDE_CONFIG_DIR/daemon.pid`, otherwise `~/.codape/daemon.pid`.
+const session = await CodapeSession.fromStateFile(`${configHome}/daemon.pid`);
 session.protocolVersion; // from the ack, not from what this client asked for
 
 const turn = await session.query('explain this repository', (frame) => {
