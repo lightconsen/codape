@@ -547,3 +547,65 @@ fn naming_no_script_keeps_the_built_in_scenarios_working() {
         "and says so, got: {report}"
     );
 }
+
+/// The double used to decide streaming by looking for `"stream":true` in the raw
+/// body, so the answer depended on the caller's JSON spacing rather than on the
+/// request. A host probing with `json.dumps` (which writes `"stream": true`) got
+/// plain text for a prompt that yields a tool call, and reasonably concluded the
+/// trigger did not exist.
+#[tokio::test]
+async fn request_body_spacing_does_not_change_the_mode() {
+    let (mut child, port) = start_server();
+    wait_for_server(port, 50).await;
+    let addr = format!("http://127.0.0.1:{port}/v1/messages");
+
+    let body = serde_json::json!({
+        "model": "K2.6",
+        "max_tokens": 1024,
+        "stream": true,
+        "messages": [{"role": "user", "content": "run a command with sudo"}],
+    });
+    let client = reqwest::Client::new();
+
+    // Compact, the way `serde_json` and therefore codape itself send it.
+    let compact = client
+        .post(&addr)
+        .header("Content-Type", "application/json")
+        .body(body.to_string())
+        .send()
+        .await
+        .expect("compact request");
+    let compact = compact.text().await.expect("compact body");
+
+    // The same document with the spaces Python's default writer adds.
+    let spaced = body
+        .as_object()
+        .expect("object")
+        .into_iter()
+        .map(|(key, value)| format!("\"{key}\": {value}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let spaced = client
+        .post(&addr)
+        .header("Content-Type", "application/json")
+        .body(format!("{{{spaced}}}"))
+        .send()
+        .await
+        .expect("spaced request");
+    let spaced = spaced.text().await.expect("spaced body");
+
+    assert!(
+        compact.contains("tool_use"),
+        "compact request lost the tool call: {compact}"
+    );
+    assert!(
+        spaced.contains("tool_use"),
+        "a space after the colon changed the model's answer: {spaced}"
+    );
+    assert!(
+        spaced.contains("data:"),
+        "the spaced request was not streamed: {spaced}"
+    );
+
+    let _ = child.kill();
+}

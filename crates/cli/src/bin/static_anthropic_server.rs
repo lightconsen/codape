@@ -233,7 +233,17 @@ fn handle_connection(mut stream: TcpStream, responses: &std::sync::Arc<StaticRes
 
     let prompt = extract_last_user_prompt(&body_str);
     let has_tool_result = latest_user_message_has_tool_result(&body_str);
-    let is_streaming = body_str.contains("\"stream\":true");
+    // Read the flag, do not look for it. Substring-matching `"stream":true` made the
+    // double's whole behaviour — tool calls versus plain text — depend on how the
+    // caller happened to serialize JSON: `codape` writes compact bodies so it worked,
+    // while a host probing with `json.dumps` defaults (`"stream": true`, one space)
+    // silently got the non-streaming answer and concluded the trigger was broken.
+    // Falling back to the substring keeps a hand-written body working if it is not
+    // valid JSON at all.
+    let is_streaming = serde_json::from_str::<serde_json::Value>(&body_str)
+        .ok()
+        .and_then(|value| value.get("stream").and_then(serde_json::Value::as_bool))
+        .unwrap_or_else(|| body_str.contains("\"stream\":true"));
     let turn_number = count_tool_results(&body_str) + 1;
     let has_json_schema = body_str.contains("You must respond with ONLY valid JSON")
         || body_str.contains("respond with JSON matching this schema");
