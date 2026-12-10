@@ -4,7 +4,7 @@
 
 Daemon server mode — provides WebSocket sessions and structured I/O for headless/SDK consumers. Enables Codape to run as a background service that external tools can connect to.
 
-This crate is the **external protocol**: out-of-process clients (IDEs, web/mobile, scripts) connect here. It is distinct from `codape-events` (`docs/events.md`), which is the **line-delimited stream protocol** on stdout (`--output-format stream-json`) plus session bookkeeping — there is no in-process event bus in either crate.
+This crate is the **external protocol**: out-of-process clients (IDEs, web/mobile, scripts) connect here. A host choosing between this crate, the subprocess stream and MCP — with the gotchas of each — is written up in [building-surfaces.md](building-surfaces.md); the token model is in [authentication.md](authentication.md). It is distinct from `codape-events` (`docs/events.md`), which is the **line-delimited stream protocol** on stdout (`--output-format stream-json`) plus session bookkeeping — there is no in-process event bus in either crate.
 
 ## Design
 

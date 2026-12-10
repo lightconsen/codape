@@ -8,7 +8,9 @@ and gives the engine, the mod runtime and every host the same answer.
 
 Codape ships **one** surface implementation, the terminal. The abstraction
 exists so that adding a second one is a host-side project, not a fork of the
-engine or the mod runtime.
+engine or the mod runtime. This file is the presentation half;
+[building-surfaces.md](building-surfaces.md) is the transport half — which
+protocol to drive, what a host must handle, and how to test it.
 
 ## The types
 
@@ -116,8 +118,7 @@ editor needs an implementation this repository does not have.
    host already answers on: the stream-json run reads `{"type":"mod_action",
    "id":"…"}` lines from stdin and replies with fresh `mod_ui`/`mod_panel`
    frames, advertised by the handshake's `mod_ui` capability and implemented in
-   `ReplLoop::emit_mod_activation`. The daemon's WebSocket carries neither the
-   the daemon's WebSocket carries the same pair — `mod_ui` / `mod_panel` out
+   `ReplLoop::emit_mod_activation`. The daemon's WebSocket carries the same pair — `mod_ui` / `mod_panel` out
    during the query, `mod_activate` in — and `serve_engine_factory` loads mods
    on the CLI's own opt-in, reporting the surface as `web`.
 6. If the host has somewhere to keep a panel, consume `WireEvent::ModPanel`

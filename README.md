@@ -75,6 +75,8 @@ The technical reference lives in [docs/](docs/):
 | [MCP](docs/mcp.md) | Server lifecycle and discovery |
 | [Plugins](docs/plugins.md) | WASM and process plugins |
 | [Server](docs/server.md) | WebSocket protocol for SDK clients |
+| [Building a surface](docs/building-surfaces.md) | Choosing a transport, the ten things that bite, testing a host |
+| [Authentication](docs/authentication.md) | Tokens, keys, anonymous exposure, who may connect to what |
 | [Build](docs/build.md) | Prerequisites, routes, resource cost |
 | [Self-update](docs/self-update.md) | How `codape update` decides and verifies |
 | [Benchmarks](docs/benchmarks/benchmark.md) | Agent benchmark harness |

@@ -10,7 +10,8 @@ and the machine-readable form of the contract is
 A surface that embeds codape as a subprocess — the SDK wrappers, a benchmark
 harness, an editor panel driving the daemon — reads this protocol. The
 terminal REPL does not: it is the in-process surface and consumes
-[`EngineEvent`](./surfaces.md) directly.
+`EngineEvent` directly (see [core.md](core.md)). Building something else on these
+frames? [building-surfaces.md](building-surfaces.md).
 
 ## Handshake
 
