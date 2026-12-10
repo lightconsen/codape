@@ -1,5 +1,121 @@
 {
   "$defs": {
+    "ElicitationOption": {
+      "description": "An elicitation option presented to the user.",
+      "properties": {
+        "description": {
+          "description": "Description of what this option means.",
+          "type": "string"
+        },
+        "label": {
+          "description": "Display label for the option.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label",
+        "description"
+      ],
+      "type": "object"
+    },
+    "ElicitationQuestion": {
+      "description": "A single elicitation question.",
+      "properties": {
+        "header": {
+          "description": "Short header label (max 12 chars).",
+          "type": "string"
+        },
+        "multi_select": {
+          "description": "Whether the user can select multiple options.",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "Available options for the user to choose from.",
+          "items": {
+            "$ref": "#/$defs/ElicitationOption"
+          },
+          "type": "array"
+        },
+        "question": {
+          "description": "The question to ask the user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "header",
+        "options",
+        "multi_select"
+      ],
+      "type": "object"
+    },
+    "ImageBlock": {
+      "description": "An inline image attached to a message.\n\n`data` is base64-encoded image bytes without a data-URI prefix, matching\nthe shape providers expect for base64 image sources.",
+      "properties": {
+        "data": {
+          "description": "Base64-encoded image bytes, without a data-URI prefix.",
+          "type": "string"
+        },
+        "media_type": {
+          "description": "MIME type of the image, e.g. `image/png`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "media_type",
+        "data"
+      ],
+      "type": "object"
+    },
+    "ModPanelUpdate": {
+      "description": "One change a hook call asked the host to make to its panels.\n\nUpdates travel as a list, in call order, rather than as a whole new set of\npanels: a hook that only knows about its own slot must not be able to erase\nthe panels another hook drew.",
+      "oneOf": [
+        {
+          "description": "Draw `elements` in `slot`, replacing whatever that slot held.",
+          "properties": {
+            "elements": {
+              "description": "The panel's contents.",
+              "items": {
+                "$ref": "#/$defs/UiElement"
+              },
+              "type": "array"
+            },
+            "op": {
+              "const": "set",
+              "type": "string"
+            },
+            "slot": {
+              "description": "The slot to write.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "slot",
+            "elements"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Remove `slot`, if it exists.",
+          "properties": {
+            "op": {
+              "const": "clear",
+              "type": "string"
+            },
+            "slot": {
+              "description": "The slot to remove.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "op",
+            "slot"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "PermissionDecision": {
       "description": "A client's answer to a permission prompt.\n\nSerialized as the three decisions a person can make, not as a boolean:\n\"yes, and stop asking for this tool\" is a different answer from \"yes,\nonce\", and flattening them loses the one the person chose.",
       "oneOf": [
@@ -66,6 +182,150 @@
         "id",
         "attached",
         "role"
+      ],
+      "type": "object"
+    },
+    "UiElement": {
+      "description": "One node in a host-owned UI element tree.\n\nThe variant is tagged by `type` in JSON (`text`, `box`, `button`) so the\nrepresentation matches what a mod sees from `$.ui`.",
+      "oneOf": [
+        {
+          "description": "A run of text with an optional emphasis style.",
+          "properties": {
+            "style": {
+              "$ref": "#/$defs/UiStyle",
+              "description": "How the host should emphasize the text."
+            },
+            "text": {
+              "description": "The text to display.",
+              "type": "string"
+            },
+            "type": {
+              "const": "text",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "text",
+            "style"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A bordered container that may carry a title.",
+          "properties": {
+            "children": {
+              "description": "Nested elements, rendered top to bottom.",
+              "items": {
+                "$ref": "#/$defs/UiElement"
+              },
+              "type": "array"
+            },
+            "title": {
+              "description": "Optional title shown in the top border.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "box",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "children"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A labelled button affordance.\n\n`id` is what a focused activation sends to the mod runtime's\n`$.ui.onActivate` handler. Renderers show `[label]`, marking the\nfocused one distinctly.",
+          "properties": {
+            "id": {
+              "description": "Stable identifier passed to the activation handler.",
+              "type": "string"
+            },
+            "label": {
+              "description": "Text shown inside the brackets.",
+              "type": "string"
+            },
+            "type": {
+              "const": "button",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "label",
+            "id"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "UiStyle": {
+      "description": "Emphasis for [`UiElement::Text`].\n\nThe variants map onto the terminal UI's existing style vocabulary: bold and\ndim modifiers, and the warning/error colors. `Plain` adds nothing, and\n`Notice` uses the cyan reserved for short informational notices.",
+      "oneOf": [
+        {
+          "const": "plain",
+          "description": "Ordinary text.",
+          "type": "string"
+        },
+        {
+          "const": "bold",
+          "description": "Emphasized text.",
+          "type": "string"
+        },
+        {
+          "const": "dim",
+          "description": "De-emphasized text.",
+          "type": "string"
+        },
+        {
+          "const": "warning",
+          "description": "Text that calls for attention.",
+          "type": "string"
+        },
+        {
+          "const": "error",
+          "description": "Text that reports an error.",
+          "type": "string"
+        },
+        {
+          "const": "notice",
+          "description": "A short notice from `$.session.notify`, shown distinctly from ordinary\ntext but without the urgency of a warning or error.",
+          "type": "string"
+        }
+      ]
+    },
+    "WireToolResult": {
+      "description": "Serializable tool result for the wire protocol.",
+      "properties": {
+        "images": {
+          "description": "Images returned by the tool.",
+          "items": {
+            "$ref": "#/$defs/ImageBlock"
+          },
+          "type": "array"
+        },
+        "is_error": {
+          "description": "Whether the tool execution failed.",
+          "type": "boolean"
+        },
+        "output": {
+          "description": "Output from the tool.",
+          "type": "string"
+        },
+        "tool_call_id": {
+          "description": "The tool call this result corresponds to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "tool_call_id",
+        "output",
+        "is_error"
       ],
       "type": "object"
     },
@@ -532,6 +792,7 @@
               "type": "string"
             },
             "result": {
+              "$ref": "#/$defs/WireToolResult",
               "description": "The tool's output, and whether it failed."
             },
             "type": {
@@ -639,7 +900,11 @@
           "description": "The engine is asking the person to choose or type an answer.\n\nProduced by the elicitation bus pump (the questions wait on the bus,\nthe same way permission prompts do); the client answers with an\n`elicitation_response` naming `request_id`.",
           "properties": {
             "questions": {
-              "description": "The questions to put to the person."
+              "description": "The questions to put to the person.",
+              "items": {
+                "$ref": "#/$defs/ElicitationQuestion"
+              },
+              "type": "array"
             },
             "request_id": {
               "description": "The id to answer with.",
@@ -679,7 +944,11 @@
           "description": "A mod drew a block for this session's transcript.\n\nThe element tree is the same shape the stream-json `system`/`mod_ui`\nframe carries (`text` / `box` / `button`, with `button.id` naming what a\n`mod_activate` presses), so a surface that renders one renders both.",
           "properties": {
             "elements": {
-              "description": "The tree to render."
+              "description": "The tree to render.",
+              "items": {
+                "$ref": "#/$defs/UiElement"
+              },
+              "type": "array"
             },
             "type": {
               "const": "mod_ui",
@@ -700,7 +969,11 @@
               "type": "string"
             },
             "updates": {
-              "description": "The slot changes."
+              "description": "The slot changes.",
+              "items": {
+                "$ref": "#/$defs/ModPanelUpdate"
+              },
+              "type": "array"
             }
           },
           "required": [

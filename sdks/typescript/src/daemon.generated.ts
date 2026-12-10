@@ -5,6 +5,51 @@
 // protocols add fields without a version bump, so demanding one would break a
 // peer that is following the documented rules.
 
+/** An elicitation option presented to the user. */
+export type ElicitationOption =
+{
+  /** Description of what this option means. */
+  description: string;
+  /** Display label for the option. */
+  label: string;
+};
+
+/** A single elicitation question. */
+export type ElicitationQuestion =
+{
+  /** Short header label (max 12 chars). */
+  header: string;
+  /** Whether the user can select multiple options. */
+  multi_select: boolean;
+  /** Available options for the user to choose from. */
+  options: ElicitationOption[];
+  /** The question to ask the user. */
+  question: string;
+};
+
+/**
+* An inline image attached to a message.
+*
+* `data` is base64-encoded image bytes without a data-URI prefix, matching
+* the shape providers expect for base64 image sources.
+*/
+export type ImageBlock =
+{
+  /** Base64-encoded image bytes, without a data-URI prefix. */
+  data: string;
+  /** MIME type of the image, e.g. `image/png`. */
+  media_type: string;
+};
+
+/**
+* One change a hook call asked the host to make to its panels.
+*
+* Updates travel as a list, in call order, rather than as a whole new set of
+* panels: a hook that only knows about its own slot must not be able to erase
+* the panels another hook drew.
+*/
+export type ModPanelUpdate = { elements: UiElement[]; op: "set"; slot: string } | { op: "clear"; slot: string };
+
 /**
 * A client's answer to a permission prompt.
 *
@@ -34,6 +79,36 @@ export type SessionInfo =
   id: string;
   /** `remote` or `bridge`. */
   role: string;
+};
+
+/**
+* One node in a host-owned UI element tree.
+*
+* The variant is tagged by `type` in JSON (`text`, `box`, `button`) so the
+* representation matches what a mod sees from `$.ui`.
+*/
+export type UiElement = { style: UiStyle; text: string; type: "text" } | { children: UiElement[]; title?: string | null; type: "box" } | { id: string; label: string; type: "button" };
+
+/**
+* Emphasis for UiElement::Text.
+*
+* The variants map onto the terminal UI's existing style vocabulary: bold and
+* dim modifiers, and the warning/error colors. `Plain` adds nothing, and
+* `Notice` uses the cyan reserved for short informational notices.
+*/
+export type UiStyle = "plain" | "bold" | "dim" | "warning" | "error" | "notice";
+
+/** Serializable tool result for the wire protocol. */
+export type WireToolResult =
+{
+  /** Images returned by the tool. */
+  images?: ImageBlock[];
+  /** Whether the tool execution failed. */
+  is_error: boolean;
+  /** Output from the tool. */
+  output: string;
+  /** The tool call this result corresponds to. */
+  tool_call_id: string;
 };
 
 /**
@@ -156,14 +231,14 @@ export type WsResponse =
   | { type: "pong" }
   | { command: string; description: string; type: "command_resolved" }
   | { call_id: string; name: string; summary: string; type: "tool_call_start" }
-  | { call_id: string; result: unknown; type: "tool_call_end" }
+  | { call_id: string; result: WireToolResult; type: "tool_call_end" }
   | { allow_session: boolean; args: unknown; reason: string; request_id: string; tool: string; type: "permission_request" }
   | { resumable: ResumableSession[]; sessions: SessionInfo[]; type: "session_list" }
   | { session_id: string; transcript_id: string; type: "session_resumed" }
-  | { questions: unknown; request_id: string; type: "elicitation_request" }
+  | { questions: ElicitationQuestion[]; request_id: string; type: "elicitation_request" }
   | { message: string; type: "notification" }
-  | { elements: unknown; type: "mod_ui" }
-  | { type: "mod_panel"; updates: unknown }
+  | { elements: UiElement[]; type: "mod_ui" }
+  | { type: "mod_panel"; updates: ModPanelUpdate[] }
   | { pressed: string; type: "mod_recorded" }
   | { decision: PermissionDecision; type: "permission_recorded" }
   | { code: string; message: string; type: "error" }

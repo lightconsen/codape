@@ -430,7 +430,7 @@ pub const IMAGE_TOKEN_ESTIMATE: usize = 1_500;
 ///
 /// `data` is base64-encoded image bytes without a data-URI prefix, matching
 /// the shape providers expect for base64 image sources.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ImageBlock {
     /// MIME type of the image, e.g. `image/png`.
     pub media_type: String,

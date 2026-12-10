@@ -43,6 +43,14 @@ CI fails if a wire type changes without regenerating its schema
 are generated from the schemas (`scripts/gen-sdk-types.py`, checked by
 `--check` in the *SDK* jobs). Practical consequences:
 
+- **The daemon's element tree is in its schema; the stream's is not yet.**
+  `mod_ui`/`mod_panel` payloads on the socket carry `UiElement` / `ModPanelUpdate`
+  definitions, so a renderer's types generate. On `--output-format stream-json` the same
+  tree arrives inside a `system` frame (`subtype: "mod_ui"`), which the schema admits any
+  shape of — `SystemFrame` is open by design, because the stream grows subtypes without a
+  version bump. Validate the socket payloads; treat the stream's tree against the
+  conformance vectors until it gets a typed frame of its own.
+
 - **Generate your types from these files.** Do not transcribe frame shapes from
   prose; the prose is the explanation, the schema is the contract.
 - **Ignore what you do not know, always.** Both protocols add fields and frame

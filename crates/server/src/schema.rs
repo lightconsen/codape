@@ -82,6 +82,65 @@ mod tests {
         }
     }
 
+    /// The payloads a surface has to *render* are the ones worth pinning. Before
+    /// `codape-core` described its own types, `elements`, `updates`, `questions` and
+    /// the tool result all shipped as free-form `serde_json::Value`, so the contract
+    /// said nothing about a UI tree while hosts were expected to draw one — and a
+    /// generated SDK type for `mod_ui` was `any`.
+    #[test]
+    fn the_schema_describes_the_ui_payloads_it_sends() {
+        let schema = daemon_schema();
+        let defs = schema.get("$defs").expect("definitions");
+
+        let arms = (defs["UiElement"]["oneOf"])
+            .as_array()
+            .expect("UiElement is a tagged union");
+        let kinds: Vec<&str> = arms
+            .iter()
+            .filter_map(|arm| arm["properties"]["type"]["const"].as_str())
+            .collect();
+        assert_eq!(
+            kinds,
+            vec!["text", "box", "button"],
+            "the tree a host renders"
+        );
+        // Recursion has to survive generation: `box` nests the same union, and a
+        // renderer that cannot see that cannot bound its own descent.
+        let boxed = arms
+            .iter()
+            .find(|arm| arm["properties"]["type"]["const"] == "box")
+            .expect("a box arm");
+        assert_eq!(
+            boxed["properties"]["children"]["items"]["$ref"], "#/$defs/UiElement",
+            "nested elements are the same union, not `{{}}`",
+        );
+
+        let panel = (defs["ModPanelUpdate"]["oneOf"])
+            .as_array()
+            .expect("ModPanelUpdate is a tagged union");
+        let ops: Vec<&str> = panel
+            .iter()
+            .filter_map(|arm| arm["properties"]["op"]["const"].as_str())
+            .collect();
+        assert_eq!(ops, vec!["set", "clear"], "what a mod may do to a slot");
+
+        let question = &defs["ElicitationQuestion"];
+        for field in ["question", "header", "options", "multi_select"] {
+            assert!(
+                question["required"]
+                    .as_array()
+                    .expect("required list")
+                    .iter()
+                    .any(|f| f.as_str() == Some(field)),
+                "an elicitation question must name {field}: {question}",
+            );
+        }
+        assert!(
+            defs["WireToolResult"]["properties"].get("images").is_some(),
+            "the tool result carries image blocks; a text-only contract hides them",
+        );
+    }
+
     /// The contract names every frame kind a client can send and the server
     /// can answer with, so a missing variant is a failed check rather than a
     /// host that guesses.
