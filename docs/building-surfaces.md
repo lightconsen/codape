@@ -98,6 +98,18 @@ for frame in run.frames():
     ...
 ```
 
+Python, daemon — same transport as the TypeScript client, behind an extra because
+Python ships no WebSocket client (`pip install "codape-sdk[daemon]"`; importing
+`codape_sdk` without it still works, and constructing a `CodapeSession` says which
+extra to install):
+
+```python
+from codape_sdk import CodapeSession
+
+session = CodapeSession.from_state_file(f"{home}/.codape/daemon.pid")
+turn = session.query("explain this repository", on_permission=lambda p: "approved")
+```
+
 The wrappers add no protocol of their own
 ([`sdks/typescript`](../sdks/typescript),
 [`sdks/python`](../sdks/python)); anything you can do with them you can do with

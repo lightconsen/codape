@@ -297,11 +297,12 @@ jobs:
           CODAPE_SDK_REQUIRE_E2E: "1"
         run: npm test
 
-  # The Python wrapper is stdlib-only, so this job installs nothing: it builds the
-  # binaries the E2E drives, then runs the two suites with unittest. The generated
-  # types are checked against the committed schemas by the same script the
-  # TypeScript job uses, which is what keeps the two SDKs from describing the wire
-  # differently.
+  # The Python wrapper's subprocess transport is stdlib-only; its daemon transport
+  # sits behind `[daemon]`, which this job installs so that suite runs rather than
+  # skipping. It builds the binaries the E2E drives, then runs three suites with
+  # unittest. The generated types are checked against the committed schemas by the
+  # same script the TypeScript job uses, which is what keeps the two SDKs from
+  # describing the wire differently.
   sdk-python:
     name: SDK (Python)
     runs-on: ubuntu-latest
@@ -316,6 +317,13 @@ jobs:
         run: cargo build -p codape-cli --bins --locked
       - name: Check the generated frame types are current
         run: python3 scripts/gen-sdk-types.py --check
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # The subprocess transport needs nothing; the daemon transport sits behind an
+      # extra, which is installed here so `test_daemon.py` runs instead of skipping.
+      - name: Install the daemon extra
+        run: python3 -m pip install --quiet "websockets>=13"
       - name: Test the wrapper against a scripted agent
         run: python3 sdks/python/tests/test_run.py
       - name: Test against the real binary
@@ -323,7 +331,9 @@ jobs:
           CODAPE_BIN: ${{ github.workspace }}/target/debug/codape
           CODAPE_STATIC_BIN: ${{ github.workspace }}/target/debug/static-anthropic-server
           CODAPE_SDK_REQUIRE_E2E: "1"
-        run: python3 sdks/python/tests/test_e2e.py
+        run: |
+          python3 sdks/python/tests/test_e2e.py
+          python3 sdks/python/tests/test_daemon.py
 
   # `process::exit` skips destructors: telemetry and transcript writers never
   # flush and in-flight teardown never runs. Library code returns errors; the
