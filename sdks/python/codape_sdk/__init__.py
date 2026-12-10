@@ -11,8 +11,16 @@ otherwise: no dependency is pulled in to half-build one.
 Standard library only.
 """
 
+from .daemon import CodapeSession, DaemonError
 from .protocol_generated import FRAME_TYPES, ProtocolMessage
 from .run import CodapeRun, find_binary
 
-__all__ = ["FRAME_TYPES", "CodapeRun", "ProtocolMessage", "find_binary"]
+__all__ = [
+    "FRAME_TYPES",
+    "CodapeRun",
+    "CodapeSession",
+    "DaemonError",
+    "ProtocolMessage",
+    "find_binary",
+]
 __version__ = "0.2.7"

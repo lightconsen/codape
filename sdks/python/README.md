@@ -78,12 +78,53 @@ narrowing on `frame["type"]` gives the right keys:
 from codape_sdk.daemon_generated import WsResponse  # union of WsResponseQueryOk | WsResponse…
 ```
 
-`codape_sdk.daemon_generated` (from
-[`schemas/daemon-ws-v1.json`](../../schemas/daemon-ws-v1.json)) is committed for
-the same reason the TypeScript package carries it, but there is **no Python
-daemon client yet**: the WebSocket transport needs a third-party dependency, and
-this package does not pull one in to half-build a client. The TypeScript SDK
-(`sdks/typescript`) has both transports.
+### The daemon transport
+
+`codape_sdk.daemon.CodapeSession` speaks `codape serve` over its WebSocket — the
+same contract as the TypeScript client, generated from
+[`schemas/daemon-ws-v1.json`](../../schemas/daemon-ws-v1.json). Python has no
+WebSocket in its standard library, so this lives behind an extra:
+
+```sh
+pip install "codape-sdk[daemon]"        # pulls websockets>=13
+```
+
+`codape_sdk` still imports without it; constructing a `CodapeSession` then raises
+a `RuntimeError` naming the extra, rather than failing at `import`.
+
+```python
+from codape_sdk import CodapeSession, DaemonError
+
+# Find the daemon the way an editor does: the state file records the bound
+# address (chosen at bind time), the local token, and the protocol version.
+session = CodapeSession.from_state_file(f"{home}/.codape/daemon.pid")
+print(session.session_id, session.protocol_version)
+
+turn = session.query(
+    "run the tests",
+    on_permission=lambda prompt: "denied",       # answered inline, as it arrives
+)
+print(turn["answer"], turn["reason"])
+
+# Sessions outlive their socket; a second client while one holds it is refused.
+again = CodapeSession(url=session_url, token=token, session=session.session_id)
+print(again.sessions()["resumable"])            # transcripts it can resume
+resumed = again.resume("transcript_1")          # detached until someone attaches
+
+session.press("show-details")                   # a mod's button; nothing is awaited
+recorded = session.wait_for(lambda f: CodapeSession.kind_of(f) == "mod_recorded")
+```
+
+One call in flight per session — that is the shape of a synchronous client, not a
+limit of the wire: `query()` reads until its `query_done`, answering prompts as
+they arrive, so a second concurrent call would be competing for the same socket's
+frames. A product with several sessions opens several sessions, which is also what
+the daemon expects (one connection per session).
+
+Every failure the daemon reports arrives as `DaemonError`, including an
+unreachable address (`code="unreachable"`), a refused auth (`code="auth"`), and an
+`error` frame (`code` is the protocol's own: `no_mods`, `not_resumable`,
+`no_workspace`, `session busy`…).
 
 ## Tests
 
