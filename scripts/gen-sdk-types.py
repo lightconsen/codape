@@ -37,19 +37,24 @@ import pathlib
 import subprocess
 import sys
 
+from sdk_types_python import emit_python
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 # Each entry: (schema path, output path, generator label, root union type name).
+# Each entry: (schema, TypeScript output, Python output, label, root union name).
 TARGETS = [
     (
         ROOT / "schemas" / "protocol-v1.json",
         ROOT / "sdks" / "typescript" / "src" / "protocol.generated.ts",
+        ROOT / "sdks" / "python" / "codape_sdk" / "protocol_generated.py",
         "codape-events (stream-json)",
         "ProtocolMessage",
     ),
     (
         ROOT / "schemas" / "daemon-ws-v1.json",
         ROOT / "sdks" / "typescript" / "src" / "daemon.generated.ts",
+        ROOT / "sdks" / "python" / "codape_sdk" / "daemon_generated.py",
         "codape-server (daemon WebSocket)",
         "DaemonFrame",
     ),
@@ -287,6 +292,7 @@ def regenerate_check() -> None:
             )
 
 
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -300,17 +306,22 @@ def main() -> int:
     # one only compares the committed derived files with their schemas, which is
     # where "the protocol changed and the SDK types did not" shows up.
     stale = []
-    for schema_path, out_path, label, root_name in TARGETS:
+    for schema_path, out_path, py_path, label, root_name in TARGETS:
         schema = json.loads(schema_path.read_text())
         text = emit(schema, label, root_name)
+        py = emit_python(schema, label, root_name)
         if args.check:
-            current = out_path.read_text() if out_path.exists() else ""
-            if current != text:
-                stale.append(str(out_path))
+            for derived, expected in ((out_path, text), (py_path, py)):
+                current = derived.read_text() if derived.exists() else ""
+                if current != expected:
+                    stale.append(str(derived))
             continue
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(text)
         print(f"wrote {out_path.relative_to(ROOT)}")
+        py_path.parent.mkdir(parents=True, exist_ok=True)
+        py_path.write_text(py)
+        print(f"wrote {py_path.relative_to(ROOT)}")
 
     if stale:
         sys.exit(

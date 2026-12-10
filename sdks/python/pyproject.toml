@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codape-sdk"
+version = "0.2.7"
+description = "Python wrapper over the codape agent protocol (stream-json)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+# No dependencies on purpose: a wrapper's tree is every surface's tree.
+dependencies = []
+
+[project.optional-dependencies]
+dev = ["ruff>=0.6"]
+
+[tool.setuptools]
+packages = ["codape_sdk"]
