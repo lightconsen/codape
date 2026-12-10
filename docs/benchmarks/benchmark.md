@@ -104,7 +104,7 @@ The remaining recorded failures, by batch:
 ceiling for a window it counts as a guess. One thinking-only answer therefore ended the run
 with no retry offered. Fixed by stripping any remaining namespace and adding a dot-aware
 fallback pass that runs only when the strict lookup finds nothing; see
-[tb-campaign-2026-12.md](tb-campaign-2026-12.md#near-miss-batch-a2-and-its-claude-pair-arms-2026-12-10). Job `2026-12-10__08-18-37` (codape) vs `2026-12-10__15-04-53` (Claude); details in [tb-campaign-2026-12.md](tb-campaign-2026-12.md#near-miss-batch-a2-and-its-claude-pair-arms-2026-12-10). 
+[tb-campaign-2026-12.md](tb-campaign-2026-12.md#near-miss-batch-a2-and-its-claude-pair-arms-2026-12-10). Job `2026-12-10__08-18-37` (codape) vs `2026-12-10__15-04-53` (Claude). **Re-measured after the fix: reward 1.0, 4/4** (`2026-12-10__18-01-48`), matching the Claude arm — the task was a table miss, not a ceiling. Details: [tb-campaign-2026-12.md](tb-campaign-2026-12.md#the-re-measure-191-turned-the-harness-case-into-a-pass).
 | `photonic-waveguide-routing` (4.1) | 12/14, deliverable never written | Model / gateway ceiling (not ours) | After #179 the run still walls (~100 270 chars of reasoning) and misses `routing_result_1.json`; Claude Code on the same model also scored 12/14 and died `OutputTokenExceededError` with the same two failures. Both arms fail identically, so this one stops consuming investigation time. Jobs as above.
 
 The 31 fixture edits across 27 tasks are listed in
