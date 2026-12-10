@@ -26,7 +26,7 @@ pub use protocol::{
 };
 use protocol::{
     SUPPORTED_DAEMON_VERSIONS, confirmation_response, elicitation_frame, elicitation_result,
-    next_elicitation, next_prompt, permission_frame, query_frame,
+    mod_frames, next_elicitation, next_prompt, permission_frame, query_frame,
 };
 
 // ─── Structured JSON Protocol Types ──────────────────────────────────────
@@ -213,6 +213,12 @@ struct SessionEngineSlot {
     /// The bus the engine's elicitation questions arrive on, cloned out for
     /// the same deadlock-free reason as `confirmations`.
     elicitation: Option<codape_core::elicitation_bus::ElicitationBus>,
+    /// The mod runtime's button handle, when this session loaded mods.
+    ///
+    /// Held here rather than reached through the engine so a press is answered
+    /// without the engine lock: the handler runs on the mod worker, and the
+    /// query task is what holds that lock while it waits for a tool.
+    mod_ui: Option<codape_mods::ModUiHandle>,
 }
 
 impl std::fmt::Debug for SessionEngineSlot {
@@ -926,6 +932,7 @@ impl Connection {
                     })),
                     confirmations: parts.confirmations,
                     elicitation: parts.elicitation,
+                    mod_ui: parts.mod_ui,
                 };
                 // The fresh session is detached until the client attaches.
                 self.shared.lock().detach(&new_id);
@@ -967,6 +974,7 @@ impl Connection {
                             events,
                             confirmations,
                             elicitation,
+                            mod_ui,
                         } = factory();
                         let slot = SessionEngineSlot {
                             interrupt: engine.interrupt_handle(),
@@ -976,6 +984,7 @@ impl Connection {
                             })),
                             confirmations,
                             elicitation,
+                            mod_ui,
                         };
                         shared.engines.insert(session_id.to_string(), slot.clone());
                         slot
@@ -1068,6 +1077,75 @@ impl Connection {
                     // needs to find it while the query is in flight.
                 });
 
+                None
+            }
+            WsRequestKind::ModActivate { pressed } => {
+                let handle = self
+                    .shared
+                    .lock()
+                    .engines
+                    .get(session_id)
+                    .and_then(|slot| slot.mod_ui.clone());
+                let Some(handle) = handle else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_mods",
+                        "this session loaded no mods, so no button is waiting for a press",
+                    ));
+                };
+                // The worker answers on a sync channel with a reply budget, so
+                // this is blocking work: it runs off the connection task, which
+                // also keeps the engine lock out of it (the turn that drew the
+                // button may well be the one waiting on the answer).
+                let out = out.clone();
+                let query_id = req.id.clone();
+                tokio::spawn(async move {
+                    let ack = pressed.clone();
+                    let frames = match tokio::task::spawn_blocking(move || {
+                        handle.activate(&pressed)
+                    })
+                    .await
+                    {
+                        Ok(Ok(activation)) => {
+                            // Acknowledge first: a client that correlates its own
+                            // request id to this frame learns the press landed
+                            // even when the handler drew nothing.
+                            let mut frames = Vec::new();
+                            if let Ok(json) = serde_json::to_string(&WsResponse {
+                                id: query_id.clone(),
+                                kind: WsResponseKind::ModRecorded { pressed: ack },
+                            }) {
+                                frames.push(json);
+                            }
+                            frames.extend(mod_frames(&query_id, &activation));
+                            frames
+                        }
+                        // A press the runtime could not answer is reported, not
+                        // swallowed: waiting for a repaint that will not come is
+                        // the one thing a client cannot debug.
+                        Ok(Err(error)) => vec![
+                            serde_json::to_string(&WsResponse::error(
+                                &query_id,
+                                "mod_not_answered",
+                                &format!("the mod did not answer the press: {error}"),
+                            ))
+                            .unwrap_or_default(),
+                        ],
+                        Err(error) => vec![
+                            serde_json::to_string(&WsResponse::error(
+                                &query_id,
+                                "mod_not_answered",
+                                &format!("the mod activation task was lost: {error}"),
+                            ))
+                            .unwrap_or_default(),
+                        ],
+                    };
+                    for frame in frames {
+                        if !frame.is_empty() {
+                            let _ = out.send(frame);
+                        }
+                    }
+                });
                 None
             }
             WsRequestKind::Interrupt => {

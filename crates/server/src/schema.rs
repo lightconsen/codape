@@ -87,13 +87,22 @@ mod tests {
                 })
                 .collect()
         };
-        for kind in ["query", "list_sessions", "resume_session", "interrupt"] {
+        for kind in [
+            "query",
+            "list_sessions",
+            "resume_session",
+            "mod_activate",
+            "interrupt",
+        ] {
             assert!(tags("WsRequest").contains(&kind), "missing {kind} request");
         }
         for kind in [
             "session_list",
             "session_resumed",
             "elicitation_request",
+            "mod_ui",
+            "mod_panel",
+            "mod_recorded",
             "query_ok",
         ] {
             assert!(

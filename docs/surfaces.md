@@ -117,8 +117,9 @@ editor needs an implementation this repository does not have.
    "id":"…"}` lines from stdin and replies with fresh `mod_ui`/`mod_panel`
    frames, advertised by the handshake's `mod_ui` capability and implemented in
    `ReplLoop::emit_mod_activation`. The daemon's WebSocket carries neither the
-   frames nor the press yet, and served sessions do not load mods at all —
-   that is the other half of this seam, not a third protocol.
+   the daemon's WebSocket carries the same pair — `mod_ui` / `mod_panel` out
+   during the query, `mod_activate` in — and `serve_engine_factory` loads mods
+   on the CLI's own opt-in, reporting the surface as `web`.
 6. If the host has somewhere to keep a panel, consume `WireEvent::ModPanel`
    (the `system`/`mod_panel` frame) and apply each `set`/`clear` to a slot of
    its own. Skipping this step is fine — panels are the one contribution a host

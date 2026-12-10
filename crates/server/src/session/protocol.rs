@@ -71,6 +71,21 @@ pub enum WsRequestKind {
         /// The transcript id to resume.
         transcript_id: String,
     },
+    /// Press a button a mod drew.
+    ///
+    /// `id` is the button id from the `mod_ui` frame's element tree. Like the
+    /// stream-json `mod_action` frame this answers no request: what the mod's
+    /// handler returns arrives as new `mod_ui`/`mod_panel` frames, and `id` here
+    /// is the button, not a correlation id.
+    ModActivate {
+        /// The button id the client pressed.
+        ///
+        /// Spelled `pressed` rather than `id` because the request envelope
+        /// already owns the `id` key: `WsRequestKind` is flattened into
+        /// `WsRequest`, and a second `id` would either collide or silently
+        /// overwrite the correlation id the client needs back.
+        pressed: String,
+    },
     /// Interrupt the current query.
     Interrupt,
     /// Ping to keep the connection alive.
@@ -261,6 +276,36 @@ pub enum WsResponseKind {
         /// The message.
         message: String,
     },
+    /// A mod drew a block for this session's transcript.
+    ///
+    /// The element tree is the same shape the stream-json `system`/`mod_ui`
+    /// frame carries (`text` / `box` / `button`, with `button.id` naming what a
+    /// `mod_activate` presses), so a surface that renders one renders both.
+    ModUi {
+        /// The tree to render.
+        // Free-form in the schema: `UiElement` lives in codape-core, which does
+        // not carry schemars.
+        #[schemars(with = "serde_json::Value")]
+        elements: Vec<codape_core::ui_protocol::UiElement>,
+    },
+    /// A mod changed its panels.
+    ///
+    /// Applied in order to slots the client owns; the update list never
+    /// describes the whole panel set, so one mod cannot erase another's slot.
+    ModPanel {
+        /// The slot changes.
+        #[schemars(with = "serde_json::Value")]
+        updates: Vec<codape_core::ui_protocol::ModPanelUpdate>,
+    },
+    /// A `mod_activate` press reached the mod runtime.
+    ///
+    /// Recorded, not obeyed: the handler may draw anything or nothing. What it
+    /// drew arrives as `mod_ui` / `mod_panel` frames.
+    ModRecorded {
+        /// The button id that was pressed. Named apart from the frame's own
+        /// correlation `id`, which the flattened response already carries.
+        pressed: String,
+    },
     /// A `permission_response` was delivered to the engine.
     ///
     /// Delivered, not obeyed: the engine is still deciding what the call
@@ -344,8 +389,13 @@ pub(super) fn query_frame(id: &str, event: EngineEvent) -> Option<String> {
             result: codape_core::wire_protocol::WireToolResult::from(result),
         },
         EngineEvent::Notification { message } => WsResponseKind::Notification { message },
+        // A mod's tree and its panel changes are part of what a surface renders,
+        // so they travel during the query that fired the hook — the same frames
+        // an activation answers with (`mod_frames`).
+        EngineEvent::ModUi(elements) => WsResponseKind::ModUi { elements },
+        EngineEvent::ModPanel(updates) => WsResponseKind::ModPanel { updates },
         // Everything else — compaction bookkeeping, sub-agent events the
-        // parent renders, mod UI the terminal owns — has no frame yet.
+        // parent renders — has no frame.
         // Elicitation is framed by the bus pump (`elicitation_frame`), which
         // carries the full questions; the engine event alone has only a
         // message, so it falls here.
@@ -426,6 +476,38 @@ pub(super) async fn next_elicitation(
         Some(bus) => bus.next_request().await,
         None => std::future::pending().await,
     }
+}
+
+/// The frames a mod's activation produced, in the order a surface should apply
+/// them: the new tree first (a replacement for the block the button sat in), then
+/// any panel changes. An activation that drew nothing produces no frame — the
+/// press is still acknowledged by [`WsResponseKind::ModRecorded`], which is how a
+/// client learns the runtime answered rather than hung.
+pub(super) fn mod_frames(
+    query_id: &str,
+    activation: &codape_core::ui_protocol::ModUiActivation,
+) -> Vec<String> {
+    let mut frames = Vec::new();
+    if !activation.elements.is_empty() {
+        frames.push(WsResponse {
+            id: query_id.to_string(),
+            kind: WsResponseKind::ModUi {
+                elements: activation.elements.clone(),
+            },
+        });
+    }
+    if !activation.panel_updates.is_empty() {
+        frames.push(WsResponse {
+            id: query_id.to_string(),
+            kind: WsResponseKind::ModPanel {
+                updates: activation.panel_updates.clone(),
+            },
+        });
+    }
+    frames
+        .into_iter()
+        .filter_map(|frame| serde_json::to_string(&frame).ok())
+        .collect()
 }
 
 /// The elicitation frame for a request waiting on the elicitation bus.

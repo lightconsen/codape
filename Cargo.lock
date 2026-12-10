@@ -1326,6 +1326,7 @@ dependencies = [
  "codape-core",
  "codape-events",
  "codape-memory",
+ "codape-mods",
  "codape-session",
  "futures",
  "parking_lot",
