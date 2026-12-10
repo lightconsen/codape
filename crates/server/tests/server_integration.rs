@@ -1887,6 +1887,50 @@ async fn a_pre_versioning_client_still_connects() {
     assert_eq!(parsed["protocol_version"], DAEMON_PROTOCOL_VERSION);
 }
 
+/// The two frames a connection receives *before* it has a session were string
+/// interpolation, which is why the published schema could not see them: a host that
+/// validates every inbound frame rejected the very frame announcing the protocol
+/// version. They are typed now, and this is what makes that checkable rather than a
+/// claim in a comment — the bytes on the socket deserialize into the same struct the
+/// schema describes, and re-serialize to the identical string, so a client written
+/// against the old frame keeps working without knowing the difference.
+#[tokio::test]
+async fn the_pre_session_replies_are_frames_the_contract_describes() {
+    let addr = start_server(daemon_config(&["key"])).await;
+
+    let mut ws = ws_connect(addr).await;
+    ws_send_json(&mut ws, &serde_json::json!({"token": "key", "version": 1})).await;
+    let raw = ws_recv_text(&mut ws).await;
+    let ack: codape_server::WsAck = serde_json::from_str(&raw)
+        .unwrap_or_else(|error| panic!("ack parses as WsAck: {error}, got {raw}"));
+    assert_eq!(ack.protocol_version, DAEMON_PROTOCOL_VERSION);
+    assert!(
+        ack.session_id.starts_with("sess_"),
+        "the ack names a session: {raw}"
+    );
+    assert_eq!(
+        serde_json::to_string(&ack).expect("an ack serializes"),
+        raw,
+        "the typed frame is byte-identical to what clients were written against",
+    );
+    drop(ws);
+
+    // The refusal carries its reason as data. Nothing the server says today contains
+    // a quote, so the interpolation was not yet broken — it was one error-message
+    // edit away from emitting invalid JSON, which is the kind of bug a typed frame
+    // makes unrepresentable rather than untested.
+    let mut refused = ws_connect(addr).await;
+    ws_send_json(&mut refused, &serde_json::json!({"token": "nope"})).await;
+    let raw = ws_recv_text(&mut refused).await;
+    let refusal: codape_server::WsAuthRejected = serde_json::from_str(&raw)
+        .unwrap_or_else(|error| panic!("a refusal parses as WsAuthRejected: {error}, got {raw}"));
+    assert_eq!(refusal.error, "invalid API key");
+    assert_eq!(
+        serde_json::to_string(&refusal).expect("a refusal serializes"),
+        raw,
+    );
+}
+
 /// A dropped connection costs the client its socket, not its conversation: the
 /// session survives detached and the same id takes it up again, history and all.
 #[tokio::test]

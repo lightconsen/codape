@@ -37,6 +37,26 @@ export type SessionInfo =
 };
 
 /**
+* The server's reply to an accepted auth frame.
+*
+* Typed rather than assembled with `format!` for one reason: it is the first
+* frame a client parses, and the published schema is what a client written in
+* another language validates against. Leaving the reply that announces the
+* protocol version outside that schema is a hole exactly where it costs most — a
+* host that checks every frame rejects the frame that tells it what to check.
+*/
+export type WsAck =
+{
+  /**
+  * The daemon protocol version in force, after negotiating the version the
+  * client declared against `SUPPORTED_DAEMON_VERSIONS`.
+  */
+  protocol_version: number;
+  /** The session this connection holds: issued fresh, or the id it reattached to. */
+  session_id: string;
+};
+
+/**
 * The first frame on a daemon WebSocket connection.
 *
 * Every field beyond `token` has a default: the auth frame was once
@@ -76,6 +96,20 @@ export type WsAuth =
   * build does not know.
   */
   version?: number | null;
+};
+
+/**
+* The server's reply to a rejected auth frame.
+*
+* Typed for the same reason as WsAck, and because the string it replaces
+* interpolated the reason without escaping it. Nothing in the current messages
+* contains a quote, so this is a latent hazard rather than a live bug — but a
+* frame built by `format!` is one error-message edit away from invalid JSON.
+*/
+export type WsAuthRejected =
+{
+  /** Why the connection was refused, in prose a host may show its user. */
+  error: string;
 };
 
 /** Server → Client unsolicited event (not correlated to a request). */
@@ -131,6 +165,8 @@ export type WsResponse =
  */
 export type DaemonFrame =
   | WsAuth
+  | WsAck
+  | WsAuthRejected
   | WsRequest
   | WsResponse
   | WsEvent;
