@@ -111,6 +111,7 @@ async fn start_server_recording_handles(
                 events: rx,
                 confirmations: None,
                 elicitation: None,
+                mod_ui: None,
             }
         }),
     )
@@ -228,6 +229,7 @@ async fn start_server_with(config: ServerConfig, answer: Option<&'static str>) -
                 events: rx,
                 confirmations: None,
                 elicitation: None,
+                mod_ui: None,
             }
         }) as codape_session::engine_factory::EngineFactory
     });
@@ -240,21 +242,41 @@ async fn start_on_free_port(
     config: ServerConfig,
     factory: Option<codape_session::engine_factory::EngineFactory>,
 ) -> SocketAddr {
-    for port in 19000..20000 {
-        let addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
-        let mut server = DaemonServer::with_config(config.clone());
-        if let Some(factory) = factory.clone() {
-            server.set_engine_factory(factory);
-        }
-        let handle = tokio::spawn(async move {
-            let _ = server.run(addr).await;
-        });
-        tokio::time::sleep(Duration::from_millis(50)).await;
-        if !handle.is_finished() {
-            return addr;
-        }
+    // Ask the OS for the port and let the server report what it bound, rather
+    // than scanning a fixed range: with every test in this binary starting its
+    // own daemon, a scan races — two tests pick the same number, one connects
+    // to the *other's* daemon, and the frames it waits for never come. The
+    // `on_listening` hook exists for exactly this (the port a caller passes can
+    // be `0`), so the address tested is the address bound.
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let mut server = DaemonServer::with_config(config.clone());
+    if let Some(factory) = factory.clone() {
+        server.set_engine_factory(factory);
     }
-    panic!("no free port found for test server");
+    // `on_listening` takes an `Fn`, so the sender is behind a lock rather than
+    // moved: the hook fires once, and only the first report is wanted.
+    let sent = std::sync::Mutex::new(Some(tx));
+    server.on_listening(move |addr| {
+        let mut slot = sent
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(tx) = slot.take() {
+            drop(slot);
+            let _ = tx.send(addr);
+        }
+    });
+    tokio::spawn(async move {
+        let addr: SocketAddr = "127.0.0.1:0".parse().unwrap();
+        let _ = server.run(addr).await;
+    });
+    let addr: SocketAddr = tokio::time::timeout(Duration::from_secs(10), rx)
+        .await
+        .expect("the test server never reported its bound address")
+        .expect("the listening hook reported an address");
+    // The socket is bound by the time the hook fires; give the accept loop a
+    // moment to be ready to accept, which the hook cannot promise on its own.
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    addr
 }
 
 /// Connect a WebSocket client to the server.
@@ -1248,6 +1270,7 @@ async fn start_server_with_prompts() -> (SocketAddr, std::sync::Arc<std::sync::M
             events: rx,
             confirmations: Some(bus),
             elicitation: None,
+            mod_ui: None,
         }
     });
     let config = ServerConfig {
@@ -1513,6 +1536,7 @@ async fn start_server_with_elicitation() -> SocketAddr {
             events: rx,
             confirmations: None,
             elicitation: Some(bus),
+            mod_ui: None,
         }
     });
     let config = ServerConfig {
@@ -1752,6 +1776,7 @@ fn history_echo_factory() -> codape_session::engine_factory::EngineFactory {
             events: rx,
             confirmations: None,
             elicitation: None,
+            mod_ui: None,
         }
     })
 }
@@ -2085,4 +2110,153 @@ async fn resume_session_reports_a_transcript_that_is_not_there() {
     .await;
     let error = ws_read_until(&mut ws, "error").await;
     assert_eq!(error["code"], "not_resumable", "{error}");
+}
+
+/// A mod that draws a button on every prompt and answers its activation.
+fn write_button_mod(dir: &std::path::Path) {
+    std::fs::write(
+        dir.join("buttons.js"),
+        "function register(on) { \
+             $.ui.onActivate('show-details', function ($) { \
+               return [$.ui.text('activated-by-press', 'notice')]; \
+             }); \
+             on('UserPromptSubmit', '*', function ($) { \
+               $.ui.render($.ui.box({ title: 'Report' }, \
+                 $.ui.text('before the press', 'dim'), \
+                 $.ui.button('Show details', 'show-details'))); \
+             }); }",
+    )
+    .expect("mod");
+}
+
+/// A factory whose engine runs a real mod runtime, on the `web` surface a
+/// served session reports.
+fn mod_factory(
+    answer: &'static str,
+    mods_dir: std::path::PathBuf,
+) -> codape_session::engine_factory::EngineFactory {
+    std::sync::Arc::new(move || {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let bus = codape_core::elicitation_bus::ElicitationBus::new(4);
+        let mut engine = codape_core::engine::QueryEngine::new(
+            Box::new(ScriptedModel(answer)),
+            codape_core::types::ModelId::sonnet(),
+            codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
+            codape_core::permission_engine::PermissionEngine::new(
+                codape_core::permissions::PermissionChecker::new(
+                    codape_core::permissions::PermissionMode::BypassPermissions,
+                ),
+            ),
+            tx,
+        );
+        engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
+        let session = codape_mods::ModSession {
+            cwd: "/tmp".to_string(),
+            model: "claude-sonnet-4-6".to_string(),
+            permission_mode: "BypassPermissions".to_string(),
+            surface: codape_core::surface::SurfaceDescriptor::new(
+                codape_core::surface::SurfaceId::WEB,
+                codape_core::surface::SurfaceCapabilities {
+                    interactive: true,
+                    mouse: false,
+                    images: false,
+                },
+            )
+            .expect("web is a known surface id"),
+        };
+        let runtime = codape_mods::ModRuntime::load_dir(&mods_dir, session).expect("mods load");
+        let executor = codape_mods::JsHookExecutor::new(runtime);
+        let mod_ui = executor.ui_handle();
+        engine.set_hooks(std::sync::Arc::new(executor));
+        engine.set_elicitation_handler(Box::new(
+            codape_core::elicitation::BusElicitationHandler::new(bus.clone()),
+        ));
+        codape_session::engine_factory::SessionEngineParts {
+            engine,
+            events: rx,
+            confirmations: None,
+            elicitation: Some(bus),
+            mod_ui: Some(mod_ui),
+        }
+    })
+}
+
+/// A served session's mod tree reaches the client during the query, and the
+/// client's press comes back as `mod_recorded` plus the handler's own tree — the
+/// same shapes the stream-json control channel uses, over the socket.
+#[tokio::test]
+async fn a_press_on_a_served_session_answers_with_the_mods_tree() {
+    let mods = tempfile::tempdir().expect("mods");
+    write_button_mod(mods.path());
+    let config = ServerConfig {
+        valid_keys: vec!["key".into()],
+        idle_timeout: Duration::from_secs(3600),
+        max_sessions: 10,
+        rate_limit_per_minute: 100,
+        health_port: None,
+        persist_path: None,
+        allow_anonymous: false,
+        workspace: None,
+    };
+    let addr = start_server_with_factory(
+        config,
+        mod_factory("served answer", mods.path().to_path_buf()),
+    )
+    .await;
+    let mut ws = ws_connect(addr).await;
+    ws_auth(&mut ws, "key").await;
+
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "q1", "type": "query", "content": "hello"}),
+    )
+    .await;
+
+    // The tree the mod drew at UserPromptSubmit, with the button id in it.
+    let drawn = ws_read_until(&mut ws, "mod_ui").await;
+    assert!(
+        drawn.to_string().contains("show-details"),
+        "the button id travels in the tree: {drawn}"
+    );
+
+    // Close the turn before pressing: the mod worker answers a press within its
+    // hook budget, and a press sent mid-turn competes with the turn's own hook
+    // fires for that worker. The terminal has the same property — a button is
+    // pressed when the session is idle.
+    let _ = ws_read_until(&mut ws, "query_done").await;
+
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "p1", "type": "mod_activate", "pressed": "show-details"}),
+    )
+    .await;
+
+    // The ack names the press, and the handler's tree follows it.
+    let recorded = ws_read_until(&mut ws, "mod_recorded").await;
+    assert_eq!(recorded["id"], "p1");
+    assert_eq!(recorded["pressed"], "show-details");
+    let answered = ws_read_until(&mut ws, "mod_ui").await;
+    assert_eq!(answered["id"], "p1", "the repaint answers the press");
+    assert!(
+        answered.to_string().contains("activated-by-press"),
+        "the handler's tree reached the client: {answered}"
+    );
+}
+
+/// A session that loaded no mods has no button to press. It says so rather than
+/// recording a press nothing will ever answer.
+#[tokio::test]
+async fn a_press_without_mods_is_refused() {
+    let config = daemon_config(&["key"]);
+    let addr = start_server_with(config, Some("plain answer")).await;
+    let mut ws = ws_connect(addr).await;
+    ws_auth(&mut ws, "key").await;
+
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "p1", "type": "mod_activate", "pressed": "anything"}),
+    )
+    .await;
+    let error = ws_read_until(&mut ws, "error").await;
+    assert_eq!(error["code"], "no_mods", "{error}");
 }

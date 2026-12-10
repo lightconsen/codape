@@ -16,6 +16,7 @@ workspace = true
 codape-core = { path = "../core" }
 codape-commands = { path = "../commands" }
 codape-events = { path = "../events" }
+codape-mods = { path = "../mods" }
 codape-session = { path = "../session" }
 
 thiserror.workspace = true

@@ -40,6 +40,14 @@ pub struct SessionEngineParts {
     pub confirmations: Option<codape_core::confirmation_bus::ConfirmationBus>,
     /// Where the engine's elicitation questions wait for an answer.
     pub elicitation: Option<codape_core::elicitation_bus::ElicitationBus>,
+    /// The mod runtime's button handle, when this session loaded mods.
+    ///
+    /// A surface needs it to route a press: `activate(id)` runs the mod's
+    /// `$.ui.onActivate` handler on the same worker, realm, and budget that
+    /// drew the button. `None` means no mods are loaded, so a press has nothing
+    /// to wake and the surface should not offer one — the stream-json handshake
+    /// reports the same fact as its `mod_ui` capability.
+    pub mod_ui: Option<codape_mods::ModUiHandle>,
 }
 
 impl std::fmt::Debug for SessionEngineParts {
@@ -48,6 +56,7 @@ impl std::fmt::Debug for SessionEngineParts {
             .debug_struct("SessionEngineParts")
             .field("has_confirmations", &self.confirmations.is_some())
             .field("has_elicitation", &self.elicitation.is_some())
+            .field("has_mod_ui", &self.mod_ui.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -207,13 +216,75 @@ pub fn serve_engine_factory(
             codape_core::elicitation::BusElicitationHandler::new(elicitation.clone()),
         ));
 
+        // In-process JavaScript mods, on the same opt-in the CLI uses
+        // (`CODAPE_MODS`, `CODAPE_MODS_DIR`). Without this a served session ran
+        // with no hook executor at all, so a mod never drew anything and the
+        // `mod_ui` frames had nothing to carry.
+        let mod_ui = install_served_mods(&mut engine, &cwd, &model, permission_mode);
+
         SessionEngineParts {
             engine,
             events: rx,
             confirmations: Some(confirmations),
             elicitation: Some(elicitation),
+            mod_ui,
         }
     }))
+}
+
+/// Load mods for a served session and install them as the engine's hooks.
+///
+/// Returns the button handle the surface routes presses to, or `None` when mods
+/// are not opted into, failed to load, or loaded nothing.
+///
+/// The surface a served session reports is `web`, not `terminal`: whatever
+/// attached to the daemon is rendering the session, and it is not this process.
+/// Its capabilities say what the protocol actually carries — a press reaches a
+/// button (`interactive`), but no pointer events or images cross the socket, so
+/// a mod that branches on those gets the truth rather than the terminal's
+/// defaults. A daemon cannot know whether its client is a browser, an editor
+/// panel, or a script, which is why `web` is the honest spelling and a mod that
+/// only makes sense in a terminal is meant to check `e.surface` for `terminal`.
+///
+/// The inner executor is `None`: settings hooks belong to the process that owns
+/// the config home, and a served session still does not run them. Widening that
+/// is a separate change with its own surface contract.
+///
+/// One runtime per session, so one QuickJS worker thread per session: a mod that
+/// loops or leaks is confined to the conversation that triggered it, which is how
+/// every other per-session resource in a served daemon is scoped.
+fn install_served_mods(
+    engine: &mut QueryEngine,
+    cwd: &str,
+    model: &ModelId,
+    permission_mode: codape_core::permissions::PermissionMode,
+) -> Option<codape_mods::ModUiHandle> {
+    let session = codape_mods::ModSession {
+        cwd: cwd.to_string(),
+        model: model.0.clone(),
+        permission_mode: format!("{permission_mode:?}"),
+        surface: codape_core::surface::SurfaceDescriptor::new(
+            codape_core::surface::SurfaceId::WEB,
+            codape_core::surface::SurfaceCapabilities {
+                interactive: true,
+                mouse: false,
+                images: false,
+            },
+        )
+        .expect("web is a known surface id"),
+    };
+    match codape_mods::JsHookExecutor::load_from_env(session, None) {
+        Some(Ok(executor)) => {
+            let handle = executor.ui_handle();
+            engine.set_hooks(std::sync::Arc::new(executor));
+            Some(handle)
+        }
+        Some(Err(error)) => {
+            tracing::warn!("served mods were not loaded: {error}");
+            None
+        }
+        None => None,
+    }
 }
 
 /// Install the engine behaviours gated by a session's feature flags.

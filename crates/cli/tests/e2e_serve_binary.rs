@@ -209,7 +209,34 @@ fn spawn_serve(
     port: u16,
     persist_path: &std::path::Path,
 ) -> Child {
-    Command::new(env!("CARGO_BIN_EXE_codape"))
+    serve_command(workspace, home, base_url, port, persist_path)
+        .spawn()
+        .expect("spawn codape serve")
+}
+
+/// A daemon that also loads JavaScript mods, on the same opt-in the CLI uses.
+fn spawn_serve_with_mods(
+    workspace: &std::path::Path,
+    home: &std::path::Path,
+    base_url: &str,
+    port: u16,
+    persist_path: &std::path::Path,
+    mods: &std::path::Path,
+) -> Child {
+    let mut command = serve_command(workspace, home, base_url, port, persist_path);
+    command.env("CODAPE_MODS", "1").env("CODAPE_MODS_DIR", mods);
+    command.spawn().expect("spawn codape serve with mods")
+}
+
+fn serve_command(
+    workspace: &std::path::Path,
+    home: &std::path::Path,
+    base_url: &str,
+    port: u16,
+    persist_path: &std::path::Path,
+) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_codape"));
+    command
         .args(["serve", "--port", &port.to_string()])
         .current_dir(workspace)
         .env("ANTHROPIC_API_KEY", "mock")
@@ -221,9 +248,8 @@ fn spawn_serve(
         .env("CODAPE_LOG", "off")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::piped())
-        .spawn()
-        .expect("spawn codape serve")
+        .stderr(Stdio::piped());
+    command
 }
 
 async fn authenticate(
@@ -541,6 +567,83 @@ async fn serve_resumes_a_transcript_from_its_workspace() {
         }
     };
     assert_eq!(answer["reason"], "completed");
+
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = provider.kill();
+    let _ = provider.wait();
+}
+
+/// A mod's button through the real daemon: the tree arrives during the served
+/// query, and the client's press comes back as the handler's own tree.
+#[tokio::test]
+async fn serve_carries_mod_ui_and_answers_a_press() {
+    // See `SERVE_PORT_LOCK`: the port-probe race this guards against.
+    let _port_guard = SERVE_PORT_LOCK.lock().await;
+    let (mut provider, base_url) = start_static_provider();
+    let config_home = tempfile::tempdir().expect("config home");
+    std::fs::write(
+        config_home.path().join("settings.json"),
+        r#"{"config_version": 4, "telemetry_enabled": false}"#,
+    )
+    .expect("seed config");
+    let workspace = tempfile::tempdir().expect("workspace");
+    let mods = tempfile::tempdir().expect("mods");
+    std::fs::write(
+        mods.path().join("buttons.js"),
+        "function register(on) { \
+             $.ui.onActivate('show-details', function ($) { \
+               return [$.ui.text('activated-by-press', 'notice')]; }); \
+             on('UserPromptSubmit', '*', function ($) { \
+               $.ui.render($.ui.box({ title: 'Report' }, \
+                 $.ui.text('before the press', 'dim'), \
+                 $.ui.button('Show details', 'show-details'))); }); }",
+    )
+    .expect("mod");
+
+    let port = free_port();
+    let mut server = spawn_serve_with_mods(
+        workspace.path(),
+        config_home.path(),
+        &base_url,
+        port,
+        &config_home.path().join("server-sessions.db"),
+        mods.path(),
+    );
+
+    let (mut ws, _sid) = authenticate(port).await;
+    ws.send(Message::Text(
+        serde_json::json!({"id": "q1", "type": "query", "content": "hello"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("query send");
+
+    let drawn = read_until(&mut ws, "mod_ui").await;
+    assert!(
+        drawn.to_string().contains("show-details"),
+        "the button id travels in the tree: {drawn}"
+    );
+    let _done = read_until(&mut ws, "query_done").await;
+
+    ws.send(Message::Text(
+        serde_json::json!({"id": "p1", "type": "mod_activate", "pressed": "show-details"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("press send");
+
+    let recorded = read_until(&mut ws, "mod_recorded").await;
+    assert_eq!(recorded["id"], "p1");
+    assert_eq!(recorded["pressed"], "show-details");
+    let answered = read_until(&mut ws, "mod_ui").await;
+    assert_eq!(answered["id"], "p1", "the repaint answers the press");
+    assert!(
+        answered.to_string().contains("activated-by-press"),
+        "the handler's tree reached the client: {answered}"
+    );
 
     let _ = server.kill();
     let _ = server.wait();

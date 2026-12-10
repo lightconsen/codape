@@ -139,6 +139,16 @@ belongs to the session's own tool executor, which the daemon does not own.
 segment before anything is read, and it is read only from the daemon's own
 workspace.
 
+### Mod Activate
+```json
+{"id": "p1", "type": "mod_activate", "pressed": "show-details"}
+```
+
+Presses a button a `mod_ui` frame drew. The field is `pressed`, not `id`,
+because the request envelope already owns `id` for correlation. Like the
+stream-json `mod_action` frame this answers no request — the tree that showed the
+button was pushed earlier, and what the mod returns is pushed back the same way.
+
 ### Permission Response
 
 ```json
@@ -274,6 +284,28 @@ The transcript became a new session. It starts **detached**, so the client that
 asked for it attaches with that `session_id` on a fresh connection; its first
 query carries the transcript's conversation.
 
+### Mod UI / Mod Panel
+```json
+{"id": "q1", "type": "mod_ui", "elements": [{"type":"box","title":"Build","children":[
+  {"type":"text","text":"4 checks failed","style":"error"},
+  {"type":"button","label":"Show details","id":"build-details"}]}]}
+{"id": "q1", "type": "mod_panel", "updates": [{"op":"set","slot":"status",
+  "elements":[{"type":"text","text":"watching 3 files","style":"dim"}]}]}
+```
+
+The element tree is the same shape the stream-json `system`/`mod_ui` frame
+carries, so one renderer serves both surfaces. These arrive during the query
+that fired the hook, and again as the answer to a press.
+
+### Mod Recorded
+```json
+{"id": "p1", "type": "mod_recorded", "pressed": "show-details"}
+```
+
+The press reached the mod runtime. What the handler drew follows as `mod_ui` /
+`mod_panel` frames; a handler that drew nothing produces no further frame, which
+is why this ack exists.
+
 ### Error
 ```json
 {"id": "req_X", "type": "error", "code": "parse_error", "message": "invalid JSON request: ..."}
@@ -326,6 +358,8 @@ from a frame.
 | `no_workspace` | `resume_session` on a daemon started without a workspace |
 | `not_resumable` | No transcript with that id in the daemon's workspace |
 | `no_session` | The requesting session is gone |
+| `no_mods` | A `mod_activate` on a session that loaded no mods, so no handler exists to wake |
+| `mod_not_answered` | The mod runtime did not answer the press within its hook budget (the worker was busy, or the timeout breaker tripped) |
 
 Authentication failures are not error frames: the server sends
 `{"error": "..."}` and closes the connection. `invalid API key`, `empty API key`,
@@ -361,6 +395,20 @@ The file behind that is `~/.codape/daemon.pid` — JSON with `pid`, `address`,
 mode `0600` because it can hold a credential. An editor reads the same fields.
 
 
+## Mods on a served session
+
+`codape serve` loads in-process JavaScript mods on the same opt-in the CLI uses
+(`CODAPE_MODS`, `CODAPE_MODS_DIR`), and a served session reports its surface to
+them as `web` with `interactive: true, mouse: false, images: false` — a press
+crosses the socket, a pointer event and an image do not. Settings-file hooks are
+still not run by a served session; that gap is about the hook source, not about
+mods.
+
+A press routed to a busy worker is a real case: the runtime answers within the
+mod's hook budget and reports `mod_not_answered` past it, exactly as the terminal
+would for a button pressed mid-turn. A client that wants a repaint it can rely on
+presses after `query_done`.
+
 ## Health Endpoint
 
 If `health_port` is configured, an HTTP server runs on that port:
@@ -387,7 +435,8 @@ interface WsRequest {
     | "ping"
     | "command"
     | "permission_response"
-    | "elicitation_response";
+    | "elicitation_response"
+    | "mod_activate";
   content?: string;
   line?: string;
   transcript_id?: string;
@@ -395,6 +444,7 @@ interface WsRequest {
   selected?: string[];
   other_text?: string | null;
   cancel?: boolean;
+  pressed?: string;
   response?: string;
 }
 
@@ -424,6 +474,9 @@ interface WsResponse {
     | "permission_request"
     | "permission_recorded"
     | "elicitation_request"
+    | "mod_ui"
+    | "mod_panel"
+    | "mod_recorded"
     | "notification"
     | "pong"
     | "command_resolved"
@@ -441,6 +494,9 @@ interface WsResponse {
   resumable?: { id: string; title?: string | null; age_secs: number }[];
   transcript_id?: string;
   protocol_version?: number;
+  pressed?: string;
+  elements?: unknown[];
+  updates?: unknown[];
   tool?: string;
   args?: unknown;
   allow_session?: boolean;

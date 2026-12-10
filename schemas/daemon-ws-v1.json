@@ -230,6 +230,24 @@
           "type": "object"
         },
         {
+          "description": "Press a button a mod drew.\n\n`id` is the button id from the `mod_ui` frame's element tree. Like the\nstream-json `mod_action` frame this answers no request: what the mod's\nhandler returns arrives as new `mod_ui`/`mod_panel` frames, and `id` here\nis the button, not a correlation id.",
+          "properties": {
+            "pressed": {
+              "description": "The button id the client pressed.\n\nSpelled `pressed` rather than `id` because the request envelope\nalready owns the `id` key: `WsRequestKind` is flattened into\n`WsRequest`, and a second `id` would either collide or silently\noverwrite the correlation id the client needs back.",
+              "type": "string"
+            },
+            "type": {
+              "const": "mod_activate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "pressed"
+          ],
+          "type": "object"
+        },
+        {
           "description": "Interrupt the current query.",
           "properties": {
             "type": {
@@ -604,6 +622,58 @@
           "required": [
             "type",
             "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A mod drew a block for this session's transcript.\n\nThe element tree is the same shape the stream-json `system`/`mod_ui`\nframe carries (`text` / `box` / `button`, with `button.id` naming what a\n`mod_activate` presses), so a surface that renders one renders both.",
+          "properties": {
+            "elements": {
+              "description": "The tree to render."
+            },
+            "type": {
+              "const": "mod_ui",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "elements"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A mod changed its panels.\n\nApplied in order to slots the client owns; the update list never\ndescribes the whole panel set, so one mod cannot erase another's slot.",
+          "properties": {
+            "type": {
+              "const": "mod_panel",
+              "type": "string"
+            },
+            "updates": {
+              "description": "The slot changes."
+            }
+          },
+          "required": [
+            "type",
+            "updates"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A `mod_activate` press reached the mod runtime.\n\nRecorded, not obeyed: the handler may draw anything or nothing. What it\ndrew arrives as `mod_ui` / `mod_panel` frames.",
+          "properties": {
+            "pressed": {
+              "description": "The button id that was pressed. Named apart from the frame's own\ncorrelation `id`, which the flattened response already carries.",
+              "type": "string"
+            },
+            "type": {
+              "const": "mod_recorded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "pressed"
           ],
           "type": "object"
         },
