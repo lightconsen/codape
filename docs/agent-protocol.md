@@ -260,5 +260,13 @@ against the static provider the Rust suites use. The daemon wrapper lives beside
 `resume_session`, prompts, questions and mod buttons, over Node's built-in
 `WebSocket` — still no runtime dependency.
 
+[`sdks/python`](../sdks/python) is the same subprocess transport for Python
+(standard library only, `TypedDict`s generated from the identical schema, tests
+against the real binary). It carries the daemon's frame types too but no daemon
+client: Python's WebSocket needs a third-party dependency, and pulling one in to
+half-build a client is the wrong trade for a wrapper. If you need the socket from
+Python, the contract is `schemas/daemon-ws-v1.json` and the TypeScript client is
+the reference implementation.
+
 Anything else a host builds pins against this file and the schema; the SDK adds
 no protocol of its own and is not a place to negotiate one quietly.

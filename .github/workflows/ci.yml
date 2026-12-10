@@ -297,6 +297,34 @@ jobs:
           CODAPE_SDK_REQUIRE_E2E: "1"
         run: npm test
 
+  # The Python wrapper is stdlib-only, so this job installs nothing: it builds the
+  # binaries the E2E drives, then runs the two suites with unittest. The generated
+  # types are checked against the committed schemas by the same script the
+  # TypeScript job uses, which is what keeps the two SDKs from describing the wire
+  # differently.
+  sdk-python:
+    name: SDK (Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Build the binaries the SDK drives
+        run: cargo build -p codape-cli --bins --locked
+      - name: Check the generated frame types are current
+        run: python3 scripts/gen-sdk-types.py --check
+      - name: Test the wrapper against a scripted agent
+        run: python3 sdks/python/tests/test_run.py
+      - name: Test against the real binary
+        env:
+          CODAPE_BIN: ${{ github.workspace }}/target/debug/codape
+          CODAPE_STATIC_BIN: ${{ github.workspace }}/target/debug/static-anthropic-server
+          CODAPE_SDK_REQUIRE_E2E: "1"
+        run: python3 sdks/python/tests/test_e2e.py
+
   # `process::exit` skips destructors: telemetry and transcript writers never
   # flush and in-flight teardown never runs. Library code returns errors; the
   # entry points and the two signal handlers may exit, and their sites are
