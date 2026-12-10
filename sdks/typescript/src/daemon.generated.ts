@@ -103,12 +103,24 @@ export type WsAuth =
 *
 * Typed for the same reason as WsAck, and because the string it replaces
 * interpolated the reason without escaping it. Nothing in the current messages
-* contains a quote, so this is a latent hazard rather than a live bug — but a
+* contains a quote, so that part was a latent hazard rather than a live bug — but a
 * frame built by `format!` is one error-message edit away from invalid JSON.
 */
 export type WsAuthRejected =
 {
-  /** Why the connection was refused, in prose a host may show its user. */
+  /**
+  * What the host should do about it, as a stable name (AuthFailure::code).
+  *
+  * Without it, `session busy` — a reconnect that has to wait or start elsewhere —
+  * arrives as an indistinguishable authentication failure, and the only thing a
+  * client can do is match on the prose.
+  */
+  code: string;
+  /**
+  * Why the connection was refused, in prose a host may show its user.
+  *
+  * Stable in wording but not meant to be matched on: that is what `code` is for.
+  */
   error: string;
 };
 

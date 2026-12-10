@@ -120,9 +120,12 @@ class CodapeSession:
             msg = f"the daemon closed the connection during auth at {url}"
             raise DaemonError("closed", msg)
         if "error" in ack:
+            # The refusal carries a machine-readable code (`session_busy` is retryable,
+            # `unauthorized` is not). A daemon from before that field lands on "auth",
+            # which is the honest fallback: refused, reason unpinned.
             self._socket.close()
             msg = str(ack["error"])
-            raise DaemonError("auth", msg)
+            raise DaemonError(str(ack.get("code") or "auth"), msg)
         if "session_id" not in ack:
             self._socket.close()
             msg = f"the daemon's first frame was not an auth ack: {ack!r}"

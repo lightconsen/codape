@@ -21,8 +21,9 @@ use crate::filter::{CommandFilter, SafetyLevel};
 
 mod protocol;
 pub use protocol::{
-    DAEMON_PROTOCOL_VERSION, PermissionDecision, ResumableSession, SessionInfo, WsAck, WsAuth,
-    WsAuthRejected, WsEvent, WsRequest, WsRequestKind, WsResponse, WsResponseKind,
+    AttachFailure, AuthFailure, DAEMON_PROTOCOL_VERSION, PermissionDecision, ResumableSession,
+    SessionInfo, WsAck, WsAuth, WsAuthRejected, WsEvent, WsRequest, WsRequestKind, WsResponse,
+    WsResponseKind,
 };
 use protocol::{
     SUPPORTED_DAEMON_VERSIONS, confirmation_response, elicitation_frame, elicitation_result,
@@ -283,14 +284,10 @@ impl Shared {
         token: &str,
         role: SessionRole,
         config: &ServerConfig,
-    ) -> Result<String, String> {
+    ) -> Result<String, AuthFailure> {
         if config.valid_keys.is_empty() {
             if !config.allow_anonymous {
-                return Err(
-                    "server has no API keys configured; set one, or enable anonymous \
-                     access explicitly for local development"
-                        .to_string(),
-                );
+                return Err(AuthFailure::Unconfigured);
             }
         } else if let Err(error) =
             ServiceAuth::new(config.valid_keys.iter().cloned()).check_token(token)
@@ -300,12 +297,12 @@ impl Shared {
             // cannot mint an all-accepting empty key, and the comparison is
             // constant-time rather than an early-exiting `==`.
             return Err(match error {
-                AuthError::Missing => "empty API key".to_string(),
-                AuthError::Invalid => "invalid API key".to_string(),
+                AuthError::Missing => AuthFailure::EmptyApiKey,
+                AuthError::Invalid => AuthFailure::InvalidApiKey,
             });
         }
         if self.sessions.len() >= config.max_sessions {
-            return Err("max sessions reached".to_string());
+            return Err(AuthFailure::MaxSessions);
         }
 
         // A counter, not `sessions.len()`: removing a session lowers the
@@ -344,23 +341,22 @@ impl Shared {
 impl Shared {
     /// Reattach a new connection to a live detached session.
     ///
-    /// `Err("session busy")` when another client holds it — v1 serves one
-    /// connection per session — and `Err("session unknown")` when the id is
-    /// gone *or the token is not the one that opened it*, so the caller falls
-    /// back to a fresh session rather than wedging on a cached id. A session
-    /// id is not a credential: two clients holding different valid keys must
-    /// not read each other's conversation, and one error string for both
-    /// cases keeps the check from doubling as an id probe. The role is
+    /// `Err(Busy)` when another client holds it — v1 serves one connection per
+    /// session — and `Err(Unknown)` when the id is gone *or the token is not the one
+    /// that opened it*, so the caller falls back to a fresh session rather than
+    /// wedging on a cached id. A session id is not a credential: two clients holding
+    /// different valid keys must not read each other's conversation, and one answer
+    /// for both cases keeps the check from doubling as an id probe. The role is
     /// whatever the session was created with; a reconnect cannot widen it.
-    fn attach(&mut self, id: &str, token: &str) -> Result<(), String> {
+    fn attach(&mut self, id: &str, token: &str) -> Result<(), AttachFailure> {
         let Some(session) = self.sessions.get_mut(id) else {
-            return Err("session unknown".to_string());
+            return Err(AttachFailure::Unknown);
         };
         if session.auth_token != token {
-            return Err("session unknown".to_string());
+            return Err(AttachFailure::Unknown);
         }
         if session.attached {
-            return Err("session busy".to_string());
+            return Err(AttachFailure::Busy);
         }
         session.attached = true;
         session.last_activity = Instant::now();
@@ -453,15 +449,18 @@ impl Connection {
     /// a client's stale id starts a new session rather than wedging the
     /// reconnect; a *busy* id is, because stealing a live client's session
     /// is worse than a second empty one.
-    fn authenticate_or_attach(&self, auth: &WsAuth) -> Result<(String, bool), String> {
+    fn authenticate_or_attach(&self, auth: &WsAuth) -> Result<(String, bool), AuthFailure> {
         if let Some(requested) = auth.session_id.as_deref() {
             // The lock is scoped to the attempt: falling through authenticates,
             // which takes it again.
             let attempt = self.shared.lock().attach(requested, &auth.token);
             match attempt {
                 Ok(()) => return Ok((requested.to_string(), true)),
-                Err(e) if e == "session busy" => return Err(e),
-                Err(_) => {} // unknown: fall through to a fresh session
+                // Busy is the one answer the caller cannot work around: the session
+                // exists and someone else holds it.
+                Err(AttachFailure::Busy) => return Err(AuthFailure::SessionBusy),
+                // Unknown (gone, or not this token's) means start fresh, not fail.
+                Err(AttachFailure::Unknown) => {}
             }
         }
         let role = auth
@@ -490,7 +489,7 @@ impl Connection {
             .collect()
     }
 
-    fn authenticate(&self, token: &str, role: SessionRole) -> Result<String, String> {
+    fn authenticate(&self, token: &str, role: SessionRole) -> Result<String, AuthFailure> {
         let id = self.shared.lock().authenticate(token, role, &self.config)?;
         self.sync_session_count();
         Ok(id)
@@ -666,9 +665,12 @@ impl Connection {
                 warn!("authentication failed: {e}");
                 let _ = ws
                     .send(Message::Text(
-                        serde_json::to_string(&WsAuthRejected { error: e })
-                            .expect("an error message is serializable")
-                            .into(),
+                        serde_json::to_string(&WsAuthRejected {
+                            error: e.to_string(),
+                            code: e.code().to_string(),
+                        })
+                        .expect("an error message is serializable")
+                        .into(),
                     ))
                     .await;
                 return;
@@ -949,7 +951,7 @@ impl Connection {
                 let new_id = match minted {
                     Ok(id) => id,
                     Err(e) => {
-                        return Some(WsResponse::error(&req.id, "max_sessions", &e));
+                        return Some(WsResponse::error(&req.id, e.code(), &e.to_string()));
                     }
                 };
                 // Create and seed the engine slot now, so the resumed history
@@ -1424,12 +1426,16 @@ impl DaemonServer {
     /// Authenticate a new session with the given token.
     ///
     /// The session gets the default role; [`Self::authenticate_as`] names one.
-    pub fn authenticate(&mut self, token: &str) -> Result<String, String> {
+    pub fn authenticate(&mut self, token: &str) -> Result<String, AuthFailure> {
         self.authenticate_as(token, SessionRole::default())
     }
 
     /// Authenticate a new session with the given token and role.
-    pub fn authenticate_as(&mut self, token: &str, role: SessionRole) -> Result<String, String> {
+    pub fn authenticate_as(
+        &mut self,
+        token: &str,
+        role: SessionRole,
+    ) -> Result<String, AuthFailure> {
         let id = self.shared.lock().authenticate(token, role, &self.config)?;
         self.sync_session_count();
         Ok(id)
@@ -1672,7 +1678,11 @@ mod tests {
     fn authenticate_with_invalid_key() {
         let mut server = server_with_keys();
         let err = server.authenticate("badkey").unwrap_err();
-        assert_eq!(err, "invalid API key");
+        // Both halves of the reply, pinned together: what a person reads and what
+        // a client branches on. A wording change here is a wire change there.
+        assert_eq!(err, AuthFailure::InvalidApiKey);
+        assert_eq!(err.code(), "unauthorized");
+        assert_eq!(err.to_string(), "invalid API key");
     }
 
     #[test]
@@ -1693,8 +1703,14 @@ mod tests {
             workspace: None,
             permission_mode: None,
         });
-        assert_eq!(server.authenticate("").unwrap_err(), "empty API key");
-        assert_eq!(server.authenticate("  ").unwrap_err(), "empty API key");
+        assert_eq!(
+            server.authenticate("").unwrap_err(),
+            AuthFailure::EmptyApiKey
+        );
+        assert_eq!(
+            server.authenticate("  ").unwrap_err(),
+            AuthFailure::EmptyApiKey
+        );
         // The real key still works, and the empty entry was dropped rather
         // than becoming an all-accepting candidate.
         assert!(server.authenticate("key1").is_ok());
@@ -1706,7 +1722,8 @@ mod tests {
         // reach the port.
         let mut server = DaemonServer::new();
         let err = server.authenticate("anything").unwrap_err();
-        assert!(err.contains("no API keys"), "{err}");
+        assert_eq!(err, AuthFailure::Unconfigured);
+        assert!(err.to_string().contains("no API keys"), "{err}");
         assert!(server.get_session("sess_1").is_none());
     }
 
@@ -1868,7 +1885,7 @@ mod tests {
         server.authenticate("a").unwrap();
         server.authenticate("b").unwrap();
         let err = server.authenticate("c").unwrap_err();
-        assert_eq!(err, "max sessions reached");
+        assert_eq!(err, AuthFailure::MaxSessions);
     }
 
     #[test]
@@ -2156,7 +2173,7 @@ mod tests {
         // Authenticating attaches the session to that connection.
         assert_eq!(
             server.shared.lock().attach(&id, "key1").unwrap_err(),
-            "session busy"
+            AttachFailure::Busy
         );
 
         server.shared.lock().detach(&id);
@@ -2178,7 +2195,7 @@ mod tests {
         server.shared.lock().detach(&id);
         assert_eq!(
             server.shared.lock().attach(&id, "key2").unwrap_err(),
-            "session unknown"
+            AttachFailure::Unknown
         );
         // The refusal left the session alone: its own token still attaches.
         server.shared.lock().attach(&id, "key1").unwrap();
@@ -2195,7 +2212,7 @@ mod tests {
                 .lock()
                 .attach("sess_gone", "key1")
                 .unwrap_err(),
-            "session unknown"
+            AttachFailure::Unknown
         );
     }
 

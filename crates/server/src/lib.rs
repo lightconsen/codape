@@ -25,7 +25,7 @@ pub use gateway::GatewayServer;
 pub use persistence::{PersistedSession, SessionStore};
 pub use schema::daemon_schema;
 pub use session::{
-    DAEMON_PROTOCOL_VERSION, DaemonServer, PermissionDecision, ResumableSession, ServerConfig,
-    Session, SessionInfo, SessionRole, WsAck, WsAuth, WsAuthRejected, WsEvent, WsRequest,
-    WsRequestKind, WsResponse, WsResponseKind,
+    AttachFailure, AuthFailure, DAEMON_PROTOCOL_VERSION, DaemonServer, PermissionDecision,
+    ResumableSession, ServerConfig, Session, SessionInfo, SessionRole, WsAck, WsAuth,
+    WsAuthRejected, WsEvent, WsRequest, WsRequestKind, WsResponse, WsResponseKind,
 };

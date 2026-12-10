@@ -392,6 +392,11 @@ async fn websocket_auth_invalid_token_rejected() {
         text.contains("error") && text.contains("invalid API key"),
         "expected auth error, got: {text}"
     );
+    let frame: serde_json::Value = serde_json::from_str(&text).expect("refusal json");
+    assert_eq!(
+        frame["code"], "unauthorized",
+        "a credential problem carries its own code, not a shared `auth`: {text}"
+    );
 }
 
 #[tokio::test]
@@ -414,7 +419,7 @@ async fn websocket_auth_max_sessions_enforced() {
     server.authenticate("key1").unwrap();
 
     let err = server.authenticate("key1").unwrap_err();
-    assert_eq!(err, "max sessions reached");
+    assert_eq!(err, codape_server::AuthFailure::MaxSessions);
 }
 
 #[tokio::test]
@@ -2017,6 +2022,11 @@ async fn a_live_session_refuses_a_second_client() {
     .await;
     let text = ws_recv_text(&mut second).await;
     assert!(text.contains("session busy"), "expected busy, got {text}");
+    // The code is the half a client is supposed to act on: a busy session is a
+    // retry, a bad key is not, and only the prose distinguished them before.
+    let frame: serde_json::Value = serde_json::from_str(&text).expect("refusal json");
+    assert_eq!(frame["code"], "session_busy", "got: {text}");
+    assert_eq!(frame["error"], "session busy", "got: {text}");
 }
 
 /// A session id is not a credential: another key's auth frame does not land in
