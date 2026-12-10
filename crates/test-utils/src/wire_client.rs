@@ -77,6 +77,19 @@ impl WireTestClient {
         self.send_request(req).await
     }
 
+    /// Press a mod's button by id.
+    ///
+    /// A convenience over [`send_request`](Self::send_request) for the one request
+    /// whose *payload* is also its whole meaning: no reply follows, so there is
+    /// nothing to await beyond the write.
+    ///
+    /// # Errors
+    /// Returns an I/O error if writing to stdin fails.
+    pub async fn activate_mod_ui(&mut self, id: impl Into<String>) -> std::io::Result<()> {
+        self.send_request(WireRequest::ModActivate { id: id.into() })
+            .await
+    }
+
     /// Send a raw wire request.
     ///
     /// # Errors

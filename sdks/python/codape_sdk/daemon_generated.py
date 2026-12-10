@@ -29,6 +29,7 @@ class WsAuth(TypedDict):
     """The first frame on a daemon WebSocket connection"""
     role: NotRequired[str | None]
     session_id: NotRequired[str | None]
+    surface: NotRequired[str | None]
     token: str
     version: NotRequired[int | None]
 

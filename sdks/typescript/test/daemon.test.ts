@@ -174,6 +174,25 @@ async function startDaemon(options: { mods?: string } = {}): Promise<DaemonHandl
   }
 }
 
+/**
+ * A mod that reports the surface it is running in.
+ *
+ * `e.surface` is how a mod decides whether to draw something at all, so a served
+ * session has to be able to tell it the truth — which is what the auth frame's
+ * `surface` field is for. Nothing but a real daemon can show that the value
+ * travelled from the client through the socket into the mod realm, so this is the
+ * test that carries the feature.
+ */
+async function writeSurfaceMod(dir: string): Promise<void> {
+  await writeFile(
+    `${dir}/surface.js`,
+    'function register(on) { on("UserPromptSubmit", "*", function ($, e) {' +
+      ' $.ui.render($.ui.text("surface=" + e.surface +' +
+      ' " interactive=" + e.surfaceCapabilities.interactive +' +
+      ' " mouse=" + e.surfaceCapabilities.mouse, "dim")); }); }',
+  );
+}
+
 /** A frame of the kind the SDK narrows on. */
 function kindOf(frame: DaemonFrame): string {
   const shape = frame as { type?: string; event?: string };
@@ -362,6 +381,74 @@ test(
       const turn = await client.query('hello');
       assert.equal(turn.reason, 'completed');
       client.close();
+    } finally {
+      stop();
+    }
+  },
+);
+
+/**
+ * A declared surface reaches the mod, and the capabilities stay the daemon's.
+ *
+ * The two assertions are the two halves of the design: the host's *name* is its own
+ * to claim, while `interactive`/`mouse` describe the transport, so a client cannot
+ * talk a mod into drawing a pointer affordance that the socket can never deliver.
+ */
+test(
+  'a declared surface reaches the mod and capabilities stay the transport\u2019s',
+  { skip: requireBinaries(), timeout: 180_000 },
+  async () => {
+    const mods = await mkdtemp(`${tmpdir()}/codape-daemon-surface-`);
+    await writeSurfaceMod(mods);
+    const { harness, stop } = await startDaemon({ mods });
+    try {
+      const session = await CodapeSession.connect({
+        url: harness.url,
+        token: harness.token,
+        surface: 'ide',
+      });
+      const collected: DaemonFrame[] = [];
+      session.onFrame((frame) => collected.push(frame));
+      await session.query('hello');
+      session.close();
+
+      const tree = collected.find(
+        (frame) => kindOf(frame) === 'mod_ui' && JSON.stringify(frame).includes('surface='),
+      );
+      assert.ok(tree, `no surface tree arrived: ${collected.map(kindOf).join(' ')}`);
+      const text = JSON.stringify(tree);
+      assert.ok(text.includes('surface=ide'), `the host's name reached the mod: ${text}`);
+      assert.ok(text.includes('interactive=true'), `a press crosses the socket: ${text}`);
+      assert.ok(text.includes('mouse=false'), `no pointer event does: ${text}`);
+    } finally {
+      stop();
+    }
+  },
+);
+
+/** With nothing declared the daemon says what it knows, which is `web`. */
+test(
+  'an undeclared surface is served as web',
+  { skip: requireBinaries(), timeout: 180_000 },
+  async () => {
+    const mods = await mkdtemp(`${tmpdir()}/codape-daemon-surface-`);
+    await writeSurfaceMod(mods);
+    const { harness, stop } = await startDaemon({ mods });
+    try {
+      const session = await CodapeSession.connect({ url: harness.url, token: harness.token });
+      const collected: DaemonFrame[] = [];
+      session.onFrame((frame) => collected.push(frame));
+      await session.query('hello');
+      session.close();
+
+      const tree = collected.find(
+        (frame) => kindOf(frame) === 'mod_ui' && JSON.stringify(frame).includes('surface='),
+      );
+      assert.ok(tree, `no surface tree arrived: ${collected.map(kindOf).join(' ')}`);
+      assert.ok(
+        JSON.stringify(tree).includes('surface=web'),
+        `the default is the daemon\u2019s honest ignorance: ${JSON.stringify(tree)}`,
+      );
     } finally {
       stop();
     }

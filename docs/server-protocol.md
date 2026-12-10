@@ -16,12 +16,19 @@ The auth frame takes three optional fields beyond the token, and a client
 written before any of them existed still gets exactly what it got then:
 
 ```json
-{"token": "key", "role": "bridge", "session_id": "sess_4", "version": 1}
+{"token": "key", "role": "bridge", "session_id": "sess_4", "surface": "ide", "version": 1}
 ```
 
 - A first message that is not JSON at all is read as a raw token.
 - `session_id` asks to **reattach** to a live session instead of being issued a
   new one — see *Sessions outlive connections*.
+- `surface` declares **what kind of host this is** (`ide`, `desktop`, `web`, or the
+  host's own name), so a mod's `e.surface` check can be true for a session it never
+  rendered. Capabilities are not declarable: the daemon reports
+  `{interactive: true, mouse: false, images: false}` because that is what this
+  socket carries, whatever is on the other end. An unusable id falls back to `web`
+  with a log line rather than failing auth. See
+  [surfaces.md](surfaces.md#identity-over-the-protocol).
 - `version` declares the protocol the client speaks. The server answers with the
   version actually in force, so a client learns what it is on before it sends a
   request it would otherwise have to guess at.
@@ -462,6 +469,7 @@ interface WsAuth {
   token: string;
   role?: "remote" | "bridge";
   session_id?: string;
+  surface?: string;
   version?: number;
 }
 

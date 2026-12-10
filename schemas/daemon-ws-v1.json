@@ -89,6 +89,14 @@
             "null"
           ]
         },
+        "surface": {
+          "default": null,
+          "description": "What the host presenting this session is, as a surface id\n(`ide`, `desktop`, `web`, or the host's own `[a-z0-9_-]` name).\n\nMods read it as `e.surface`, and it is the only part of a surface's\nidentity that a client may claim: what the surface *can present* is a fact\nabout this transport, not about the host, so capabilities never come from\nhere (see `SERVED_SURFACE_CAPABILITIES` in `codape-session`). A value that\nis not a valid id falls back to `web` rather than failing the connection —\nthe field is a presentation hint, and refusing auth over one would turn a\ntypo into an outage.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "token": {
           "description": "The bearer token checked against the server's keys.",
           "type": "string"

@@ -73,6 +73,7 @@ class CodapeSession:
         role: str | None = None,
         session: str | None = None,
         version: int | None = None,
+        surface: str | None = None,
         timeout: float = 60.0,
         on_permission: Callable[[dict[str, Any]], str] | None = None,
         on_elicitation: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
@@ -100,6 +101,10 @@ class CodapeSession:
             auth["session_id"] = session
         if version is not None:
             auth["version"] = version
+        # What the host *is* is the client's to say; what it can present is the
+        # transport's. See the TypeScript `DaemonOptions.surface` note.
+        if surface:
+            auth["surface"] = surface
         self._send(auth)
 
         # The ack arrives before `session_ready`. An auth failure is not an error

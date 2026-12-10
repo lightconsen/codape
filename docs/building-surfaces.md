@@ -115,7 +115,7 @@ The wrappers add no protocol of their own
 [`sdks/python`](../sdks/python)); anything you can do with them you can do with
 raw lines and a socket.
 
-## Ten things that will bite you
+## Eleven things that will bite you
 
 1. **Read the handshake first.** It is the first line of the stream and the
    daemon's first frame after the auth ack. It carries `protocol_version`,
@@ -171,7 +171,14 @@ raw lines and a socket.
    `mod_ui` trees are transcript content. Never apply a panel update by replacing
    your whole panel set — updates are per slot, in order, precisely so one mod
    cannot erase another's.
-10. **Distinguish "did not finish" from "finished".** `result.is_error` is false
+10. **Say what you are.** The daemon's auth frame takes a `surface` id — `ide`,
+    `desktop`, `web`, or your own name — and mods read it as `e.surface` to decide
+    what to draw at all. Attach without it and every one of those checks answers
+    `web`, which is the daemon's honest ignorance rather than your host's identity.
+    What you *cannot* declare is capabilities: the daemon reports
+    `interactive: true, mouse: false, images: false` because that is what the socket
+    carries, so a mod never renders an affordance your transport cannot deliver.
+11. **Distinguish "did not finish" from "finished".** `result.is_error` is false
     only for `success`. `error_no_output` means a turn produced nothing (usually a
     reasoning budget that filled with thinking — see the model-table note in
     [tb-campaign-2026-12.md](benchmarks/tb-campaign-2026-12.md));
