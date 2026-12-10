@@ -10,14 +10,19 @@
 //! first, then requests; events anytime) is a protocol rule the schema cannot
 //! state, and is documented in `docs/server-protocol.md` instead.
 
-use crate::session::{WsAuth, WsEvent, WsRequest, WsResponse};
+use crate::session::{WsAck, WsAuth, WsAuthRejected, WsEvent, WsRequest, WsResponse};
 
-/// The four frames of a daemon connection, as the schema's root.
+/// The frames a daemon connection carries, as the schema's root.
 ///
 /// Exists only to be described: no code sends this type, because a daemon
 /// connection is not one value of this union — it is a stream of them.
-/// `untagged` is what puts the four under one root `anyOf` while keeping each
+/// `untagged` is what puts them under one root `anyOf` while keeping each
 /// shape's own tag field (`type` on a request, `event` on an event) intact.
+///
+/// The two pre-session replies are in here as well, and that is why they had to
+/// become typed frames: the auth ack and the auth refusal were `format!` strings,
+/// so the frame that announces the negotiated version was invisible to the
+/// contract that announces every other frame.
 #[derive(serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
 // The variants are never constructed on purpose: only their descriptions are
@@ -25,6 +30,10 @@ use crate::session::{WsAuth, WsEvent, WsRequest, WsResponse};
 #[allow(dead_code, missing_docs)]
 enum DaemonWire {
     Auth(WsAuth),
+    /// The reply to an accepted auth frame: the session, and the version in force.
+    Ack(WsAck),
+    /// The reply to a rejected auth frame.
+    AuthRejected(WsAuthRejected),
     Request(WsRequest),
     Response(WsResponse),
     Event(WsEvent),
@@ -50,6 +59,29 @@ pub fn daemon_schema() -> serde_json::Value {
 mod tests {
     use super::*;
 
+    /// Everything the server puts on the socket has to be reachable from the root,
+    /// or it is not part of the contract a client validates against. The pre-session
+    /// replies used to fail this: they were `format!` strings, so the frame carrying
+    /// the negotiated version was described nowhere.
+    #[test]
+    fn the_schema_describes_the_pre_session_replies() {
+        let schema = daemon_schema();
+        let arms = schema
+            .get("anyOf")
+            .and_then(|a| a.as_array())
+            .expect("the root is an anyOf over the connection's frames");
+        let refs: Vec<&str> = arms
+            .iter()
+            .filter_map(|arm| arm.get("$ref").and_then(|r| r.as_str()))
+            .collect();
+        for shape in ["#/$defs/WsAck", "#/$defs/WsAuthRejected"] {
+            assert!(
+                refs.contains(&shape),
+                "the root union is missing {shape}: {refs:?}",
+            );
+        }
+    }
+
     /// The contract names every frame kind a client can send and the server
     /// can answer with, so a missing variant is a failed check rather than a
     /// host that guesses.
@@ -62,6 +94,8 @@ mod tests {
             .expect("the schema has definitions");
         for name in [
             "WsAuth",
+            "WsAck",
+            "WsAuthRejected",
             "WsRequest",
             "WsResponse",
             "WsEvent",

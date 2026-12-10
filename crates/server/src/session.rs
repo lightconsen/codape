@@ -21,8 +21,8 @@ use crate::filter::{CommandFilter, SafetyLevel};
 
 mod protocol;
 pub use protocol::{
-    DAEMON_PROTOCOL_VERSION, PermissionDecision, ResumableSession, SessionInfo, WsAuth, WsEvent,
-    WsRequest, WsRequestKind, WsResponse, WsResponseKind,
+    DAEMON_PROTOCOL_VERSION, PermissionDecision, ResumableSession, SessionInfo, WsAck, WsAuth,
+    WsAuthRejected, WsEvent, WsRequest, WsRequestKind, WsResponse, WsResponseKind,
 };
 use protocol::{
     SUPPORTED_DAEMON_VERSIONS, confirmation_response, elicitation_frame, elicitation_result,
@@ -655,7 +655,11 @@ impl Connection {
             Err(e) => {
                 warn!("authentication failed: {e}");
                 let _ = ws
-                    .send(Message::Text(format!(r#"{{"error":"{e}"}}"#).into()))
+                    .send(Message::Text(
+                        serde_json::to_string(&WsAuthRejected { error: e })
+                            .expect("an error message is serializable")
+                            .into(),
+                    ))
                     .await;
                 return;
             }
@@ -663,8 +667,12 @@ impl Connection {
 
         let _ = ws
             .send(Message::Text(
-                format!(r#"{{"session_id":"{session_id}","protocol_version":{protocol_version}}}"#)
-                    .into(),
+                serde_json::to_string(&WsAck {
+                    session_id: session_id.clone(),
+                    protocol_version,
+                })
+                .expect("an ack is serializable")
+                .into(),
             ))
             .await;
         if reattached {

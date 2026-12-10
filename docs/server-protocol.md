@@ -370,14 +370,23 @@ from a frame.
 | `no_mods` | A `mod_activate` on a session that loaded no mods, so no handler exists to wake |
 | `mod_not_answered` | The mod runtime did not answer the press within its hook budget (the worker was busy, or the timeout breaker tripped) |
 
-Authentication failures are not error frames: the server sends
+Authentication failures are not `WsResponse` error frames: the server sends
 `{"error": "..."}` and closes the connection. `invalid API key`, `empty API key`,
 `max sessions reached` and `session busy` arrive that way.
+
+That reply, and the ack above it, used to be assembled with `format!`, which put them
+outside the schema below — so a host doing the thing the schema exists for, validating
+every frame it receives, failed on the very first frame of every connection: the one
+that tells it which protocol version is in force. They are typed frames now
+(`WsAck`, `WsAuthRejected`), serialized like everything else, and a test asserts the
+bytes on the socket deserialize back into them.
 
 ## Schema and its guard
 
 [`schemas/daemon-ws-v1.json`](../schemas/daemon-ws-v1.json) is a JSON Schema
-(2020-12) for the four frames of a connection, generated from the wire types:
+(2020-12) for the frames of a connection — the auth frame, the two pre-session
+replies (`WsAck`, `WsAuthRejected`), then requests, responses and events —
+generated from the wire types:
 
 ```sh
 cargo run -p codape-server --bin codape-daemon-schema > schemas/daemon-ws-v1.json
@@ -474,9 +483,14 @@ interface WsAuth {
 }
 
 /** The auth ack: the session this connection is on, and the wire in force. */
-interface WsAuthAck {
+interface WsAck {
   session_id: string;
   protocol_version: number;
+}
+
+/** A refused auth, with the reason as data rather than as prose in a socket error. */
+interface WsAuthRejected {
+  error: string;
 }
 
 interface WsResponse {
