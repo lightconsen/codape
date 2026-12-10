@@ -99,14 +99,20 @@ a `RuntimeError` naming the extra, rather than failing at `import`.
 from codape_sdk import CodapeSession, DaemonError
 
 # Find the daemon the way an editor does: the state file records the bound
-# address (chosen at bind time), the local token, and the protocol version.
-session = CodapeSession.from_state_file(f"{home}/.codape/daemon.pid")
+# address (chosen at bind time), the local token, and the protocol version. It
+# lives at `<config home>/daemon.pid` — `$CLAUDE_CONFIG_DIR/daemon.pid` when that
+# variable points the config elsewhere (what an isolated run does), and
+# `~/.codape/daemon.pid` only when it does not.
+#
+# Handlers are constructor options, not per-call ones: `query()` takes only
+# `(prompt, on_frame)`, so passing `on_permission` to it raises TypeError.
+session = CodapeSession.from_state_file(
+    f"{config_home}/daemon.pid",
+    on_permission=lambda prompt: "denied",       # answered as the prompt arrives
+)
 print(session.session_id, session.protocol_version)
 
-turn = session.query(
-    "run the tests",
-    on_permission=lambda prompt: "denied",       # answered inline, as it arrives
-)
+turn = session.query("run the tests")
 print(turn["answer"], turn["reason"])
 
 # Sessions outlive their socket; a second client while one holds it is refused.

@@ -89,7 +89,8 @@ using:
 ```ts
 import { CodapeSession } from '@codape/sdk';
 
-const session = await CodapeSession.fromStateFile(`${home}/.codape/daemon.pid`);
+// The file lives in the config home: $CLAUDE_CONFIG_DIR when set, else ~/.codape.
+const session = await CodapeSession.fromStateFile(`${configHome}/daemon.pid`);
 const turn = await session.query('explain this repository');
 // the socket dropped; the session did not:
 const back = await CodapeSession.connect({
@@ -115,7 +116,8 @@ extra to install):
 ```python
 from codape_sdk import CodapeSession
 
-session = CodapeSession.from_state_file(f"{home}/.codape/daemon.pid")
+# The file lives in the config home: $CLAUDE_CONFIG_DIR when set, else ~/.codape.
+session = CodapeSession.from_state_file(f"{config_home}/daemon.pid")
 turn = session.query("explain this repository", on_permission=lambda p: "approved")
 ```
 
@@ -172,7 +174,8 @@ raw lines and a socket.
    asking for a live id gets `session busy`. An id you cached that no longer
    exists — or that another token opened — gets a **new** session rather than an
    error, so do not treat a different `session_id` in the ack as a failure.
-   `~/.codape/daemon.pid` (JSON, mode `0600`) is how a local client finds
+   `<config home>/daemon.pid` (JSON, mode `0600` — `CLAUDE_CONFIG_DIR` when that is set,
+   which every isolated run should do, else `~/.codape`) is how a local client finds
    `{address, token, version}`; a file without `version` predates versioning and
    means *unknown*, not 1.
 9. **Panels are optional; the transcript is not.** `system`/`mod_panel` (or the

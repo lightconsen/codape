@@ -107,7 +107,11 @@ export interface TurnResult {
   frames: DaemonFrame[];
 }
 
-/** A daemon's state file (`~/.codape/daemon.pid`), which is how a client finds it. */
+/**
+ * A daemon's state file, which is how a local client finds it: it lives at
+ * `<config home>/daemon.pid` — `$CLAUDE_CONFIG_DIR/daemon.pid` when that variable
+ * points the config elsewhere, `~/.codape/daemon.pid` only when it does not.
+ */
 export interface DaemonState {
   pid: number;
   address: string;

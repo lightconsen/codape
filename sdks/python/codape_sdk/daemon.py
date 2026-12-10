@@ -58,7 +58,8 @@ class CodapeSession:
     ```python
     from codape_sdk.daemon import CodapeSession
 
-    session = CodapeSession.from_state_file(f"{home}/.codape/daemon.pid")
+    # <config home> is $CLAUDE_CONFIG_DIR when set, else ~/.codape.
+    session = CodapeSession.from_state_file(f"{config_home}/daemon.pid")
     print(session.protocol_version, session.session_id)
     turn = session.query("explain this repository")
     print(turn["answer"], turn["reason"])
@@ -137,7 +138,11 @@ class CodapeSession:
     def from_state_file(
         cls, path: str | os.PathLike[str], **overrides: Any
     ) -> "CodapeSession":
-        """Connect through `~/.codape/daemon.pid`, the way a local editor does.
+        """Connect through the daemon's state file, the way a local editor does.
+
+        The file is `<config home>/daemon.pid` — `$CLAUDE_CONFIG_DIR/daemon.pid` when
+        that variable points the config elsewhere (what an isolated run does), and
+        `~/.codape/daemon.pid` only when it does not.
 
         The file records `{pid, address, token, version}`. A file **without**
         `version` predates versioning: it means *unknown*, so nothing is declared

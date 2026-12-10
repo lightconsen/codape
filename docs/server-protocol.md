@@ -50,7 +50,9 @@ implement the `2` frames, which is why the ack, not the request, is the fact a
 client branches on.
 
 The same number is recorded in the daemon state file
-(`~/.codape/daemon.pid`, JSON, mode `0600`) as `version`, so a local client can
+(`<config home>/daemon.pid` — JSON, mode `0600`; `<config home>` is `$CLAUDE_CONFIG_DIR`
+when that variable is set and `~/.codape` otherwise, so a daemon started for an isolated
+run writes its file *there*, not under the home directory) as `version`, so a client can
 choose its framing before it opens a socket. A state file without the field
 predates versioning: treat that as *unknown*, not as version 1 — a daemon from
 before this field has no `list_sessions`, and a client that assumed would wait
@@ -407,7 +409,7 @@ the port (which `--port 0` chooses at bind time):
 codape serve-status        # PID, address, and the protocol version in force
 ```
 
-The file behind that is `~/.codape/daemon.pid` — JSON with `pid`, `address`,
+The file behind that is `<config home>/daemon.pid` — JSON with `pid`, `address`,
 `token` (only when the daemon minted one for loopback use) and `version`, created
 mode `0600` because it can hold a credential. An editor reads the same fields.
 
