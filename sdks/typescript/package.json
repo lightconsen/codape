@@ -1,0 +1,22 @@
+{
+  "name": "@codape/sdk",
+  "version": "0.2.7",
+  "private": true,
+  "description": "TypeScript wrapper over the codape agent protocol (stream-json)",
+  "license": "MIT",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.ts",
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^5.9.0"
+  }
+}

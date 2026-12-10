@@ -258,6 +258,45 @@ jobs:
       - name: Check the committed protocol schema
         run: python3 scripts/check-protocol-schema.py
 
+  # The TypeScript SDK is a wrapper over the committed stream-json contract, so
+  # its tests are only worth what the binary they drive is worth: this job builds
+  # `codape` and the static Anthropic-compatible provider, then runs the suite
+  # against them with CODAPE_SDK_REQUIRE_E2E=1 (a missing binary fails the job
+  # rather than skipping). Node runs the TypeScript directly, so there is no
+  # build step to cache here — only the generated types and the type check.
+  sdk-typescript:
+    name: SDK (TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Build the binaries the SDK drives
+        run: cargo build -p codape-cli --bins --locked
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdks/typescript/package-lock.json
+      - name: Install the SDK dev dependencies
+        working-directory: sdks/typescript
+        run: npm ci
+      - name: Check the generated frame types are current
+        run: python3 scripts/gen-sdk-types.py --check
+      - name: Type check
+        working-directory: sdks/typescript
+        run: npm run typecheck
+      - name: Test
+        working-directory: sdks/typescript
+        env:
+          CODAPE_BIN: ${{ github.workspace }}/target/debug/codape
+          CODAPE_STATIC_BIN: ${{ github.workspace }}/target/debug/static-anthropic-server
+          CODAPE_SDK_REQUIRE_E2E: "1"
+        run: npm test
+
   # `process::exit` skips destructors: telemetry and transcript writers never
   # flush and in-flight teardown never runs. Library code returns errors; the
   # entry points and the two signal handlers may exit, and their sites are
