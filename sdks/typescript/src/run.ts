@@ -66,6 +66,22 @@ export interface RunOptions {
   onApproval?: (request: ControlRequestFrame) => Approval | Promise<Approval>;
   /** Answer an `elicitation` request. Same omission rule as `onApproval`. */
   onElicitation?: (request: ControlRequestFrame) => Elicitation | Promise<Elicitation>;
+  /**
+   * Every line crossing the boundary, verbatim and in order: `'in'` for the child's
+   * stdout, `'out'` for what this client wrote to its stdin.
+   *
+   * Deliberately earlier than any parsing, so it reports the things the reader rules
+   * throw away — a non-JSON line, an object with no `type`, a frame kind from a
+   * future version. A host that validates its own traffic against
+   * `schemas/protocol-v1.json`, or that records a session for replay, has to see
+   * those; without this hook the only way to observe the wire was to reach around
+   * the wrapper and patch the child's stdin.
+   *
+   * The callback must not throw into the stream: it runs inside the reader, so a
+   * failure here would look like a broken run. Implementations that assert should
+   * collect and check afterwards.
+   */
+  onRaw?: (direction: 'in' | 'out', line: string) => void;
 }
 
 /**
@@ -131,6 +147,7 @@ const END = Symbol('end');
 export class CodapeRun {
   readonly child: ChildProcessWithoutNullStreams;
   readonly exit: Promise<number>;
+  readonly #options: RunOptions;
 
   #stderr = '';
   #queue: ProtocolMessage[] = [];
@@ -144,6 +161,7 @@ export class CodapeRun {
   #resultSettled!: (frame: ResultFrame | null) => void;
 
   constructor(options: RunOptions = {}, prompt: string) {
+    this.#options = options;
     const bin = options.bin ?? process.env['CODAPE_BIN'] ?? 'codape';
     this.child = spawn(
       bin,
@@ -258,10 +276,15 @@ export class CodapeRun {
   }
 
   #write(value: unknown): void {
-    this.child.stdin.write(`${JSON.stringify(value)}\n`);
+    const line = `${JSON.stringify(value)}\n`;
+    this.#options.onRaw?.('out', line);
+    this.child.stdin.write(line);
   }
 
   #onLine(line: string, options: RunOptions): void {
+    // Reported before the tolerant-reader rules, so a host sees what the protocol
+    // dropped rather than only what it kept.
+    options.onRaw?.('in', line);
     const trimmed = line.trim();
     if (trimmed === '') return;
     let parsed: unknown;

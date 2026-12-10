@@ -83,6 +83,7 @@ async function drive(
   overrides: Partial<{
     onApproval: (request: ControlRequestFrame) => ReturnType<NonNullable<RunOptions['onApproval']>>;
     onElicitation: (request: ControlRequestFrame) => Elicitation;
+    onRaw: (direction: 'in' | 'out', line: string) => void;
   }> = {},
 ): Promise<{ frames: ProtocolMessage[]; written: Written[] }> {
   const run = CodapeRun.start('hello', {
@@ -92,6 +93,7 @@ async function drive(
       behavior: 'respond',
       answers: [{ header: 'q', selected: ['A'] }],
     })),
+    onRaw: overrides.onRaw,
   });
   const frames: ProtocolMessage[] = [];
   for await (const frame of run.frames()) {
@@ -186,4 +188,56 @@ test('a press carries only the button id and waits for nothing', async () => {
   const { written } = await drive();
   const press = written[2];
   assert.deepEqual(press, { type: 'mod_action', id: 'go' } satisfies Written);
+});
+
+test('the raw observer reports what the tolerant reader discards', async () => {
+  const seen: Array<[string, string]> = [];
+  // Through `drive`, so the fixture's own contract (it closes the turn only after
+  // the host presses the mod button) is not reimplemented here badly.
+  const { frames } = await drive({ onRaw: (direction, line) => seen.push([direction, line]) });
+  const inbound = seen.filter(([direction]) => direction === 'in').map(([, line]) => line.trim());
+
+  // The fixture replays the conformance vectors' hostile lines, each of which is
+  // *valid JSON* and still not a frame: a quoted string, an array, an object with no
+  // `type`, a kind from a later version. `frames()` yields none of them — that is the
+  // reader rule — so the only way a host can assert it survived them is to see them,
+  // which is what this hook is for.
+  const discarded = [
+    'this line is not json at all',
+    '[1,2,3]',
+    'unparseable_object_without_type',
+    'from_a_future_version',
+  ];
+  for (const marker of discarded) {
+    assert.ok(
+      inbound.some((line) => line.includes(marker)),
+      `"${marker}" reached the reader but not the observer: ${inbound.length} lines`,
+    );
+  }
+  for (const marker of discarded) {
+    assert.ok(
+      !frames.some((frame) => JSON.stringify(frame).includes(marker)),
+      `"${marker}" must not surface as a frame`,
+    );
+  }
+
+  const outbound = seen.filter(([direction]) => direction === 'out').map(([, line]) => line);
+  assert.ok(outbound.every((line) => line.endsWith('\n')), 'a written line keeps its newline');
+  assert.ok(
+    outbound.some((line) => line.includes('"behavior":"deny"')),
+    `the approval denial is on the record as written: ${outbound.join(' | ')}`,
+  );
+  assert.ok(
+    outbound.some((line) => line.includes('"elicitation"') && line.includes('"behavior":"respond"')),
+    'the elicitation answer too, nested as the protocol spells it',
+  );
+  assert.ok(
+    outbound.some((line) => line.includes('"type":"mod_action"')),
+    'and the button press, the one frame a host writes that answers nothing',
+  );
+
+  // Order is part of the contract: the run begins with the agent speaking, and the
+  // handshake precedes anything the client writes.
+  assert.equal(seen[0]?.[0], 'in');
+  assert.ok(inbound[0]?.includes('"subtype":"init"'), 'the handshake is the first line');
 });

@@ -363,5 +363,58 @@ class DaemonTest(unittest.TestCase):
         self.assertEqual(turn["reason"], "completed")
 
 
+    def test_the_raw_observer_sees_the_frames_the_client_swallows(self) -> None:
+        """The ack and the refusal exist before a caller can reach `frames`."""
+        harness = self.start()
+        seen: list[tuple[str, dict]] = []
+        session = harness.connect(on_raw=lambda direction, frame: seen.append((direction, frame)))
+        self.addCleanup(session.close)
+
+        # The auth frame is written before anything comes back, and the hook is
+        # attached to the connection that writes it.
+        self.assertEqual(seen[0][0], "out", "the client speaks first")
+        self.assertEqual(seen[0][1].get("token"), harness.token, "the auth frame is reported whole")
+
+        ack = next((frame for _direction, frame in seen if "protocol_version" in frame), None)
+        self.assertIsNotNone(ack, f"the ack reached the observer: {[f for _, f in seen]}")
+        self.assertEqual(ack["session_id"], session.session_id)
+        self.assertTrue(
+            any(frame.get("event") == "session_ready" for _direction, frame in seen),
+            "session_ready is on the record too",
+        )
+        # The point of the hook: the ack never enters `frames`, so without it the
+        # frame that announces the protocol version is invisible to a validator.
+        self.assertFalse(
+            any("protocol_version" in frame for frame in session.frames),
+            "the ack is still not in frames, which is why the observer exists",
+        )
+
+        session.query("hello")
+        directions = [(direction, frame.get("type")) for direction, frame in seen]
+        self.assertIn(("out", "query"), directions, f"the query was not recorded: {directions}")
+        self.assertIn(("in", "stream_chunk"), directions, "the streamed frames were not recorded")
+        self.assertGreaterEqual(
+            sum(1 for direction, frame in seen if direction == "in" and frame.get("type") == "query_done"),
+            1,
+            "the turn closed on the record",
+        )
+
+        # A refusal is the case that used to vanish entirely: the connect fails, and
+        # the frame that explained why went with it.
+        refused: list[tuple[str, dict]] = []
+        with self.assertRaises(DaemonError):
+            CodapeSession(
+                url=harness.url,
+                token=harness.token,
+                session=session.session_id,
+                timeout=30.0,
+                on_raw=lambda direction, frame: refused.append((direction, frame)),
+            )
+        self.assertTrue(
+            any(direction == "in" and "error" in frame for direction, frame in refused),
+            f"the refusal frame was reported before the rejection: {refused}",
+        )
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

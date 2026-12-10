@@ -256,6 +256,35 @@ If you are writing a host, this file is the cheapest place to start: point your 
 at it and assert the `expect` block, and you have tested the rules above without
 building a provider or a codape binary. Both `fake-agent` scripts show how to replay it.
 
+## Observing your own traffic
+
+Validating what the agent sends is half the job; a host that wants to assert what *it*
+sends — or to record a session for replay — needs the outbound side too, and a wrapper
+that parses everything on your behalf can leave you unable to see it. Both SDKs expose
+one hook per transport for exactly that:
+
+```ts
+const run = new CodapeRun({ onRaw: (dir, line) => trace.push([dir, line]) }, prompt);
+const session = await CodapeSession.connect({ url, token, onRaw: (dir, frame) => … });
+```
+
+```python
+run = CodapeRun(prompt, on_raw=lambda direction, line: trace.append((direction, line)))
+session = CodapeSession(url=url, token=token, on_raw=lambda direction, frame: …)
+```
+
+Each gets every frame in order — `'out'` for what the client wrote, `'in'` for what
+arrived — *before* the tolerant-reader rules run, so the discarded cases are visible:
+a line that is not a frame, an object with no `type`, a kind from a later version. The
+payload differs by transport on purpose: a line for the stream (where the interesting
+cases are lines), a decoded frame for the socket (where one message is one frame).
+
+The hook exists because of two frames that were otherwise unreachable: the daemon's auth
+**ack**, which the client consumed during connect and never recorded, and its auth
+**refusal**, which arrived and then vanished with the rejected promise. A host told to
+"validate every frame" could not validate the two frames that decide whether it has a
+session at all, and the only way to see them was to patch the client's privates.
+
 ## Testing a surface
 
 The repository's own suites are the pattern to copy, because both transports are

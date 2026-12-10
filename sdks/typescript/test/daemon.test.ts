@@ -503,3 +503,64 @@ test(
     }
   },
 );
+
+test(
+  'the raw observer sees the frames the client swallows, both ways',
+  { skip: requireBinaries(), timeout: 120_000 },
+  async () => {
+    const { harness, stop } = await startDaemon();
+    try {
+      const seen: Array<[string, Record<string, unknown>]> = [];
+      const session = await CodapeSession.connect({
+        url: harness.url,
+        token: harness.token,
+        onRaw: (direction, frame) => seen.push([direction, frame as Record<string, unknown>]),
+      });
+
+      // The auth frame is the first thing this client writes, and it is written
+      // before the session object exists — the one place a hook could easily miss.
+      assert.deepEqual(seen[0]?.[0], 'out', 'the first event is the client writing');
+      assert.equal(seen[0]?.[1].token, harness.token, 'the auth frame is reported whole');
+
+      // The ack used to be consumed in connect and never surfaced anywhere; a host
+      // that validates every frame has to be able to see it.
+      const ack = seen.find(([, frame]) => frame.protocol_version !== undefined);
+      assert.ok(ack, `the ack reached the observer: ${JSON.stringify(seen.map(([d, f]) => [d, f.type ?? f.protocol_version]))}`);
+      assert.equal(ack[0], 'in');
+      assert.equal(seen.find(([, f]) => f.event === 'session_ready')?.[0], 'in');
+
+      await session.query('hello');
+      assert.ok(
+        seen.some(([d, f]) => d === 'out' && f.type === 'query'),
+        'the query the client sent is on the record',
+      );
+      assert.ok(
+        seen.some(([d, f]) => d === 'in' && f.type === 'stream_chunk'),
+        'and so are the frames that streamed back',
+      );
+      assert.ok(
+        seen.filter(([d, f]) => d === 'in' && f.type === 'query_done').length >= 1,
+        'the turn closed on the record too',
+      );
+
+      // A refusal is the case the integrator could not observe at all: the promise
+      // rejects and the frame that explained why used to disappear with it.
+      const refused: Array<[string, Record<string, unknown>]> = [];
+      await assert.rejects(
+        () => CodapeSession.connect({
+          url: harness.url,
+          token: harness.token,
+          session: session.sessionId,
+          onRaw: (direction, frame) => refused.push([direction, frame as Record<string, unknown>]),
+        }),
+      );
+      const refusal = refused.find(([, frame]) => typeof frame.error === 'string');
+      assert.ok(refusal, `the refusal frame was reported before the rejection: ${JSON.stringify(refused)}`);
+      assert.equal(refusal[0], 'in');
+
+      session.close();
+    } finally {
+      stop();
+    }
+  },
+);

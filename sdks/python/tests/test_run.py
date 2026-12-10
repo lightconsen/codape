@@ -141,5 +141,48 @@ class FailureModeTest(unittest.TestCase):
         self.assertEqual(run.wait(timeout=10), 0)
 
 
+
+class RawObserverTest(unittest.TestCase):
+    """`on_raw` is the only way a host sees what the reader throws away."""
+
+    def test_the_observer_reports_the_lines_the_reader_discards(self) -> None:
+        seen: list[tuple[str, str]] = []
+        frames, _host, _run = drive(on_raw=lambda direction, line: seen.append((direction, line)))
+        inbound = [line.strip() for direction, line in seen if direction == "in"]
+
+        # The fixture replays the conformance vectors' hostile lines, each valid JSON
+        # and still not a frame: a quoted string, an array, an object with no `type`,
+        # a kind from a later version. `frames()` yields none of them by rule, so a
+        # host can only assert it survived them through this hook.
+        for marker in (
+            "this line is not json at all",
+            "[1,2,3]",
+            "unparseable_object_without_type",
+            "from_a_future_version",
+        ):
+            self.assertTrue(
+                any(marker in line for line in inbound),
+                f"{marker!r} reached the reader but not the observer",
+            )
+            self.assertFalse(
+                any(marker in json.dumps(frame) for frame in frames),
+                f"{marker!r} must not surface as a frame",
+            )
+
+        outbound = [line for direction, line in seen if direction == "out"]
+        self.assertTrue(outbound, "the client wrote nothing to the record")
+        self.assertTrue(all(line.endswith("\n") for line in outbound), "a written line keeps its newline")
+        self.assertTrue(any('"behavior":"deny"' in line for line in outbound), "the approval denial is recorded")
+        self.assertTrue(
+            any('"type":"mod_action"' in line for line in outbound),
+            "the press, the one frame that answers nothing, is recorded",
+        )
+        self.assertEqual(seen[0][0], "in", "the run begins with the agent speaking")
+        # Parsed rather than matched as a substring: the fixture writes pretty JSON
+        # while the client writes compact, and neither spacing is the contract.
+        first = json.loads(seen[0][1])
+        self.assertEqual(first.get("subtype"), "init", "the handshake is the first line")
+
+
 if __name__ == "__main__":
     unittest.main()
