@@ -1,30 +1,40 @@
-// A stand-in for `codape` used by the SDK's own tests: it speaks the frame
-// shapes (including the junk a tolerant reader must survive) and echoes back
-// every line its host writes, so a test can assert on the responses the SDK
-// produced without a Rust binary in the loop.
+/**
+ * A stand-in for `codape`, replaying the shared conformance vectors.
+ *
+ * The vectors live at `sdks/conformance/stream-json-v1.json` and are the same file
+ * the Python fixture replays, so "our reader survives the documented junk" is one
+ * claim tested twice rather than two claims that can drift apart. It is deliberately
+ * hostile in the ways the protocol allows — non-JSON line, JSON array, object with no
+ * `type`, a frame kind from a later version, two `result` frames — and it echoes back
+ * every line the host writes so a test can assert on what the wrapper produced.
+ */
+import { readFileSync } from 'node:fs';
 import readline from 'node:readline';
+import { fileURLToPath } from 'node:url';
+
+const path =
+  process.argv[2] ?? fileURLToPath(new URL('../../conformance/stream-json-v1.json', import.meta.url));
+const vectors = JSON.parse(readFileSync(path, 'utf8'));
 
 const send = (value) => process.stdout.write(`${JSON.stringify(value)}\n`);
+const when = (phase) =>
+  vectors.outbound.filter((entry) => (entry.when ?? 'open') === phase);
 
-send({ type: 'system', subtype: 'init', session_id: 'sess_fake', protocol_version: 1, capabilities: { can_use_tool: true, elicitation: true, mod_ui: true } });
-send('this line is not json at all');
-send(JSON.stringify([1, 2, 3]));
-send(JSON.stringify({ unparseable_object_without_type: true }));
-send(JSON.stringify({ type: 'from_a_future_version', note: 'unknown kinds are skipped' }));
-send({ type: 'assistant', session_id: 'sess_fake', message: { id: 'm1', role: 'assistant', model: 'fake', type: 'message', content: [{ type: 'text', text: 'working' }], stop_reason: null, stop_sequence: null, usage: {} } });
-send({ type: 'control_request', request_id: 'r1', request: { subtype: 'can_use_tool', tool_name: 'bash', input: { command: 'ls' }, reason: 'needs approval', allow_session: true } });
-send({ type: 'control_request', request_id: 'e1', request: { subtype: 'elicitation', questions: [{ question: 'Which?', header: 'q', options: [{ label: 'A', description: '' }], multi_select: false }] } });
-send({ type: 'system', subtype: 'mod_ui', session_id: 'sess_fake', elements: [{ type: 'button', label: 'Go', id: 'go' }] });
+const opening = when('open');
+const closing = when('after-writes');
+const expectedWrites = vectors.host_writes.length;
+
+for (const entry of opening) send(entry.raw ?? entry);
 
 const lines = readline.createInterface({ input: process.stdin });
 let seen = 0;
 lines.on('line', (line) => {
+  send({ type: 'system', subtype: 'host_line', session_id: 'sess_conformance', line });
   seen += 1;
-  send({ type: 'system', subtype: 'host_line', session_id: 'sess_fake', line });
-  if (seen === 3) {
-    send({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, num_turns: 1, session_id: 'sess_fake', result: 'done' });
-    // The writer promises one result per turn. A reader must not end twice.
-    send({ type: 'result', subtype: 'success', is_error: false, duration_ms: 1, num_turns: 1, session_id: 'sess_fake', result: 'again' });
+  if (seen === expectedWrites) {
+    // The writer promises one result per turn; the duplicate is the case a
+    // reader has to absorb.
+    for (const entry of closing) send(entry.raw ?? entry);
     process.exit(0);
   }
 });

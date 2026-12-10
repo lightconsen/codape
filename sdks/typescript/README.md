@@ -90,6 +90,11 @@ Two things the wrapper cannot do for a host:
   account instead.
 
 ## Tests
+The framing rules are driven by the shared vectors at
+`sdks/conformance/stream-json-v1.json` (see
+[building-surfaces.md](../../docs/building-surfaces.md#the-conformance-vectors)), so
+both SDKs assert against one definition of "correct reader" rather than two that can
+drift.
 
 The test script passes `test/*.test.ts` rather than `test/`: Node 22 treats a
 directory argument as a module to load (`Cannot find module .../test`) while Node

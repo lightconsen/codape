@@ -15,6 +15,31 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
 from codape_sdk import CodapeRun  # noqa: E402
 
 FAKE = str(pathlib.Path(__file__).with_name("fake_agent.py"))
+VECTORS = json.loads(
+    (pathlib.Path(__file__).resolve().parents[2] / "conformance" / "stream-json-v1.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+def matches_subset(actual, expected):
+    """Every expected field is present and equal; extras are the host's own wording."""
+    if isinstance(expected, list):
+        return (
+            isinstance(actual, list)
+            and len(actual) == len(expected)
+            and all(matches_subset(a, b) for a, b in zip(actual, expected, strict=True))
+        )
+    if isinstance(expected, dict):
+        return isinstance(actual, dict) and all(
+            matches_subset(actual.get(key), value) for key, value in expected.items()
+        )
+    return actual == expected
+
+
+def protocol_frames(frames):
+    """Drop the fixture's echo lines, which are not protocol frames."""
+    return [frame for frame in frames if frame.get("subtype") != "host_line"]
 
 
 def drive(**overrides):
@@ -50,24 +75,25 @@ class FramingTest(unittest.TestCase):
     def test_handshake_names_the_capabilities(self):
         frames, _, run = drive()
         self.assertEqual(run.handshake["subtype"], "init")
-        self.assertEqual(run.capabilities, {"can_use_tool": True, "elicitation": True, "mod_ui": True})
+        self.assertEqual(run.capabilities, VECTORS["outbound_init"]["capabilities"])
         self.assertEqual(frames[0]["type"], "system")
 
     def test_junk_and_unknown_kinds_are_skipped(self):
         frames, _, _ = drive()
         kinds = [frame["type"] for frame in frames]
         self.assertNotIn("from_a_future_version", kinds)
-        # init, assistant, two requests, the mod block, three echoes, one result.
+        # From the shared vectors, so the fixture cannot drift from what is asserted.
         self.assertEqual(
-            kinds,
-            ["system", "assistant", "control_request", "control_request", "system",
-             "system", "system", "system", "result"],
+            [frame["type"] for frame in protocol_frames(frames)],
+            VECTORS["expect"]["yielded_types"],
         )
 
     def test_one_result_closes_the_stream(self):
         frames, _, run = drive()
         results = [frame for frame in frames if frame["type"] == "result"]
-        self.assertEqual(len(results), 1, "a duplicate result would end a turn twice")
+        self.assertEqual(
+            len(results), VECTORS["expect"]["result_count"], "a duplicate result ends a turn once"
+        )
         self.assertEqual(results[0]["result"], "done")
         self.assertEqual(run.result["subtype"], "success")
 
@@ -78,17 +104,14 @@ class FramingTest(unittest.TestCase):
 
     def test_requests_are_answered_on_the_channel_that_asked(self):
         _, written, _ = drive()
-        self.assertEqual([frame["type"] for frame in written],
-                         ["control_response", "control_response", "mod_action"])
-        approval, question, press = written
-        self.assertEqual(approval["response"]["request_id"], "r1")
-        self.assertEqual(approval["response"]["response"]["behavior"], "deny")
-        self.assertEqual(question["response"]["request_id"], "e1")
         self.assertEqual(
-            question["response"]["response"]["elicitation"]["answers"],
-            [{"header": "q", "selected": ["A"]}],
+            len(written), len(VECTORS["host_writes"]), f"expected three writes, got {written}"
         )
-        self.assertEqual(press, {"type": "mod_action", "id": "go"})
+        for index, expected in enumerate(VECTORS["host_writes"]):
+            self.assertTrue(
+                matches_subset(written[index], expected),
+                f"write {index} does not satisfy {expected}: {written[index]}",
+            )
 
 
 class FailureModeTest(unittest.TestCase):
