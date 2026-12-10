@@ -26,7 +26,6 @@
         "age_secs": {
           "default": 0,
           "description": "Whole seconds since the transcript last saw activity.",
-          "format": "int64",
           "type": "integer"
         },
         "id": {
@@ -104,7 +103,6 @@
         "version": {
           "default": null,
           "description": "The daemon protocol version the client speaks. The server answers\nwith `protocol_version` in the ack: the version actually in force,\nfalling back to the server default when the request names one this\nbuild does not know.",
-          "format": "uint32",
           "minimum": 0,
           "type": [
             "integer",
