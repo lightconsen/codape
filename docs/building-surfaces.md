@@ -1,0 +1,225 @@
+# Building a surface on codape
+
+Codape ships **one** first-party surface — the terminal. Everything else (an
+editor panel, a desktop window, a web app, a chat product, a benchmark harness)
+is expected to be built on the interfaces, not forked out of the CLI. This
+document is the map of those interfaces and the list of things that will
+otherwise cost you a day.
+
+If you only want the wire format, read
+[agent-protocol.md](agent-protocol.md) (subprocess, line-delimited JSON) and
+[server-protocol.md](server-protocol.md) (daemon, WebSocket). If you want to know
+what counts as a surface, read [surfaces.md](surfaces.md). This file is about
+**choosing and wiring one up**.
+
+## Pick a transport
+
+| Transport | Use it when | You get | You are responsible for |
+|---|---|---|---|
+| **Subprocess stream-json** — `codape -p --output-format stream-json` | one turn per process, a harness, a script, a CI job, a surface that starts a session and follows it | the full turn: `assistant`/`user`/`result`/`stream_event` frames, plus `control_request` prompts and `system`/`mod_*` frames | spawning, reading stdout, answering on stdin, killing the child |
+| **Daemon WebSocket** — `codape serve` | a long-lived product: many sessions, reconnects, a UI that stays open | everything the subprocess gives, per session, plus `list_sessions`, `resume_session`, reattach, version negotiation, `command` resolution | the socket lifecycle, session identity, the auth token |
+| **MCP** — `codape mcp serve` | the consumer is already an MCP client (agents, editors with MCP support) | tools and prompts as MCP resources; sessions as tool calls | nothing protocol-shaped: MCP versioning applies, not `protocol_version` |
+
+The three are not interchangeable in capability. MCP is the cheapest to adopt and
+the least able to stream a turn; the subprocess transport streams a turn but has
+one process per session; only the daemon holds sessions across client
+restarts. An editor that wants *both* an MCP tool surface and a live transcript
+uses MCP for tools and the daemon for the session — which is exactly what
+`codape ide bridge` does (see
+[mcp.md](mcp.md#reaching-a-running-session-from-an-editor)).
+
+## The contract is generated, not described
+
+Two schemas are the machine-readable form of both wire protocols, and both are
+generated from the Rust types that emit them:
+
+```
+schemas/protocol-v1.json      ← codape-events      (cargo run -p codape-events --bin codape-events-schema)
+schemas/daemon-ws-v1.json     ← codape-server      (cargo run -p codape-server --bin codape-daemon-schema)
+```
+
+CI fails if a wire type changes without regenerating its schema
+(`scripts/check-protocol-schema.py`, job *Protocol schema*), and the SDKs' types
+are generated from the schemas (`scripts/gen-sdk-types.py`, checked by
+`--check` in the *SDK* jobs). Practical consequences:
+
+- **Generate your types from these files.** Do not transcribe frame shapes from
+  prose; the prose is the explanation, the schema is the contract.
+- **Ignore what you do not know, always.** Both protocols add fields and frame
+  kinds without a version bump, because a tolerant reader is expected to skip
+  them. A host that errors on an unknown `type` will break the next minor
+  release — and the SDKs' own tests assert the opposite behaviour, so a
+  skip-list you maintain by hand will silently drop a frame the day the protocol
+  grows it. Take the known-kinds set from the schema (`FRAME_TYPES`).
+- **Branch on the version/capability, never on `codape --version`.** For the
+  subprocess transport the handshake's `capabilities` map is the truth about what
+  this run will send and accept. For the daemon, the **ack's** `protocol_version`
+  is the truth about what it speaks — a client too new for a server is served at
+  the older version, not refused.
+
+## The minimum that works
+
+TypeScript, subprocess:
+
+```ts
+import { CodapeRun, isApproval } from '@codape/sdk';
+
+const run = CodapeRun.start('explain this repository', {
+  cwd: '/path/to/workspace',
+  onApproval: () => 'allow',
+});
+for await (const frame of run.frames()) {
+  if (frame.type === 'assistant') process.stdout.write(textOf(frame));
+}
+const result = await run.result;   // exactly one per turn
+```
+
+TypeScript, daemon — including the reconnect case that makes the daemon worth
+using:
+
+```ts
+import { CodapeSession } from '@codape/sdk';
+
+const session = await CodapeSession.fromStateFile(`${home}/.codape/daemon.pid`);
+const turn = await session.query('explain this repository');
+// the socket dropped; the session did not:
+const back = await CodapeSession.connect({
+  url, token, session: session.sessionId, version: session.protocolVersion,
+});
+```
+
+Python, subprocess:
+
+```python
+from codape_sdk import CodapeRun
+run = CodapeRun("explain this repository", cwd="/path/to/workspace",
+                on_approval=lambda request: "allow")
+for frame in run.frames():
+    ...
+```
+
+The wrappers add no protocol of their own
+([`sdks/typescript`](../sdks/typescript),
+[`sdks/python`](../sdks/python)); anything you can do with them you can do with
+raw lines and a socket.
+
+## Ten things that will bite you
+
+1. **Read the handshake first.** It is the first line of the stream and the
+   daemon's first frame after the auth ack. It carries `protocol_version`,
+   `session_id`, `model`, and the capability map. Decide your behaviour from it:
+   a run with `mod_ui: false` will never route a button press, and a run without
+   `can_use_tool` will not ask — it will simply not run the tool.
+2. **Seed the config home.** Pointing `CLAUDE_CONFIG_DIR` at a directory that has
+   never been initialised makes codape ask the person onboarding questions —
+   **on the same stdin the control channel answers on**, so your approval answer
+   disappears into a prompt and the turn ends `error_no_output`. Write
+   `{"config_version": 4}` there before spawning. (This cost the SDK's own E2E a
+   flake; it is a setup precondition, not a protocol rule.)
+3. **Set the environment deliberately.** An ambient `ANTHROPIC_AUTH_TOKEN`
+   outranks `ANTHROPIC_API_KEY`, and a `~/.codape/settings.json` from another
+   provider will silently win over your intent. A harness that must hit a local
+   fixture has to pass a complete environment rather than merging into the
+   parent's — the SDK exposes this as `inheritEnv: false` / `inherit_env=False`.
+4. **Run in the workspace you mean.** `cwd` is the sandbox root, the transcript
+   root and where permission settings from the project apply. Running a benchmark
+   from inside a checkout means that project's rules answer tool calls before your
+   control handler is ever consulted.
+5. **Answer both prompt kinds, or neither.** A turn that asks a question often
+   reaches for a tool on the way back (`elicitation` → `can_use_tool`). Silence
+   does not deny: it holds the turn open until a timeout or process exit. A
+   surface that cannot prompt should answer `deny` / `cancel`, or refuse with an
+   error response — which fails the call closed rather than running something
+   nobody approved.
+6. **Correlation ids are load-bearing, and spelled awkwardly on purpose.** The
+   daemon's `permission_response` / `elicitation_response` / `mod_activate`
+   requests use the **request's own `id` as the id of what they answer**, and
+   because `WsRequestKind` is flattened into `WsRequest`, a payload field can
+   never be named `id` (`mod_activate`'s button field is `pressed` for exactly
+   that reason). Expect `permission_recorded` to arrive under the *prompt's* id,
+   not your query's — a client that filters a turn's frames by the query id will
+   silently lose its own acknowledgements.
+7. **Close what you open.** A headless subprocess holds stdin open to see whether
+   the host has more input, so a wrapper that leaves it open waits on a process
+   that already finished: half-close stdin at the `result`. And read the child's
+   stderr — unread it fills at ~64 KiB and blocks the child, which looks exactly
+   like a hang. On the daemon, `close()` the socket; a session you abandoned
+   survives until the idle sweep, which is the point of the design, not a leak.
+8. **Sessions are not connections.** `session_id` belongs to the daemon. A
+   dropped socket interrupts the running turn and leaves the session detached;
+   the next auth may reattach to it. One connection per session: a second client
+   asking for a live id gets `session busy`. An id you cached that no longer
+   exists — or that another token opened — gets a **new** session rather than an
+   error, so do not treat a different `session_id` in the ack as a failure.
+   `~/.codape/daemon.pid` (JSON, mode `0600`) is how a local client finds
+   `{address, token, version}`; a file without `version` predates versioning and
+   means *unknown*, not 1.
+9. **Panels are optional; the transcript is not.** `system`/`mod_panel` (or the
+   daemon's `mod_panel`) are slot updates the host owns and may decline to render.
+   `mod_ui` trees are transcript content. Never apply a panel update by replacing
+   your whole panel set — updates are per slot, in order, precisely so one mod
+   cannot erase another's.
+10. **Distinguish "did not finish" from "finished".** `result.is_error` is false
+    only for `success`. `error_no_output` means a turn produced nothing (usually a
+    reasoning budget that filled with thinking — see the model-table note in
+    [tb-campaign-2026-12.md](benchmarks/tb-campaign-2026-12.md));
+    `error_max_output_tokens` means there was an answer and it was cut; the
+    daemon's `query_done.reason` is `completed` / `interrupted` /
+    `token_limit_stop` / `nothing running`. A surface that shows `query_done` as
+    success will lie about truncated work.
+
+## Auth
+
+The service entry points share one token model and one startup rule, documented in
+[authentication.md](authentication.md). The short version: `codape serve`, the
+control plane, the bridge gateway and the teleport rendezvous all read
+`CODAPE_API_KEYS`; a loopback daemon started with no key list mints a token into
+`daemon.pid` (mode `0600`) so a local client still has something to present; and a
+bind to any non-loopback address without keys **fails at startup** rather than
+coming up open.
+
+Two exceptions worth knowing when you wire a host, because they look like gaps and
+are deliberate: `/health` takes no token and is therefore loopback-bound, and
+`codape mcp serve` has no token at all — it is a stdio process whose exposure
+control is the permission model (tools the checker would ask about are not
+advertised). Neither should be reached over a network without something in front
+that does authenticate.
+
+## Testing a surface
+
+The repository's own suites are the pattern to copy, because both transports are
+testable without a provider:
+
+- **A scripted peer.** `sdks/typescript/test/fake-agent.mjs` and
+  `sdks/python/tests/fake_agent.py` emit the frame shapes on purpose — including
+  non-JSON lines, an object with no `type`, a frame kind from a future version and
+  a duplicate `result` — and echo back what the host writes, so the reader rules
+  and the answering rules are asserted without a binary.
+- **The real binary, offline.** `cargo build -p codape-cli --bins` then point the
+  E2E at `target/debug/codape` plus `target/debug/static-anthropic-server`, a
+  local Anthropic-compatible fixture, with a throwaway config home and workspace.
+  No network, no credentials. `CODAPE_SDK_REQUIRE_E2E=1` makes a missing binary a
+  failure instead of a skip — write your CI that way, or the suite goes green by
+  not running.
+- **The daemon path end-to-end.** Start `codape serve --port 0`, read the address
+  and token out of the state file (this also tests discovery), then assert the
+  ack's version, a served query, a permission answer recorded, a reattach, a
+  resumed transcript and a mod button press. `sdks/typescript/test/daemon.test.ts`
+  does all seven.
+
+## What this repository will not give you
+
+- No first-party web, desktop or editor UI. The `UiSurface` implementations are
+  terminal-only; `SurfaceId::IDE`/`DESKTOP`/`WEB` are reserved names for hosts
+  (see [surfaces.md](surfaces.md)).
+- No published SDK packages. Both wrappers are `private` in their manifests and
+  live here as the reference implementation and the drift test for the protocol.
+- No TLS termination in the daemon. `codape serve` accepts plain `ws://` only; it
+  expects a reverse proxy or a tunnel when it is not loopback. (`wss://` is real
+  on the *client* side — the bridge dials it with `connect_async_tls_with_config`
+  and webpki roots, see [bridge.md](bridge.md) — which is why the phrase appears
+  in [server-protocol.md](server-protocol.md): it describes a daemon reached
+  through a TLS-terminating proxy, not something this build terminates itself.)
+- No protocol of your own. If a frame you want is not in a schema, that is a
+  change to make here — with the versioning rules applied — not something to
+  negotiate out of band.

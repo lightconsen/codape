@@ -348,7 +348,7 @@ CLI flags are parsed by clap, stored in `SessionContext` during `StartupOrchestr
 - **Graceful shutdown** — Ctrl+C via `crossterm` raw mode guard, SIGTERM/SIGHUP via `tokio::signal::unix`, TUI cleanup on exit.
 - **Telemetry** — SQLite-backed crash telemetry store with pending crash report ingestion at startup.
 - **Crash recovery** — Session state snapshot (`.codape/recovery.json`) written periodically, restored via `/recover`.
-- **Daemon management** — `~/.codape/daemon.pid` records `{pid, address, token}` (mode 0600, since it can hold a credential), with `serve-stop`/`serve-status` subcommands. A loopback daemon started with no `CODAPE_API_KEYS` mints a token so a local client can authenticate; one given an explicit key list records no token.
+- **Daemon management** — `~/.codape/daemon.pid` records `{pid, address, token, version}` (mode 0600, since it can hold a credential), with `serve-stop`/`serve-status` subcommands. `version` is the daemon protocol it speaks, so a client can pick its framing before connecting; a file without it predates versioning and means *unknown*, not 1. A loopback daemon started with no `CODAPE_API_KEYS` mints a token so a local client can authenticate; one given an explicit key list records no token.
 - **Config hot-reload** — the REPL's `HookFileWatcher` (default `hot-reload` feature) reports the changed settings-file paths and the event kind; the TUI loop and the headless watcher fire the `FileChanged` hook.
 - **Update check** — GitHub Releases API comparison with `CARGO_PKG_VERSION`, 24h cadence, `/update-check` command. `codape update` downloads the archive for this platform, verifies it against the release's `SHA256SUMS`, and replaces the binary atomically; `--check` only reports. See `docs/self-update.md`.
 

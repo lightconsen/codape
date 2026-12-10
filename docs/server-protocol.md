@@ -4,7 +4,9 @@ Codape daemon server communicates over WebSocket using a structured JSON protoco
 
 ## Connection
 
-1. Connect to `ws://host:port` (or `wss://` when TLS is enabled).
+1. Connect to `ws://host:port`. The daemon terminates no TLS of its own: a
+   `wss://` URL means a proxy or tunnel is doing that work, and the daemon still
+   sees plain WebSocket on its side.
 2. First message must be authentication: `{"token": "your-api-key"}`.
 3. The server answers with `{"session_id": "sess_N", "protocol_version": 1}`, or
    `{"error": "..."}`.
