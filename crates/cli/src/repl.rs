@@ -122,6 +122,18 @@ pub struct ReplLoop {
     command_history: CommandHistory,
     /// What the terminal presents of the mod runtime. See [`ModUiState`].
     mod_ui: ModUiState,
+    /// The surface a headless run presents to mods (`--surface`), and whether this
+    /// run is interactive.
+    ///
+    /// Both are needed together to answer the question mods ask: an interactive
+    /// loop *is* a terminal and may say so, while a headless run draws nothing, so
+    /// its capabilities come from the channel it has rather than from the screen it
+    /// happens to sit behind.
+    surface_claim: Option<String>,
+    interactive: bool,
+    /// Whether a mod button press can reach this run at all: stream-json carries
+    /// `mod_action` on stdin, a text-only headless run has no such line.
+    press_channel: bool,
     /// Receiver for cron job fire events.
     cron_rx: Option<tokio::sync::mpsc::UnboundedReceiver<(String, String)>>,
     /// Terminal preferences: keybindings, theme and the elapsed-time clock.

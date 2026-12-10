@@ -126,8 +126,8 @@ whole design:
 
 | | Who decides | Why |
 |---|---|---|
-| `e.surface` (the id) | **the host**, on the auth frame (`surface`) | Only the client knows whether it is an editor panel, a desktop window or a browser. Before the field existed every served session answered `web`, which made a mod's `ide` check permanently false rather than merely default. |
-| `e.surfaceCapabilities` | **the daemon**, always `{ interactive: true, mouse: false, images: false }` | These are facts about what the wire carries. A press reaches a button, so `interactive` is true. No pointer event and no image ever crosses the socket, so `mouse` and `images` are false whatever the host is. Letting a client claim `mouse: true` would only persuade mods to draw affordances that can never be clicked. |
+| `e.surface` (the id) | **the host** — on the daemon's auth frame (`surface`), or for a subprocess host via `--surface` / `CODAPE_SURFACE` | Only the client knows whether it is an editor panel, a desktop window or a browser. Before the field existed, every served session answered `web`, which made a mod's `ide` check permanently false rather than merely default. |
+| `e.surfaceCapabilities` | **the runtime**, from the shape of the run | These are facts about the channel, not about the software at its end. A served session reports `{ interactive: true, mouse: false, images: false }` because a press crosses the socket and a pointer event never does. A headless subprocess reports `interactive: true` only while a press channel exists (stream-json carries `mod_action`); a text-only `-p` run says `interactive: false, mouse: false, images: false`, because nothing it draws can be clicked. Letting a host claim `mouse: true` would only persuade mods to draw affordances that can never be reached. |
 
 Four rules fall out of it:
 
@@ -146,11 +146,26 @@ Four rules fall out of it:
   connection's answer.
 - **`terminal` is never a served session's answer.** Nothing over a socket is the
   terminal, and a mod that only makes sense there is meant to check for it.
+  A *subprocess* host that declares nothing keeps the name too — the process is a
+  terminal, even when whatever reads its stdout is not.
+- **The flag is ignored in the interactive loop, with a note.** There the surface is
+  not a claim: the TUI is the terminal, it has a pointer, and it draws. It exists
+  for the case where the reader of the frames is something else.
 
 ```jsonc
 // the auth frame of a surface declaring itself
 {"token": "…", "role": "remote", "surface": "ide", "version": 1}
 ```
+
+```sh
+# the same claim on the subprocess transport
+codape -p --output-format stream-json --surface ide "…"
+CODAPE_SURFACE=desktop codape -p --output-format stream-json "…"
+```
+
+An id outside `[a-z0-9_-]` is refused by the flag parser — a typo there would
+silently change what every mod renders — whereas the daemon's field falls back to
+`web`, because a connection should not die over a hint.
 
 ## Adding a surface
 

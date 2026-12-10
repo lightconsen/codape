@@ -125,6 +125,10 @@ pub struct OutputOptions {
     /// Whether stream-json frames carry each tool call's own input
     /// (`--verbose-tool-input`).
     pub verbose_tool_input: bool,
+    /// The surface a headless run presents itself as (`--surface` /
+    /// `CODAPE_SURFACE`), validated at parse time. `None` means the run says what
+    /// it is: the terminal, in the interactive loop.
+    pub surface: Option<String>,
     /// Replay user messages.
     pub replay_user_messages: bool,
     /// Include partial messages.

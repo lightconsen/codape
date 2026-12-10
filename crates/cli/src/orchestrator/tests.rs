@@ -863,6 +863,7 @@ fn test_cli_args() -> Cli {
         no_required_artifacts: false,
         verify_on_finish: false,
         verbose_tool_input: false,
+        surface: None,
         api_key: None,
         no_telemetry: false,
         mcp_config: None,

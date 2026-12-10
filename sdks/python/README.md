@@ -55,6 +55,9 @@ than run something nobody approved.
   that looks like nothing else. The tail is kept on `run.stderr_text`.
 
 ## Setup a host has to get right
+- **Say what your surface is.** Add `--surface ide` (or set `CODAPE_SURFACE`) in the
+  child's arguments so a mod's `e.surface` check is true. Capabilities are derived by
+  the run, not declared by the host.
 
 - **Seed the config home.** Pointing `CLAUDE_CONFIG_DIR` at a directory that has
   never been initialised makes codape ask onboarding questions — on the same

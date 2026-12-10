@@ -70,6 +70,10 @@ The schemas themselves are generated from the Rust types — see
 the Rust type, regenerate the schema, regenerate these types, review the diff.
 
 ## Spawning the binary
+- **Say what your surface is.** Pass `--surface ide` (or `CODAPE_SURFACE`) so a mod's
+  `e.surface` check is true rather than permanently false. Capabilities are not
+  settable: the daemon and the CLI derive them from the channel, so a mod never draws
+  a button your transport cannot answer.
 
 Two things the wrapper cannot do for a host:
 

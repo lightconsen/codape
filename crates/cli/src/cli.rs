@@ -3,6 +3,13 @@
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
+/// Reject a surface id that this project's own validator would not accept.
+fn validate_surface_id(value: &str) -> Result<String, String> {
+    codape_core::surface::SurfaceId::new(value)
+        .map(|id| id.as_str().to_string())
+        .map_err(|error| format!("{value:?} is not a usable surface id: {error}"))
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "codape",
@@ -164,6 +171,19 @@ pub struct Cli {
     /// verbatim. Meant for audits and benchmark runs; the frames get larger.
     #[arg(long)]
     pub verbose_tool_input: bool,
+    /// Tell mods which surface this session is being presented in.
+    ///
+    /// A headless run draws nothing, so the terminal answer for `interactive`,
+    /// `mouse` and `images` is not its answer: mods read `e.surface` to decide
+    /// whether to draw something at all, and a host embedding codape as an editor
+    /// panel or a web backend was indistinguishable from a terminal either way.
+    ///
+    /// Applies to headless runs; in the interactive loop the surface really is the
+    /// terminal, so the value is ignored with a note. An id outside `[a-z0-9_-]` is
+    /// rejected at parse time, because a typo here silently changes what every mod
+    /// renders.
+    #[arg(long, env = "CODAPE_SURFACE", value_name = "ID", value_parser = validate_surface_id)]
+    pub surface: Option<String>,
 
     /// API key (overrides environment and config).
     #[arg(long, value_name = "KEY")]
