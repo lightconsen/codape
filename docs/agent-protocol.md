@@ -110,6 +110,14 @@ The host answers on stdin, echoing `request_id`:
  "response":{"behavior":"allow_session","message":""}}}
 ```
 
+`behavior` is `allow`, `allow_session`, or `deny`. A host that cannot answer
+uses `{"subtype":"error","request_id":"r7","error":"..."}`; the agent fails
+the tool call closed, it does not fall through to running it. A response that
+never arrives keeps the tool waiting — the run's timeout is the backstop, so
+hosts should answer (or error) as soon as a request is read.
+
+`allow_session` is honored only when the request set `allow_session: true`.
+
 ## Elicitations (`elicitation`)
 
 When the agent finishes an answer with a short question, it can ask the host
@@ -135,14 +143,6 @@ The host answers by echoing `request_id`:
 `cancel` (the host declines; the turn proceeds with the question unanswered).
 Like approvals there is no answer timeout — but a host that closes stdin
 before answering leaves the engine waiting.
-
-`behavior` is `allow`, `allow_session`, or `deny`. A host that cannot answer
-uses `{"subtype":"error","request_id":"r7","error":"..."}`; the agent fails
-the tool call closed, it does not fall through to running it. A response that
-never arrives keeps the tool waiting — the run's timeout is the backstop, so
-hosts should answer (or error) as soon as a request is read.
-
-`allow_session` is honored only when the request set `allow_session: true`.
 
 ## The schema and its guard
 
