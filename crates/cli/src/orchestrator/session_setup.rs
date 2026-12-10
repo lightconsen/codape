@@ -467,6 +467,7 @@ impl StartupOrchestrator {
             let handshake = codape_events::Handshake {
                 session_id: repl.host.current_session_id().unwrap_or_default(),
                 model: self.ctx.model.current.as_ref().map(|m| m.0.clone()),
+                permission_mode: repl.effective_permission_mode(),
                 capabilities: serde_json::json!({
                     codape_events::capability::STREAM_EVENTS: true,
                     codape_events::capability::CAN_USE_TOOL: true,
@@ -788,7 +789,12 @@ impl StartupOrchestrator {
     }
 
     #[allow(clippy::unused_async)]
-    pub(super) async fn run_server(&self, cwd: &str, port: u16) -> Result<()> {
+    pub(super) async fn run_server(
+        &self,
+        cwd: &str,
+        port: u16,
+        permissions: Option<&str>,
+    ) -> Result<()> {
         use codape_server::{DaemonServer, ServerConfig};
 
         // Refuse to start over a live daemon. The PID file used to be
@@ -870,16 +876,38 @@ impl StartupOrchestrator {
             tracing::info!("server session store: {}", path.display());
         }
 
+        // What the daemon runs under, and what every client is told it runs under.
+        //
+        // `serve --permissions` wins over the merged settings (a global
+        // `--permissions` has already been folded into them by `RuntimeOverrides`),
+        // and nothing here falls back silently: a mode nobody can parse used to
+        // become `Default`, which is the difference between a daemon that refuses to
+        // start and one that quietly runs a remote surface with more rights than the
+        // operator typed. `settings` carries a stored string, so it is validated the
+        // same way rather than trusted to be well-formed.
+        let configured = self
+            .ctx
+            .config
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.permission_mode.clone());
+        let requested = permissions
+            .map(str::to_string)
+            .or_else(|| configured.clone());
         let permission_mode = if self.ctx.permissions.skip_permissions {
             codape_core::permissions::PermissionMode::BypassPermissions
+        } else if let Some(raw) = requested.as_deref() {
+            raw.parse::<codape_core::permissions::PermissionMode>()
+                .map_err(|problem| {
+                    let source = if permissions.is_some() {
+                        "--permissions"
+                    } else {
+                        "settings `permission_mode`"
+                    };
+                    anyhow::anyhow!("{source}: {problem}")
+                })?
         } else {
-            self.ctx
-                .config
-                .settings
-                .as_ref()
-                .and_then(|settings| settings.permission_mode.as_deref())
-                .and_then(|mode| mode.parse().ok())
-                .unwrap_or_default()
+            codape_core::permissions::PermissionMode::default()
         };
 
         let config = ServerConfig {
@@ -891,6 +919,9 @@ impl StartupOrchestrator {
             health_port: None,
             persist_path,
             workspace: Some(std::path::PathBuf::from(cwd)),
+            // Reported in `session_ready` so a host learns, before it waits for a
+            // prompt, that a mode like plan denies a refused tool without asking.
+            permission_mode: Some(permission_mode.to_string()),
         };
 
         let mut server = DaemonServer::with_config(config);

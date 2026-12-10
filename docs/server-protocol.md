@@ -10,7 +10,9 @@ Codape daemon server communicates over WebSocket using a structured JSON protoco
 2. First message must be authentication: `{"token": "your-api-key"}`.
 3. The server answers with `{"session_id": "sess_N", "protocol_version": 1}`, or
    `{"error": "..."}`.
-4. After the ack, the server sends an `event: "session_ready"` message.
+4. After the ack, the server sends an `event: "session_ready"` message, naming the
+   permission mode the session runs under (see below): it decides whether a
+   `permission_request` can ever arrive on this socket.
 
 The auth frame takes three optional fields beyond the token, and a client
 written before any of them existed still gets exactly what it got then:
@@ -333,7 +335,7 @@ Events are unsolicited messages (not correlated to a request):
 
 ### Session Ready
 ```json
-{"event": "session_ready", "session_id": "sess_1"}
+{"event": "session_ready", "session_id": "sess_1", "permission_mode": "default"}
 ```
 
 ### Session Closed
@@ -543,6 +545,10 @@ interface WsResponse {
 
 interface WsEvent {
   event: "session_ready" | "session_closed" | "idle_warning" | "rate_limited";
+  // `session_ready` also carries `session_id`, and `permission_mode` when the daemon
+  // was started with one (`codape serve --permissions <MODE>`). Under `plan` or
+  // `dont-ask` a gated tool is denied without asking, so this is the only way a host
+  // learns its approval UI will sit idle on a channel that is otherwise wired.
   session_id?: string;
   reason?: string;
   message?: string;

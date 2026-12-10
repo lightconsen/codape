@@ -151,11 +151,18 @@
       "description": "Server → Client unsolicited event (not correlated to a request).",
       "oneOf": [
         {
-          "description": "Session is ready to receive messages.",
+          "description": "Session is ready to receive messages.\n\n`permission_mode` is the mode this session runs under, spelled the way\n`--permissions` takes it (`default`, `accept-edits`, `plan`, `dont-ask`,\n`auto`, `bypass-permissions`). A host needs it because the mode decides\nwhether a prompt can arrive at all: under `plan` or `dont-ask` a tool the\nmode refuses is denied without asking, so a surface built to answer\n`permission_request` would be waiting for a frame that never comes. The\nhandshake says `can_use_tool: true` for that case too — the channel is\nwired, this run just will not use it — which is why the mode travels\nbeside it rather than being inferred from it.",
           "properties": {
             "event": {
               "const": "session_ready",
               "type": "string"
+            },
+            "permission_mode": {
+              "description": "The effective mode, when the daemon was told one.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "session_id": {
               "type": "string"

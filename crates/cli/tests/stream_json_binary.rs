@@ -212,6 +212,16 @@ fn the_stream_opens_with_the_handshake_frame() {
         Some(&serde_json::json!(false)),
         "the harness does not pass the verbose tool-input flag"
     );
+    // The mode the run actually settled on, not the one someone typed. This harness
+    // passes `--dangerously-skip-permissions`, so the truth is `bypass-permissions`:
+    // read off the engine's live checker, after settings and the flags were applied.
+    // `can_use_tool: true` above says the approval channel is wired; a host that
+    // renders prompts needs this key to know this run will never use it.
+    assert_eq!(
+        init["permission_mode"].as_str(),
+        Some("bypass-permissions"),
+        "the handshake names the effective permission mode: {init}"
+    );
 }
 
 #[test]

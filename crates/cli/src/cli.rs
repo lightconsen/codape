@@ -291,6 +291,18 @@ pub enum Command {
         /// Port to listen on.
         #[arg(short, long, default_value = "8080")]
         port: u16,
+        /// Permission mode every served session runs under (default, accept-edits,
+        /// plan, dont-ask, auto, bypass-permissions).
+        ///
+        /// Without it the daemon serves under the mode its settings resolve, which
+        /// for a workspace under a home directory includes that user's
+        /// `~/.codape/settings.json` — and a mode like `plan` means a refused tool is
+        /// denied *without asking*, so a remote surface gets no `permission_request`
+        /// at all. The effective mode is reported to each client in
+        /// `session_ready`, and an unrecognized value stops the daemon rather than
+        /// falling back to `default`.
+        #[arg(long, value_name = "MODE")]
+        permissions: Option<String>,
     },
     /// Stop a running daemon server.
     ServeStop,

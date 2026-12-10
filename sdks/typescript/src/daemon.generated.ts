@@ -113,7 +113,7 @@ export type WsAuthRejected =
 };
 
 /** Server → Client unsolicited event (not correlated to a request). */
-export type WsEvent = { event: "session_ready"; session_id: string } | { event: "idle_warning"; message: string } | { event: "session_closed"; reason: string } | { event: "rate_limited" };
+export type WsEvent = { event: "session_ready"; permission_mode?: string | null; session_id: string } | { event: "idle_warning"; message: string } | { event: "session_closed"; reason: string } | { event: "rate_limited" };
 
 /** Client → Server request message. */
 export type WsRequest =

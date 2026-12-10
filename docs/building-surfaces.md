@@ -154,6 +154,16 @@ raw lines and a socket.
    surface that cannot prompt should answer `deny` / `cancel`, or refuse with an
    error response — which fails the call closed rather than running something
    nobody approved.
+   And know whether prompts will arrive at all: that is the **permission mode**, not
+   the capability. `can_use_tool: true` means the channel is wired, and in `plan` or
+   `dont-ask` a gated tool is denied *without asking* over a perfectly wired channel,
+   so an approval UI built for it waits for a frame that never comes. Read the mode
+   from the handshake's `permission_mode` (subprocess) or `session_ready`'s (daemon).
+   The mode comes from the settings the process resolved — which for a workspace under
+   a home directory means that user's `~/.codape/settings.json`, found by walking up
+   from the run's directory, and reproducible isolation does not prevent it. Pin it:
+   `codape -p --permissions default`, `codape serve --permissions default`. A mode
+   nobody can parse stops the process rather than quietly becoming `default`.
 6. **Correlation ids are load-bearing, and spelled awkwardly on purpose.** The
    daemon's `permission_response` / `elicitation_response` / `mod_activate`
    requests use the **request's own `id` as the id of what they answer**, and

@@ -359,6 +359,7 @@ async fn websocket_auth_valid_token_creates_session() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -378,6 +379,7 @@ async fn websocket_auth_invalid_token_rejected() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -405,6 +407,7 @@ async fn websocket_auth_max_sessions_enforced() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     });
 
     server.authenticate("key1").unwrap();
@@ -425,6 +428,7 @@ async fn websocket_auth_raw_token_fallback() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -455,6 +459,7 @@ async fn structured_io_query_request_response() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server_with(config, Some("the scripted answer")).await;
     let mut ws = ws_connect(addr).await;
@@ -537,6 +542,7 @@ async fn a_disconnect_stops_the_query_that_was_running() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let (addr, handles) =
         start_server_recording_handles(config, "a slow answer", Duration::from_secs(30)).await;
@@ -596,6 +602,7 @@ async fn the_session_store_never_holds_the_key() {
         persist_path: Some(db.clone()),
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -633,6 +640,7 @@ async fn a_quiet_connection_does_not_block_the_next_one() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
 
@@ -664,6 +672,7 @@ async fn a_query_without_an_engine_is_refused_rather_than_echoed() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -699,6 +708,7 @@ async fn structured_io_ping_pong() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -724,6 +734,7 @@ async fn structured_io_interrupt_returns_done() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -749,6 +760,7 @@ async fn structured_io_invalid_json_error_response() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -781,6 +793,7 @@ async fn structured_io_rate_limit_event() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -814,10 +827,28 @@ async fn structured_io_event_serialization_format() {
     // Verify WsEvent serializes with correct tag
     let evt = WsEvent::SessionReady {
         session_id: "s1".into(),
+        permission_mode: None,
     };
     let json = serde_json::to_string(&evt).unwrap();
     assert!(json.contains("\"event\":\"session_ready\""));
     assert!(json.contains("\"session_id\":\"s1\""));
+    // A daemon that was never told its mode leaves the field out instead of
+    // claiming `default`: a host reads this to decide whether to wait for a
+    // prompt, and an invented value is worse than no value.
+    assert!(
+        !json.contains("permission_mode"),
+        "an unset mode must not appear on the wire: {json}"
+    );
+
+    let evt = WsEvent::SessionReady {
+        session_id: "s1".into(),
+        permission_mode: Some("plan".into()),
+    };
+    let json = serde_json::to_string(&evt).unwrap();
+    assert!(
+        json.contains("\"permission_mode\":\"plan\""),
+        "the mode the host was started with reaches it verbatim: {json}"
+    );
 
     let evt = WsEvent::IdleWarning {
         message: "timeout soon".into(),
@@ -847,6 +878,7 @@ async fn idle_cleanup_removes_inactive_session() {
         persist_path: None,
         allow_anonymous: true,
         workspace: None,
+        permission_mode: None,
     });
 
     let id = server.authenticate("any-token").unwrap();
@@ -871,6 +903,7 @@ async fn idle_cleanup_activity_resets_timer() {
         persist_path: None,
         allow_anonymous: true,
         workspace: None,
+        permission_mode: None,
     });
 
     let id = server.authenticate("tok").unwrap();
@@ -901,6 +934,7 @@ async fn session_listing_active_sessions() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     });
 
     server.authenticate("k1").unwrap();
@@ -921,6 +955,7 @@ async fn session_listing_after_disconnect() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     });
 
     let id1 = server.authenticate("k1").unwrap();
@@ -944,6 +979,7 @@ async fn session_listing_count_atomic() {
         persist_path: None,
         allow_anonymous: true,
         workspace: None,
+        permission_mode: None,
     });
 
     assert_eq!(server.session_count(), 0);
@@ -1000,6 +1036,7 @@ fn command_test_config() -> ServerConfig {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     }
 }
 
@@ -1091,6 +1128,7 @@ async fn full_websocket_lifecycle_auth_query_disconnect() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server_with(config, Some("lifecycle answer")).await;
     let mut ws = ws_connect(addr).await;
@@ -1288,6 +1326,7 @@ async fn start_server_with_prompts() -> (SocketAddr, std::sync::Arc<std::sync::M
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server_with_factory(config, factory).await;
     (addr, executed)
@@ -1556,6 +1595,7 @@ async fn start_server_with_elicitation() -> SocketAddr {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     start_server_with_factory(config, factory).await
 }
@@ -1681,6 +1721,7 @@ fn daemon_config(keys: &[&str]) -> ServerConfig {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     }
 }
 
@@ -2251,6 +2292,7 @@ async fn a_press_on_a_served_session_answers_with_the_mods_tree() {
         persist_path: None,
         allow_anonymous: false,
         workspace: None,
+        permission_mode: None,
     };
     let addr = start_server_with_factory(
         config,
