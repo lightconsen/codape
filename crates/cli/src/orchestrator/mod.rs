@@ -432,8 +432,9 @@ impl StartupOrchestrator {
         } else if let Some(cmd) = args.command {
             match cmd {
                 crate::cli::Command::Repl => self.run_repl(&self.ctx.input.cwd, model).await,
-                crate::cli::Command::Serve { port } => {
-                    self.run_server(&self.ctx.input.cwd, port).await
+                crate::cli::Command::Serve { port, permissions } => {
+                    self.run_server(&self.ctx.input.cwd, port, permissions.as_deref())
+                        .await
                 }
                 crate::cli::Command::ServeStop => self.run_serve_stop().await,
                 crate::cli::Command::ServeStatus => self.run_serve_status().await,

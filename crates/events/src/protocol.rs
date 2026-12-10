@@ -152,6 +152,16 @@ pub struct Handshake {
     /// Which optional protocol behaviors this run honors, keyed by the names
     /// in [`capability`].
     pub capabilities: Map<String, Value>,
+    /// The permission mode the run started in, spelled the way `--permissions`
+    /// takes it (`default`, `accept-edits`, `plan`, `dont-ask`, `auto`,
+    /// `bypass-permissions`).
+    ///
+    /// This is not a capability: `can_use_tool` says the approval channel is wired,
+    /// and in `plan` or `dont-ask` it is — the run simply refuses a gated tool
+    /// without asking, so no frame ever arrives on it. A host that built a prompt
+    /// UI needs the mode to know that waiting is not the same as broken.
+    /// `None` omits the key rather than guessing.
+    pub permission_mode: Option<String>,
 }
 
 // ── Frames ──────────────────────────────────────────────────────────────
@@ -360,6 +370,9 @@ impl SystemFrame {
         data.insert("protocol_version".into(), Value::from(PROTOCOL_VERSION));
         if let Some(model) = &handshake.model {
             data.insert("model".into(), Value::String(model.clone()));
+        }
+        if let Some(mode) = &handshake.permission_mode {
+            data.insert("permission_mode".into(), Value::String(mode.clone()));
         }
         data.insert(
             "capabilities".into(),
@@ -1848,6 +1861,8 @@ mod tests {
             .as_object()
             .unwrap()
             .clone(),
+
+            permission_mode: None,
         };
         let mut sink = MessageSink::new(Vec::new()).with_handshake(handshake);
         sink.emit(&assistant_line("s1", "one")).unwrap();
@@ -1880,6 +1895,7 @@ mod tests {
             session_id: String::new(),
             model: None,
             capabilities: Map::new(),
+            permission_mode: None,
         };
         let mut sink = MessageSink::new(Vec::new()).with_handshake(handshake);
         let turn = sink.begin_turn(String::new());
@@ -1899,6 +1915,12 @@ mod tests {
             "an unknown model is absent, not empty"
         );
         assert_eq!(first["capabilities"], Value::Object(Map::new()));
+        // A handshake that was not given a mode says nothing about one, in the same
+        // way it omits an unknown model: absent, not invented.
+        assert!(
+            first.get("permission_mode").is_none(),
+            "an unset mode is absent, not empty: {first}"
+        );
     }
 
     #[test]
@@ -1907,6 +1929,7 @@ mod tests {
             session_id: String::new(),
             model: None,
             capabilities: Map::new(),
+            permission_mode: None,
         };
         let mut sink = MessageSink::new(Vec::new()).with_handshake(handshake);
         sink.note_session("late-id");
@@ -1923,6 +1946,8 @@ mod tests {
             session_id: "a".into(),
             model: None,
             capabilities: Map::new(),
+
+            permission_mode: None,
         });
         after.emit(&assistant_line("a", "one")).unwrap();
         after.note_session("too-late");
@@ -1950,10 +1975,16 @@ mod tests {
             session_id: "s9".into(),
             model: Some("m".into()),
             capabilities: Map::new(),
+            permission_mode: Some("plan".into()),
         };
         let frame = ProtocolMessage::System(SystemFrame::init(&handshake));
         let decoded: ProtocolMessage = serde_json::from_str(frame.to_line().trim_end()).unwrap();
         assert_eq!(decoded, frame);
+        // The mode survives the trip through the wire and back, since a host reads
+        // it off the frame rather than off the Rust type.
+        let value: serde_json::Value =
+            serde_json::from_str(frame.to_line().trim_end()).expect("init is JSON");
+        assert_eq!(value["permission_mode"], "plan");
     }
 
     /// A writer whose buffer a test can inspect, to observe when data arrives.

@@ -45,6 +45,7 @@ class WsAuthRejected(TypedDict):
 class WsEventSessionReady(TypedDict):
     """WsEvent variant `session_ready`."""
     event: Literal['session_ready']
+    permission_mode: NotRequired[str | None]
     session_id: str
 
 class WsEventIdleWarning(TypedDict):

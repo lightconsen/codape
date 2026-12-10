@@ -111,7 +111,7 @@ main() → parse_args() → StartupOrchestrator::run()
 | Command | Description |
 |---------|-------------|
 | `repl` | Start the interactive REPL (default) |
-| `serve [--port PORT]` | Start WebSocket daemon server |
+| `serve [--port PORT] [--permissions MODE]` | Start WebSocket daemon server. `--permissions` pins the mode every served session runs under — otherwise it is whatever the daemon's settings resolve, which for a workspace under a home directory includes that user's `~/.codape/settings.json` — and the resolved mode is reported to each client in `session_ready`. An unrecognized value stops the daemon rather than falling back to `default`. |
 | `serve-stop` | Stop the running daemon |
 | `serve-status` | Show daemon status |
 | `ide [config]` | Print the MCP configuration an editor uses to reach a running daemon. `codape ide bridge` (hidden) is the stdio MCP server itself. See `docs/mcp.md`. |

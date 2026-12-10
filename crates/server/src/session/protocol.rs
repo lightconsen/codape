@@ -394,7 +394,22 @@ pub enum WsResponseKind {
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum WsEvent {
     /// Session is ready to receive messages.
-    SessionReady { session_id: String },
+    ///
+    /// `permission_mode` is the mode this session runs under, spelled the way
+    /// `--permissions` takes it (`default`, `accept-edits`, `plan`, `dont-ask`,
+    /// `auto`, `bypass-permissions`). A host needs it because the mode decides
+    /// whether a prompt can arrive at all: under `plan` or `dont-ask` a tool the
+    /// mode refuses is denied without asking, so a surface built to answer
+    /// `permission_request` would be waiting for a frame that never comes. The
+    /// handshake says `can_use_tool: true` for that case too — the channel is
+    /// wired, this run just will not use it — which is why the mode travels
+    /// beside it rather than being inferred from it.
+    SessionReady {
+        session_id: String,
+        /// The effective mode, when the daemon was told one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permission_mode: Option<String>,
+    },
     /// Warning that the session is approaching idle timeout.
     IdleWarning { message: String },
     /// Session has been closed.

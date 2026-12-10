@@ -20,7 +20,7 @@ The first line of the stream is always the handshake:
 ```json
 {"type":"system","subtype":"init","session_id":"abc123","model":"claude-...",
  "protocol_version":1,
- "capabilities":{"stream_events":true,"can_use_tool":true,"tool_input_in_stream":false}}
+ "capabilities":{"stream_events":true,"can_use_tool":true,"tool_input_in_stream":false},"permission_mode":"default"}
 ```
 
 It is deliberately boring: a version integer and a flat capability map, so a
@@ -33,6 +33,15 @@ host can parse it before it has any typed model of the rest of the stream.
 | `elicitation` | the agent's clarification questions are asked with `control_request` frames (subtype `elicitation`) and answered with `control_response` frames carrying the selections |
 | `tool_input_in_stream` | `tool_use` frames carry the tool's own input, not a summary (`--verbose-tool-input`) |
 | `mod_ui` | a mod runtime is installed, so the host may press a mod's button with a `mod_action` frame on stdin (§Mod UI) |
+
+Beside the map sits one field a host needs and no capability can express:
+`permission_mode`, the mode this run settled on (`default`, `accept-edits`, `plan`,
+`dont-ask`, `auto`, `bypass-permissions`), read after settings, the ancestor walk and
+`--dangerously-skip-permissions` were all applied. It is not a capability because it
+does not add or remove frames: `can_use_tool: true` and `permission_mode: "plan"`
+together mean the approval channel is wired and this run will not use it, because a
+gated tool is denied without asking. Absent when no mode was resolved, rather than
+guessed.
 
 A host branches on the capability keys, not on the version alone, and not on
 the binary's `--version`: a key missing from the handshake means this run

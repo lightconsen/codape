@@ -172,6 +172,15 @@ pub struct ServerConfig {
     /// store to offer, and `resume_session` says so rather than guessing a
     /// directory the client did not ask it to read.
     pub workspace: Option<std::path::PathBuf>,
+    /// The permission mode served sessions run under, spelled the way
+    /// `--permissions` takes it, and reported to each client in `session_ready`.
+    ///
+    /// The mode decides whether a `permission_request` can arrive at all: under
+    /// `plan` or `dont-ask` a tool the mode refuses is denied without asking, so a
+    /// host that built an approval UI needs to know this before it waits. `None`
+    /// means whoever started the daemon did not say, and the event omits the field
+    /// rather than inventing a value.
+    pub permission_mode: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -185,6 +194,7 @@ impl Default for ServerConfig {
             health_port: None,
             persist_path: None,
             workspace: None,
+            permission_mode: None,
         }
     }
 }
@@ -691,6 +701,7 @@ impl Connection {
         // Send session-ready event
         let ready = WsEvent::SessionReady {
             session_id: session_id.clone(),
+            permission_mode: self.config.permission_mode.clone(),
         };
         let _ = ws
             .send(Message::Text(serde_json::to_string(&ready).unwrap().into()))
@@ -1643,6 +1654,7 @@ mod tests {
             health_port: None,
             persist_path: None,
             workspace: None,
+            permission_mode: None,
         })
     }
 
@@ -1679,6 +1691,7 @@ mod tests {
             health_port: None,
             persist_path: None,
             workspace: None,
+            permission_mode: None,
         });
         assert_eq!(server.authenticate("").unwrap_err(), "empty API key");
         assert_eq!(server.authenticate("  ").unwrap_err(), "empty API key");
@@ -1708,6 +1721,7 @@ mod tests {
             health_port: None,
             persist_path: None,
             workspace: None,
+            permission_mode: None,
         });
         let id = server.authenticate("anything").unwrap();
         assert!(server.get_session(&id).is_some());
@@ -1726,6 +1740,7 @@ mod tests {
             health_port: None,
             persist_path: None,
             workspace: None,
+            permission_mode: None,
         });
         let first = server.authenticate("a").unwrap();
         let second = server.authenticate("b").unwrap();
@@ -1778,6 +1793,7 @@ mod tests {
             health_port: None,
             persist_path: Some(path.clone()),
             workspace: None,
+            permission_mode: None,
         });
 
         assert!(server.get_session("sess_9").is_some(), "rows were restored");
@@ -1803,6 +1819,7 @@ mod tests {
             health_port: None,
             persist_path: None,
             workspace: None,
+            permission_mode: None,
         });
         let id = server.authenticate("tok").unwrap();
         // Wait for timeout
@@ -1823,6 +1840,7 @@ mod tests {
             health_port: None,
             persist_path: None,
             workspace: None,
+            permission_mode: None,
         });
         let id = server.authenticate("tok").unwrap();
         // Activity right before timeout
@@ -1845,6 +1863,7 @@ mod tests {
             health_port: None,
             persist_path: None,
             workspace: None,
+            permission_mode: None,
         });
         server.authenticate("a").unwrap();
         server.authenticate("b").unwrap();
@@ -1936,10 +1955,12 @@ mod tests {
     fn protocol_serialize_event() {
         let evt = WsEvent::SessionReady {
             session_id: "sess_1".to_string(),
+            permission_mode: Some("plan".to_string()),
         };
         let json = serde_json::to_string(&evt).unwrap();
         assert!(json.contains("session_ready"));
         assert!(json.contains("sess_1"));
+        assert!(json.contains("\"permission_mode\":\"plan\""));
     }
 
     #[test]

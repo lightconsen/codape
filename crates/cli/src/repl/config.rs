@@ -56,6 +56,24 @@ impl super::ReplLoop {
         self.mod_ui.ui_handle.is_some()
     }
 
+    /// The permission mode this run started in, spelled the way `--permissions`
+    /// takes it.
+    ///
+    /// Read from the engine's live checker rather than recomputed from arguments,
+    /// because the arguments are not the truth: settings, the ancestor walk and
+    /// `--dangerously-skip-permissions` have all been applied by now. A host is
+    /// told what this run will actually do with a tool it would otherwise ask
+    /// about, and `None` (no engine yet) omits the key instead of guessing.
+    pub(crate) fn effective_permission_mode(&self) -> Option<String> {
+        let engine = self.host.session.engine.as_ref()?;
+        let checker = engine.permission_checker();
+        let mode = checker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mode();
+        Some(mode.to_string())
+    }
+
     /// Declare the surface mods should see, and whether this loop is interactive.
     ///
     /// Set by the orchestrator from `--surface` / `CODAPE_SURFACE` alongside the

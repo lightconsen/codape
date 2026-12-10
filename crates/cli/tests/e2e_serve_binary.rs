@@ -650,3 +650,191 @@ async fn serve_carries_mod_ui_and_answers_a_press() {
     let _ = provider.kill();
     let _ = provider.wait();
 }
+
+/// A daemon started for these tests, with the client already authenticated.
+struct Served {
+    server: Child,
+    _home: tempfile::TempDir,
+    _workspace: tempfile::TempDir,
+    ws: tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    ready: serde_json::Value,
+}
+
+/// Start `codape serve` with `args`, against a config home whose settings declare
+/// `ambient` as the permission mode.
+async fn serve_pinned(provider_url: &str, args: &[&str], ambient: Option<&str>) -> Served {
+    let home = tempfile::tempdir().expect("config home");
+    let settings = match ambient {
+        Some(mode) => format!(
+            r#"{{"config_version": 4, "telemetry_enabled": false, "permission_mode": "{mode}"}}"#
+        ),
+        None => r#"{"config_version": 4, "telemetry_enabled": false}"#.to_string(),
+    };
+    std::fs::write(home.path().join("settings.json"), settings).expect("seed config");
+    let workspace = tempfile::tempdir().expect("workspace");
+    let port = free_port();
+    let port_arg = port.to_string();
+
+    let server = Command::new(env!("CARGO_BIN_EXE_codape"))
+        .arg("serve")
+        .args(["--port", &port_arg])
+        .args(args)
+        .current_dir(workspace.path())
+        .env("ANTHROPIC_API_KEY", "mock")
+        .env("ANTHROPIC_BASE_URL", provider_url)
+        .env("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+        .env("CLAUDE_CONFIG_DIR", home.path())
+        .env("CODAPE_API_KEYS", "test-key")
+        .env("CODAPE_SERVER_NO_PERSIST", "1")
+        .env("CODAPE_LOG", "off")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn codape serve");
+
+    let mut ws = connect(port).await;
+    ws.send(Message::Text(
+        serde_json::json!({"token": "test-key"}).to_string().into(),
+    ))
+    .await
+    .expect("auth send");
+    let _ack: serde_json::Value =
+        serde_json::from_str(&recv_text(&mut ws).await).expect("auth json");
+    let ready: serde_json::Value =
+        serde_json::from_str(&recv_text(&mut ws).await).expect("ready json");
+    assert_eq!(ready["event"], "session_ready", "{ready}");
+
+    Served {
+        server,
+        _home: home,
+        _workspace: workspace,
+        ws,
+        ready,
+    }
+}
+
+/// Ask for a tool that needs approval, answering any prompt that arrives, and report
+/// which frame kinds came back.
+async fn ask_for_sudo(served: &mut Served) -> Vec<String> {
+    served
+        .ws
+        .send(Message::Text(
+            serde_json::json!({
+                "id": "q1",
+                "type": "query",
+                "content": "run a command with sudo",
+            })
+            .to_string()
+            .into(),
+        ))
+        .await
+        .expect("query send");
+
+    let mut kinds = Vec::new();
+    loop {
+        let frame: serde_json::Value =
+            serde_json::from_str(&recv_text(&mut served.ws).await).expect("frame");
+        let kind = frame["type"].as_str().unwrap_or_default().to_string();
+        if kind == "permission_request" {
+            served
+                .ws
+                .send(Message::Text(
+                    serde_json::json!({
+                        "id": frame["request_id"],
+                        "type": "permission_response",
+                        "decision": "denied",
+                    })
+                    .to_string()
+                    .into(),
+                ))
+                .await
+                .expect("permission answer");
+        }
+        let done = kind == "query_done";
+        kinds.push(kind);
+        if done {
+            return kinds;
+        }
+    }
+}
+
+/// A served session's permission mode decides whether a prompt can arrive, and a host
+/// cannot infer it from `can_use_tool` — the channel is wired either way. Same machine,
+/// same ambient `plan`, one flag apart: that is the whole difference between a surface
+/// that renders approvals and one that waits for a frame that will never come.
+#[tokio::test]
+async fn a_pinned_mode_prompts_where_an_ambient_plan_cannot() {
+    let _port_guard = SERVE_PORT_LOCK.lock().await;
+    let (mut provider, base_url) = start_static_provider();
+
+    let mut ambient = serve_pinned(&base_url, &[], Some("plan")).await;
+    assert_eq!(
+        ambient.ready["permission_mode"], "plan",
+        "the daemon names the mode it resolved from settings: {}",
+        ambient.ready
+    );
+    let kinds = ask_for_sudo(&mut ambient).await;
+    assert!(
+        !kinds.iter().any(|kind| kind == "permission_request"),
+        "plan asked, which it must not: {kinds:?}"
+    );
+    assert!(
+        kinds.iter().any(|kind| kind == "tool_call_end"),
+        "the tool still ran far enough to be refused on the record: {kinds:?}"
+    );
+
+    let mut pinned = serve_pinned(&base_url, &["--permissions", "default"], Some("plan")).await;
+    assert_eq!(
+        pinned.ready["permission_mode"], "default",
+        "the flag beats the settings, and says so: {}",
+        pinned.ready
+    );
+    let kinds = ask_for_sudo(&mut pinned).await;
+    let asked = kinds
+        .iter()
+        .filter(|kind| **kind == "permission_request")
+        .count();
+    assert_eq!(asked, 1, "a pinned default must ask, got {kinds:?}");
+
+    let _ = ambient.server.kill();
+    let _ = ambient.server.wait();
+    let _ = pinned.server.kill();
+    let _ = pinned.server.wait();
+    let _ = provider.kill();
+    let _ = provider.wait();
+}
+
+/// A mode nobody can parse used to become `default` silently, which is the difference
+/// between a daemon that refuses to start and one that runs a remote surface with more
+/// rights than the operator typed.
+#[test]
+fn an_unparseable_permission_mode_stops_the_daemon() {
+    let home = tempfile::tempdir().expect("config home");
+    std::fs::write(
+        home.path().join("settings.json"),
+        r#"{"config_version": 4, "telemetry_enabled": false}"#,
+    )
+    .expect("seed config");
+    let workspace = tempfile::tempdir().expect("workspace");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_codape"))
+        .args(["serve", "--port", "0", "--permissions", "defualt"])
+        .current_dir(workspace.path())
+        .env("ANTHROPIC_API_KEY", "mock")
+        .env("CLAUDE_CONFIG_DIR", home.path())
+        .env("CODAPE_LOG", "off")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run codape serve");
+
+    assert!(
+        !output.status.success(),
+        "a mistyped mode must not start a daemon"
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unknown permission mode") && stderr.contains("defualt"),
+        "the failure names the value and the vocabulary: {stderr}"
+    );
+}
