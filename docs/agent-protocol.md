@@ -37,6 +37,17 @@ A host branches on the capability keys, not on the version alone, and not on
 the binary's `--version`: a key missing from the handshake means this run
 will not produce the frames or accept the responses the key describes.
 
+One setup fact bites before any frame is read: **a config home that has never
+been initialised makes the first run interactive.** With no version marker in
+`settings.json` the CLI asks the person onboarding questions, and it asks them
+on the same stdin the control channel answers on — so a host that pipes a
+control response into a fresh config home can watch its answer get consumed by
+a prompt, and the turn ends `error_during_execution`. Hosts that drive the
+binary headless should point `CLAUDE_CONFIG_DIR` at a seeded directory (the
+Rust suites and `sdks/typescript`'s E2E all write
+`{"config_version": 4, …}` first); it is a setup precondition, not a protocol
+rule, which is why it lives here rather than in the frame catalog.
+
 ## Versioning policy
 
 `protocol_version` is bumped **only** for changes a tolerant reader cannot
@@ -240,5 +251,13 @@ own.
   wrapper at all. MCP carries its own version negotiation, so this surface is
   versioned by the MCP spec, not by `protocol_version`.
 
-The wrappers live outside this repository; this file and the schema are the
-interface they pin against.
+The subprocess wrapper lives in this repository, at
+[`sdks/typescript`](../sdks/typescript): its frame types are generated from
+`schemas/protocol-v1.json` (`python3 scripts/gen-sdk-types.py`, drift-guarded in
+CI) rather than hand-copied, and its tests drive the built `codape` binary
+against the static provider the Rust suites use. The daemon wrapper is the next
+step — the socket's frame types are already generated there, only the client is
+missing.
+
+Anything else a host builds pins against this file and the schema; the SDK adds
+no protocol of its own and is not a place to negotiate one quietly.

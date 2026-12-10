@@ -1,0 +1,149 @@
+/**
+ * The wrapper's own behavior, against a scripted agent: what it skips, what it
+ * answers, and what it writes when a host cannot answer.
+ *
+ * `fake-agent.mjs` is deliberately hostile in the ways the protocol allows —
+ * non-JSON lines, a JSON array, an object with no `type`, a frame kind from a
+ * later version, and two `result` frames for one turn. Those are the cases
+ * docs/agent-protocol.md promises a tolerant reader survives, and a wrapper is
+ * where they actually bite.
+ */
+
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+import { CodapeRun } from '../src/index.ts';
+import type {
+  ControlRequestFrame,
+  RunOptions,
+  Elicitation,
+  ProtocolMessage,
+  SystemFrame,
+} from '../src/index.ts';
+
+const fake = fileURLToPath(new URL('./fake-agent.mjs', import.meta.url));
+
+const options = {
+  bin: process.execPath,
+  argv: [fake],
+};
+
+/** A frame the fake agent echoed back from the SDK's stdin. */
+type Written = {
+  type: string;
+  id?: string;
+  response?: {
+    request_id?: string;
+    subtype?: string;
+    error?: string;
+    response?: { behavior?: string; elicitation?: { answers?: unknown } };
+  };
+};
+
+/** Collect a run's frames and the lines it wrote back to the agent. */
+async function drive(
+  overrides: Partial<{
+    onApproval: (request: ControlRequestFrame) => ReturnType<NonNullable<RunOptions['onApproval']>>;
+    onElicitation: (request: ControlRequestFrame) => Elicitation;
+  }> = {},
+): Promise<{ frames: ProtocolMessage[]; written: Written[] }> {
+  const run = CodapeRun.start('hello', {
+    ...options,
+    onApproval: overrides.onApproval ?? (() => 'deny'),
+    onElicitation: overrides.onElicitation ?? (() => ({
+      behavior: 'respond',
+      answers: [{ header: 'q', selected: ['A'] }],
+    })),
+  });
+  const frames: ProtocolMessage[] = [];
+  for await (const frame of run.frames()) {
+    frames.push(frame);
+    // The fake agent waits for three writes before it closes the turn, so the
+    // press is part of the fixture's contract, not an extra.
+    if (frame.type === 'system' && frame.subtype === 'mod_ui') run.press('go');
+  }
+  const written = frames
+    .filter((frame) => frame.type === 'system' && frame.subtype === 'host_line')
+    .map<Written>((frame) => JSON.parse(String((frame as unknown as SystemFrame & { line: string }).line)));
+  await run.close();
+  return { frames, written };
+}
+
+test('a handshake arrives before any content frame, and names the capabilities', async () => {
+  const run = CodapeRun.start('hello', options);
+  const handshake = await run.handshake;
+  await run.close();
+  assert.equal(handshake?.subtype, 'init');
+  assert.equal(handshake?.protocol_version, 1);
+  assert.deepEqual(handshake?.capabilities, {
+    can_use_tool: true,
+    elicitation: true,
+    mod_ui: true,
+  });
+});
+
+test('junk and unknown frame kinds are skipped rather than raised', async () => {
+  const { frames } = await drive();
+  const types = frames.map((frame) => frame.type);
+  assert.ok(!(types as string[]).includes('from_a_future_version'), 'unknown kinds are skipped');
+  // Only the frames this build models: assistant, the two requests, the mod
+  // block, three echoed host lines, and one result.
+  assert.deepEqual(
+    types,
+    [
+      'system',
+      'assistant',
+      'control_request',
+      'control_request',
+      'system',
+      'system',
+      'system',
+      'system',
+      'result',
+    ],
+    frames.map((frame) => `${frame.type}:${(frame as SystemFrame).subtype ?? ''}`).join(' '),
+  );
+});
+
+test('one result closes the stream, even when the writer sends two', async () => {
+  const { frames } = await drive();
+  const results = frames.filter((frame) => frame.type === 'result');
+  assert.equal(results.length, 1, 'a duplicate result would end a turn twice');
+  const first = results[0];
+  assert.equal(first?.type === 'result' ? first.result : null, 'done');
+});
+
+test('an approval and an elicitation are answered on the channel that asked', async () => {
+  const { written } = await drive();
+  assert.deepEqual(
+    written.map((frame) => `${frame.type}`),
+    ['control_response', 'control_response', 'mod_action'],
+  );
+  const [approval, question] = written;
+  assert.equal(approval?.response?.request_id, 'r1');
+  assert.equal(approval?.response?.response?.behavior, 'deny');
+  assert.equal(question?.response?.request_id, 'e1');
+  assert.deepEqual(question?.response?.response?.elicitation?.answers, [
+    { header: 'q', selected: ['A'] },
+  ]);
+});
+
+test('a host that cannot answer says so, which fails the call closed', async () => {
+  const { written } = await drive({
+    onApproval: () => {
+      throw new Error('this host will not decide');
+    },
+  });
+  const refusal = written[0];
+  assert.equal(refusal?.response?.subtype, 'error', JSON.stringify(refusal));
+  assert.match(String(refusal?.response?.error), /will not decide/);
+  // The other request is still answered, so one bad handler does not strand a turn.
+  assert.equal(written[1]?.response?.response?.behavior, 'respond');
+});
+
+test('a press carries only the button id and waits for nothing', async () => {
+  const { written } = await drive();
+  const press = written[2];
+  assert.deepEqual(press, { type: 'mod_action', id: 'go' } satisfies Written);
+});
