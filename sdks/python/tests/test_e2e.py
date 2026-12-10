@@ -24,17 +24,26 @@ from codape_sdk import CodapeRun  # noqa: E402
 
 BIN = os.environ.get("CODAPE_BIN")
 PROVIDER = os.environ.get("CODAPE_STATIC_BIN")
-RESPONSES = str(pathlib.Path(__file__).resolve().parents[2] / "tests" / "responses.json")
-ROOT = str(pathlib.Path(__file__).resolve().parents[2])
+# parents[2] is `sdks/`, not the repository: the script lives at the root
+# `tests/responses.json` beside the other E2E fixtures. It read as fine only because
+# the provider used to accept a missing file and serve built-ins while claiming
+# the path had loaded.
+REPO_ROOT = pathlib.Path(__file__).resolve().parents[3]
+RESPONSES = str(REPO_ROOT / "tests" / "responses.json")
 
 
 def binaries_present() -> bool:
-    if BIN and PROVIDER:
-        return True
     if os.environ.get("CODAPE_SDK_REQUIRE_E2E") == "1":
-        msg = "CODAPE_SDK_REQUIRE_E2E=1 but CODAPE_BIN / CODAPE_STATIC_BIN are missing"
-        raise AssertionError(msg)
-    return False
+        for path, what in ((BIN, "CODAPE_BIN"), (PROVIDER, "CODAPE_STATIC_BIN")):
+            if not path:
+                msg = f"CODAPE_SDK_REQUIRE_E2E=1 but {what} is missing"
+                raise AssertionError(msg)
+        # The provider now refuses a script it cannot read, so a wrong path fails
+        # the run; saying which file here beats a subprocess that died at startup.
+        if not os.path.exists(RESPONSES):
+            msg = f"the scripted answers are missing: {RESPONSES}"
+            raise AssertionError(msg)
+    return bool(BIN and PROVIDER)
 
 
 class RealBinaryTest(unittest.TestCase):

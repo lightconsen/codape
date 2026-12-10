@@ -126,7 +126,7 @@ The wrappers add no protocol of their own
 [`sdks/python`](../sdks/python)); anything you can do with them you can do with
 raw lines and a socket.
 
-## Eleven things that will bite you
+## Twelve things that will bite you
 
 1. **Read the handshake first.** It is the first line of the stream and the
    daemon's first frame after the auth ack. It carries `protocol_version`,
@@ -201,6 +201,18 @@ raw lines and a socket.
     daemon's `query_done.reason` is `completed` / `interrupted` /
     `token_limit_stop` / `nothing running`. A surface that shows `query_done` as
     success will lie about truncated work.
+12. **Believe a test double only when it says what it loaded.** A scripted provider
+    that cannot read its script has two possible behaviours, and the one that looks
+    like success is the dangerous one: an empty map still answers 200, still streams
+    plausible text, and turns a wrong path into a passing suite. So
+    `static-anthropic-server` refuses to start when `--responses` names a file it
+    cannot read or parse (not an object, not valid JSON, a value that is not text)
+    and prints what it actually loaded — `responses: 25 scripted answers from …`,
+    or `built-in scenarios only` when no script was named. Ask your own harness for
+    that line. The repository needed it: `sdks/python/tests/*.py` resolved its
+    script as `sdks/tests/responses.json`, a path that has never existed, and both
+    Python E2E suites passed for their whole life on built-in answers while the
+    banner named the missing file as loaded.
 
 ## Auth
 
