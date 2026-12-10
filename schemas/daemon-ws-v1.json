@@ -69,6 +69,25 @@
       ],
       "type": "object"
     },
+    "WsAck": {
+      "description": "The server's reply to an accepted auth frame.\n\nTyped rather than assembled with `format!` for one reason: it is the first\nframe a client parses, and the published schema is what a client written in\nanother language validates against. Leaving the reply that announces the\nprotocol version outside that schema is a hole exactly where it costs most — a\nhost that checks every frame rejects the frame that tells it what to check.",
+      "properties": {
+        "protocol_version": {
+          "description": "The daemon protocol version in force, after negotiating the version the\nclient declared against [`SUPPORTED_DAEMON_VERSIONS`].",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "session_id": {
+          "description": "The session this connection holds: issued fresh, or the id it reattached to.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "session_id",
+        "protocol_version"
+      ],
+      "type": "object"
+    },
     "WsAuth": {
       "description": "The first frame on a daemon WebSocket connection.\n\nEvery field beyond `token` has a default: the auth frame was once\n`{token}` alone (and a raw token string before that), and a daemon must\nkeep accepting clients written against either.",
       "properties": {
@@ -112,6 +131,19 @@
       },
       "required": [
         "token"
+      ],
+      "type": "object"
+    },
+    "WsAuthRejected": {
+      "description": "The server's reply to a rejected auth frame.\n\nTyped for the same reason as [`WsAck`], and because the string it replaces\ninterpolated the reason without escaping it. Nothing in the current messages\ncontains a quote, so this is a latent hazard rather than a live bug — but a\nframe built by `format!` is one error-message edit away from invalid JSON.",
+      "properties": {
+        "error": {
+          "description": "Why the connection was refused, in prose a host may show its user.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "error"
       ],
       "type": "object"
     },
@@ -741,6 +773,14 @@
       "$ref": "#/$defs/WsAuth"
     },
     {
+      "$ref": "#/$defs/WsAck",
+      "description": "The reply to an accepted auth frame: the session, and the version in force."
+    },
+    {
+      "$ref": "#/$defs/WsAuthRejected",
+      "description": "The reply to a rejected auth frame."
+    },
+    {
       "$ref": "#/$defs/WsRequest"
     },
     {
@@ -750,6 +790,6 @@
       "$ref": "#/$defs/WsEvent"
     }
   ],
-  "description": "The four frames of a daemon connection, as the schema's root.\n\nExists only to be described: no code sends this type, because a daemon\nconnection is not one value of this union — it is a stream of them.\n`untagged` is what puts the four under one root `anyOf` while keeping each\nshape's own tag field (`type` on a request, `event` on an event) intact.",
+  "description": "The frames a daemon connection carries, as the schema's root.\n\nExists only to be described: no code sends this type, because a daemon\nconnection is not one value of this union — it is a stream of them.\n`untagged` is what puts them under one root `anyOf` while keeping each\nshape's own tag field (`type` on a request, `event` on an event) intact.\n\nThe two pre-session replies are in here as well, and that is why they had to\nbecome typed frames: the auth ack and the auth refusal were `format!` strings,\nso the frame that announces the negotiated version was invisible to the\ncontract that announces every other frame.",
   "title": "DaemonWire"
 }

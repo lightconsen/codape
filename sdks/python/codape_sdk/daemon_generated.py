@@ -25,6 +25,11 @@ class SessionInfo(TypedDict):
     id: str
     role: str
 
+class WsAck(TypedDict):
+    """The server's reply to an accepted auth frame"""
+    protocol_version: int
+    session_id: str
+
 class WsAuth(TypedDict):
     """The first frame on a daemon WebSocket connection"""
     role: NotRequired[str | None]
@@ -32,6 +37,10 @@ class WsAuth(TypedDict):
     surface: NotRequired[str | None]
     token: str
     version: NotRequired[int | None]
+
+class WsAuthRejected(TypedDict):
+    """The server's reply to a rejected auth frame"""
+    error: str
 
 class WsEventSessionReady(TypedDict):
     """WsEvent variant `session_ready`."""
@@ -226,13 +235,15 @@ WsRequest = WsRequestQuery | WsRequestListSessions | WsRequestResumeSession | Ws
 
 WsResponse = WsResponseQueryOk | WsResponseStreamChunk | WsResponseQueryDone | WsResponsePong | WsResponseCommandResolved | WsResponseToolCallStart | WsResponseToolCallEnd | WsResponsePermissionRequest | WsResponseSessionList | WsResponseSessionResumed | WsResponseElicitationRequest | WsResponseNotification | WsResponseModUi | WsResponseModPanel | WsResponseModRecorded | WsResponsePermissionRecorded | WsResponseError
 
-DaemonFrame = WsAuth | WsRequest | WsResponse | WsEvent
+DaemonFrame = WsAuth | WsAck | WsAuthRejected | WsRequest | WsResponse | WsEvent
 
 __all__ = [
     "PermissionDecision",
     "ResumableSession",
     "SessionInfo",
+    "WsAck",
     "WsAuth",
+    "WsAuthRejected",
     "WsEvent",
     "WsRequest",
     "WsResponse",
