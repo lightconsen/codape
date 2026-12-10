@@ -306,3 +306,244 @@ async fn sessions_survive_a_restart_without_reusing_an_id() {
     let _ = provider.kill();
     let _ = provider.wait();
 }
+
+/// Authenticate with a full auth frame, returning the socket and the ack.
+async fn authenticate_with(
+    port: u16,
+    frame: &serde_json::Value,
+) -> (
+    tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    serde_json::Value,
+) {
+    let mut ws = connect(port).await;
+    ws.send(Message::Text(frame.to_string().into()))
+        .await
+        .expect("auth send");
+    let ack: serde_json::Value =
+        serde_json::from_str(&recv_text(&mut ws).await).expect("auth json");
+    let ready: serde_json::Value =
+        serde_json::from_str(&recv_text(&mut ws).await).expect("ready json");
+    assert_eq!(ready["event"], "session_ready");
+    (ws, ack)
+}
+
+/// Read frames until one has the given `type`.
+async fn read_until(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    kind: &str,
+) -> serde_json::Value {
+    loop {
+        let frame: serde_json::Value = serde_json::from_str(&recv_text(ws).await).expect("frame");
+        if frame["type"].as_str() == Some(kind) {
+            return frame;
+        }
+    }
+}
+
+/// The auth ack names the protocol in force, so a surface can branch before it
+/// sends anything it would otherwise have to guess at.
+#[tokio::test]
+async fn serve_negotiates_the_protocol_version() {
+    // See `SERVE_PORT_LOCK`: the port-probe race this guards against.
+    let _port_guard = SERVE_PORT_LOCK.lock().await;
+    let (mut provider, base_url) = start_static_provider();
+    let config_home = tempfile::tempdir().expect("config home");
+    std::fs::write(
+        config_home.path().join("settings.json"),
+        r#"{"config_version": 4, "telemetry_enabled": false}"#,
+    )
+    .expect("seed config");
+    let workspace = tempfile::tempdir().expect("workspace");
+    let port = free_port();
+    let mut server = spawn_serve(
+        workspace.path(),
+        config_home.path(),
+        &base_url,
+        port,
+        &config_home.path().join("server-sessions.db"),
+    );
+
+    let (ws, ack) = authenticate_with(
+        port,
+        &serde_json::json!({"token": "test-key", "version": codape_server::DAEMON_PROTOCOL_VERSION}),
+    )
+    .await;
+    assert_eq!(
+        ack["protocol_version"],
+        codape_server::DAEMON_PROTOCOL_VERSION,
+        "the server answers with the version in force"
+    );
+
+    // A client newer than the server is served, not refused: it is told what it
+    // actually got, and decides for itself.
+    drop(ws);
+    let (older, ack) = authenticate_with(
+        port,
+        &serde_json::json!({"token": "test-key", "version": 99}),
+    )
+    .await;
+    assert_eq!(
+        ack["protocol_version"],
+        codape_server::DAEMON_PROTOCOL_VERSION
+    );
+
+    // A client written before the field existed gets the same ack shape.
+    drop(older);
+    let (_plain, ack) = authenticate_with(port, &serde_json::json!({"token": "test-key"})).await;
+    assert_eq!(
+        ack["protocol_version"],
+        codape_server::DAEMON_PROTOCOL_VERSION
+    );
+
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = provider.kill();
+    let _ = provider.wait();
+}
+
+/// A dropped connection costs the client its socket, not its session: the same
+/// id is taken up again, and `list_sessions` shows who holds what.
+#[tokio::test]
+async fn serve_reattaches_to_a_session_after_a_drop() {
+    // See `SERVE_PORT_LOCK`: the port-probe race this guards against.
+    let _port_guard = SERVE_PORT_LOCK.lock().await;
+    let (mut provider, base_url) = start_static_provider();
+    let config_home = tempfile::tempdir().expect("config home");
+    std::fs::write(
+        config_home.path().join("settings.json"),
+        r#"{"config_version": 4, "telemetry_enabled": false}"#,
+    )
+    .expect("seed config");
+    let workspace = tempfile::tempdir().expect("workspace");
+    let port = free_port();
+    let mut server = spawn_serve(
+        workspace.path(),
+        config_home.path(),
+        &base_url,
+        port,
+        &config_home.path().join("server-sessions.db"),
+    );
+
+    let (ws, session_id) = authenticate(port).await;
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    let (mut ws, ack) = authenticate_with(
+        port,
+        &serde_json::json!({"token": "test-key", "session_id": session_id}),
+    )
+    .await;
+    assert_eq!(
+        ack["session_id"], session_id,
+        "the reconnect returned to the same session"
+    );
+
+    ws.send(Message::Text(
+        serde_json::json!({"id": "l1", "type": "list_sessions"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("list send");
+    let list = read_until(&mut ws, "session_list").await;
+    let live = list["sessions"].as_array().expect("a session list");
+    let mine = live
+        .iter()
+        .find(|entry| entry["id"] == session_id)
+        .unwrap_or_else(|| panic!("the reattached session is listed: {list}"));
+    assert_eq!(mine["attached"], true, "this connection holds it");
+
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = provider.kill();
+    let _ = provider.wait();
+}
+
+/// `resume_session` over the real daemon: a transcript in the workspace the
+/// daemon was started in becomes a session that answers queries.
+#[tokio::test]
+async fn serve_resumes_a_transcript_from_its_workspace() {
+    // See `SERVE_PORT_LOCK`: the port-probe race this guards against.
+    let _port_guard = SERVE_PORT_LOCK.lock().await;
+    let (mut provider, base_url) = start_static_provider();
+    let config_home = tempfile::tempdir().expect("config home");
+    std::fs::write(
+        config_home.path().join("settings.json"),
+        r#"{"config_version": 4, "telemetry_enabled": false}"#,
+    )
+    .expect("seed config");
+    let workspace = tempfile::tempdir().expect("workspace");
+
+    let store = codape_memory::transcript::TranscriptStore::new(
+        codape_session::session_resume::transcript_dir(&workspace.path().to_string_lossy()),
+    );
+    store
+        .append(
+            "transcript_1",
+            &codape_core::types::Message::user("earlier question"),
+        )
+        .expect("write the transcript");
+    store
+        .append(
+            "transcript_1",
+            &codape_core::types::Message::assistant("earlier answer"),
+        )
+        .expect("write the transcript");
+
+    let port = free_port();
+    let mut server = spawn_serve(
+        workspace.path(),
+        config_home.path(),
+        &base_url,
+        port,
+        &config_home.path().join("server-sessions.db"),
+    );
+
+    let (mut ws, _sid) = authenticate(port).await;
+    ws.send(Message::Text(
+        serde_json::json!({"id": "r1", "type": "resume_session", "transcript_id": "transcript_1"})
+            .to_string()
+            .into(),
+    ))
+    .await
+    .expect("resume send");
+    let resumed = read_until(&mut ws, "session_resumed").await;
+    let resumed_id = resumed["session_id"].as_str().expect("a new session id");
+    assert_eq!(resumed["transcript_id"], "transcript_1");
+
+    // The resumed session is detached until a client attaches to it, which is
+    // what a surface does after showing the list.
+    drop(ws);
+    let (mut client, ack) = authenticate_with(
+        port,
+        &serde_json::json!({"token": "test-key", "session_id": resumed_id}),
+    )
+    .await;
+    assert_eq!(ack["session_id"], resumed_id);
+
+    client
+        .send(Message::Text(
+            serde_json::json!({"id": "q1", "type": "query", "content": "hello"})
+                .to_string()
+                .into(),
+        ))
+        .await
+        .expect("query send");
+    let answer = loop {
+        let frame: serde_json::Value =
+            serde_json::from_str(&recv_text(&mut client).await).expect("frame");
+        match frame["type"].as_str().expect("type") {
+            "query_done" => break frame,
+            "error" => panic!("the resumed session refused its query: {frame}"),
+            // Chunks and tool frames stream past: this assertion is only
+            // that the resumed session reached the end of its turn.
+            _ => {}
+        }
+    };
+    assert_eq!(answer["reason"], "completed");
+
+    let _ = server.kill();
+    let _ = server.wait();
+    let _ = provider.kill();
+    let _ = provider.wait();
+}

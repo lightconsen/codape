@@ -1187,6 +1187,15 @@ pub fn protocol_schema() -> Value {
 }
 
 /// Rebuild every JSON object with its keys in sorted order, recursively.
+///
+/// Every committed schema in this workspace is run through this, for the
+/// `preserve_order` reason spelled out on [`protocol_schema`]; object order
+/// carries no meaning in JSON Schema, so it is lossless.
+#[must_use]
+pub fn normalize_schema(value: Value) -> Value {
+    sort_keys(value)
+}
+
 fn sort_keys(value: Value) -> Value {
     match value {
         Value::Object(map) => {

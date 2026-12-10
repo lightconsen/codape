@@ -1,0 +1,679 @@
+{
+  "$defs": {
+    "PermissionDecision": {
+      "description": "A client's answer to a permission prompt.\n\nSerialized as the three decisions a person can make, not as a boolean:\n\"yes, and stop asking for this tool\" is a different answer from \"yes,\nonce\", and flattening them loses the one the person chose.",
+      "oneOf": [
+        {
+          "const": "approved",
+          "description": "Allow this one call.",
+          "type": "string"
+        },
+        {
+          "const": "approve_session",
+          "description": "Allow this tool for the rest of the session.",
+          "type": "string"
+        },
+        {
+          "const": "denied",
+          "description": "Refuse the call.",
+          "type": "string"
+        }
+      ]
+    },
+    "ResumableSession": {
+      "description": "A transcript the daemon can resume into a session.",
+      "properties": {
+        "age_secs": {
+          "default": 0,
+          "description": "Whole seconds since the transcript last saw activity.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "id": {
+          "description": "The transcript id to hand to `resume_session`.",
+          "type": "string"
+        },
+        "title": {
+          "default": null,
+          "description": "The session title, when the index knows one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "SessionInfo": {
+      "description": "One live session as reported by `list_sessions`.",
+      "properties": {
+        "attached": {
+          "description": "Whether a client currently holds the session's connection slot.",
+          "type": "boolean"
+        },
+        "id": {
+          "description": "The id to attach with on the auth frame.",
+          "type": "string"
+        },
+        "role": {
+          "description": "`remote` or `bridge`.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "attached",
+        "role"
+      ],
+      "type": "object"
+    },
+    "WsAuth": {
+      "description": "The first frame on a daemon WebSocket connection.\n\nEvery field beyond `token` has a default: the auth frame was once\n`{token}` alone (and a raw token string before that), and a daemon must\nkeep accepting clients written against either.",
+      "properties": {
+        "role": {
+          "default": null,
+          "description": "`bridge` for the bridge-operator role; anything else is `remote`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "default": null,
+          "description": "Attach to an existing live session instead of being issued a fresh\none — the reattach of a connection that dropped. Fails `session\nbusy` when another client holds it, and silently starts fresh when\nthe id is unknown (a client's cached id must not wedge reconnects).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "token": {
+          "description": "The bearer token checked against the server's keys.",
+          "type": "string"
+        },
+        "version": {
+          "default": null,
+          "description": "The daemon protocol version the client speaks. The server answers\nwith `protocol_version` in the ack: the version actually in force,\nfalling back to the server default when the request names one this\nbuild does not know.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "token"
+      ],
+      "type": "object"
+    },
+    "WsEvent": {
+      "description": "Server → Client unsolicited event (not correlated to a request).",
+      "oneOf": [
+        {
+          "description": "Session is ready to receive messages.",
+          "properties": {
+            "event": {
+              "const": "session_ready",
+              "type": "string"
+            },
+            "session_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Warning that the session is approaching idle timeout.",
+          "properties": {
+            "event": {
+              "const": "idle_warning",
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Session has been closed.",
+          "properties": {
+            "event": {
+              "const": "session_closed",
+              "type": "string"
+            },
+            "reason": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "event",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Rate limit exceeded.",
+          "properties": {
+            "event": {
+              "const": "rate_limited",
+              "type": "string"
+            }
+          },
+          "required": [
+            "event"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "WsRequest": {
+      "description": "Client → Server request message.",
+      "oneOf": [
+        {
+          "description": "Send a query/prompt to the assistant.",
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "type": {
+              "const": "query",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Enumerate sessions: the live ones with their attach state, and the\ntranscripts the daemon's workspace can resume.",
+          "properties": {
+            "type": {
+              "const": "list_sessions",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Start a session from a persisted transcript (`list_sessions`'\nresumable ids); the ack names the new `session_id`.",
+          "properties": {
+            "transcript_id": {
+              "description": "The transcript id to resume.",
+              "type": "string"
+            },
+            "type": {
+              "const": "resume_session",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "transcript_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Interrupt the current query.",
+          "properties": {
+            "type": {
+              "const": "interrupt",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Ping to keep the connection alive.",
+          "properties": {
+            "type": {
+              "const": "ping",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Resolve a command the session wants to run.\n\n`line` is what the client typed: a slash command when it starts with\n`/`, a shell command otherwise. The server answers whether the\nsession's role may run it at all — a command outside the role's\nwhitelist never resolves.",
+          "properties": {
+            "line": {
+              "description": "The command line, as typed.",
+              "type": "string"
+            },
+            "type": {
+              "const": "command",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "line"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answer a `permission_request` the server sent.\n\n`id` is the request id the prompt carried. Until it arrives the\nengine is waiting: a client that never answers leaves the turn\npaused, and one that disconnects has its pending prompts denied.",
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/PermissionDecision",
+              "description": "What the person decided."
+            },
+            "type": {
+              "const": "permission_response",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Answer an `elicitation_request` the server sent.\n\nAnswers in the engine's own terms: a label chosen from the offered\noptions, or free text.",
+          "properties": {
+            "cancel": {
+              "default": false,
+              "description": "Whether the person declined to answer (cancels the elicitation).",
+              "type": "boolean"
+            },
+            "other_text": {
+              "default": null,
+              "description": "Free text the person typed, if any.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "selected": {
+              "default": [],
+              "description": "The chosen option labels.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "elicitation_response",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "description": "Unique request ID for correlation.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "WsResponse": {
+      "description": "Server → Client response message.",
+      "oneOf": [
+        {
+          "description": "Successful query response.",
+          "properties": {
+            "content": {
+              "type": "string"
+            },
+            "type": {
+              "const": "query_ok",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "content"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Streaming chunk from a query in progress.",
+          "properties": {
+            "chunk": {
+              "type": "string"
+            },
+            "type": {
+              "const": "stream_chunk",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "chunk"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Query completed, and why it ended.",
+          "properties": {
+            "reason": {
+              "description": "How the turn finished: `completed`, `token_limit_stop`, and so on.\nA truncated or interrupted answer is not the same as a finished one.",
+              "type": "string"
+            },
+            "type": {
+              "const": "query_done",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Ping response.",
+          "properties": {
+            "type": {
+              "const": "pong",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The command resolved, and may run.",
+          "properties": {
+            "command": {
+              "description": "The command, as it was resolved.",
+              "type": "string"
+            },
+            "description": {
+              "description": "What the command does.",
+              "type": "string"
+            },
+            "type": {
+              "const": "command_resolved",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "command",
+            "description"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A tool call started, during the query that requested it.\n\nClient-side this is what turns a stream of text into a transcript: a\nclient that only sees `stream_chunk` cannot show that the model ran a\ncommand, only that it said something.",
+          "properties": {
+            "call_id": {
+              "description": "The tool call identifier, for correlating with the end frame.",
+              "type": "string"
+            },
+            "name": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "summary": {
+              "description": "One-line, safe description of the activity.",
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_call_start",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "call_id",
+            "name",
+            "summary"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A tool call finished, during the query that requested it.",
+          "properties": {
+            "call_id": {
+              "description": "The tool call identifier.",
+              "type": "string"
+            },
+            "result": {
+              "description": "The tool's output, and whether it failed."
+            },
+            "type": {
+              "const": "tool_call_end",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "call_id",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The engine needs a person to allow or refuse a tool call.\n\nThe turn is paused until `permission_response` arrives with this\n`request_id`. A client that cannot prompt should answer `denied`\nrather than staying silent: silence holds the turn open.",
+          "properties": {
+            "allow_session": {
+              "description": "Whether \"allow for the session\" is an option.",
+              "type": "boolean"
+            },
+            "args": {
+              "description": "The tool's arguments, so the client can show what is being asked."
+            },
+            "reason": {
+              "description": "Why the permission engine asked instead of deciding.",
+              "type": "string"
+            },
+            "request_id": {
+              "description": "The id to answer with.",
+              "type": "string"
+            },
+            "tool": {
+              "description": "Tool name.",
+              "type": "string"
+            },
+            "type": {
+              "const": "permission_request",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "tool",
+            "args",
+            "reason",
+            "allow_session"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The answer to a `list_sessions` request.",
+          "properties": {
+            "resumable": {
+              "description": "Transcripts in the daemon's workspace that can be resumed.",
+              "items": {
+                "$ref": "#/$defs/ResumableSession"
+              },
+              "type": "array"
+            },
+            "sessions": {
+              "description": "Live sessions the daemon currently holds.",
+              "items": {
+                "$ref": "#/$defs/SessionInfo"
+              },
+              "type": "array"
+            },
+            "type": {
+              "const": "session_list",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "sessions",
+            "resumable"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Acknowledgement of a `resume_session` request: the freshly created\nsession, seeded with the transcript's conversation.",
+          "properties": {
+            "session_id": {
+              "description": "The id to attach to (auth with this `session_id`).",
+              "type": "string"
+            },
+            "transcript_id": {
+              "description": "The transcript the history was seeded from.",
+              "type": "string"
+            },
+            "type": {
+              "const": "session_resumed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "session_id",
+            "transcript_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "The engine is asking the person to choose or type an answer.\n\nProduced by the elicitation bus pump (the questions wait on the bus,\nthe same way permission prompts do); the client answers with an\n`elicitation_response` naming `request_id`.",
+          "properties": {
+            "questions": {
+              "description": "The questions to put to the person."
+            },
+            "request_id": {
+              "description": "The id to answer with.",
+              "type": "string"
+            },
+            "type": {
+              "const": "elicitation_request",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "questions"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "An advisory message from the engine (degradation warnings, and the like).",
+          "properties": {
+            "message": {
+              "description": "The message.",
+              "type": "string"
+            },
+            "type": {
+              "const": "notification",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "message"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A `permission_response` was delivered to the engine.\n\nDelivered, not obeyed: the engine is still deciding what the call\nbecomes. This frame says the answer reached the prompt it named, so a\nclient can tell a mis-addressed answer from an accepted one.",
+          "properties": {
+            "decision": {
+              "$ref": "#/$defs/PermissionDecision",
+              "description": "What was recorded."
+            },
+            "type": {
+              "const": "permission_recorded",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "decision"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Error response.",
+          "properties": {
+            "code": {
+              "type": "string"
+            },
+            "message": {
+              "type": "string"
+            },
+            "type": {
+              "const": "error",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "code",
+            "message"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "id": {
+          "description": "Correlates to the request ID.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "anyOf": [
+    {
+      "$ref": "#/$defs/WsAuth"
+    },
+    {
+      "$ref": "#/$defs/WsRequest"
+    },
+    {
+      "$ref": "#/$defs/WsResponse"
+    },
+    {
+      "$ref": "#/$defs/WsEvent"
+    }
+  ],
+  "description": "The four frames of a daemon connection, as the schema's root.\n\nExists only to be described: no code sends this type, because a daemon\nconnection is not one value of this union — it is a stream of them.\n`untagged` is what puts the four under one root `anyOf` while keeping each\nshape's own tag field (`type` on a request, `event` on an event) intact.",
+  "title": "DaemonWire"
+}

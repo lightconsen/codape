@@ -7,7 +7,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use codape_server::{DaemonServer, ServerConfig, WsEvent};
+use codape_server::{DAEMON_PROTOCOL_VERSION, DaemonServer, ServerConfig, WsEvent};
 
 /// A model that answers with fixed text, so the server's query path is
 /// exercised without a provider.
@@ -332,6 +332,7 @@ async fn websocket_auth_valid_token_creates_session() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -350,6 +351,7 @@ async fn websocket_auth_invalid_token_rejected() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -376,6 +378,7 @@ async fn websocket_auth_max_sessions_enforced() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     });
 
     server.authenticate("key1").unwrap();
@@ -395,6 +398,7 @@ async fn websocket_auth_raw_token_fallback() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -424,6 +428,7 @@ async fn structured_io_query_request_response() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server_with(config, Some("the scripted answer")).await;
     let mut ws = ws_connect(addr).await;
@@ -465,111 +470,7 @@ async fn structured_io_query_request_response() {
 /// assertion is about what the server actually sent, not about echoed text.
 #[tokio::test]
 async fn a_session_reuses_its_history_and_a_new_session_starts_clean() {
-    async fn ask(
-        ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
-        id: &str,
-        content: &str,
-    ) -> String {
-        ws_send_json(
-            ws,
-            &serde_json::json!({"id": id, "type": "query", "content": content}),
-        )
-        .await;
-        let mut answer = String::new();
-        loop {
-            let text = ws_recv_text(ws).await;
-            let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
-            match frame.get("type").and_then(|value| value.as_str()) {
-                Some("stream_chunk") => {
-                    answer.push_str(frame.get("chunk").and_then(|v| v.as_str()).unwrap_or(""));
-                }
-                Some("query_done") => break,
-                other => panic!("unexpected frame: {other:?} ({text})"),
-            }
-        }
-        answer
-    }
-
-    struct HistoryEcho;
-
-    #[async_trait::async_trait]
-    impl codape_core::api_client::ApiClient for HistoryEcho {
-        fn clone_box(&self) -> Box<dyn codape_core::api_client::ApiClient> {
-            Box::new(Self)
-        }
-
-        async fn create_message(
-            &self,
-            _system: &str,
-            messages: &[serde_json::Value],
-            _model: &codape_core::types::ModelId,
-            _max_tokens: u32,
-            _tools: &[codape_core::tool_executor::ToolInfo],
-        ) -> Result<codape_core::api_client::ApiResponse, codape_core::api_client::ApiError>
-        {
-            Ok(codape_core::api_client::ApiResponse {
-                content: format!("history={}", messages.len()),
-                tool_calls: Vec::new(),
-                thinking: None,
-                usage: codape_core::types::UsageSummary::default(),
-                stop_reason: "end_turn".into(),
-                server_blocks: Vec::new(),
-            })
-        }
-
-        async fn create_message_streaming(
-            &self,
-            system: &str,
-            messages: &[serde_json::Value],
-            model: &codape_core::types::ModelId,
-            max_tokens: u32,
-            tools: &[codape_core::tool_executor::ToolInfo],
-        ) -> std::pin::Pin<
-            Box<dyn futures::Stream<Item = codape_core::api_client::StreamEvent> + Send + 'static>,
-        > {
-            let response = self
-                .create_message(system, messages, model, max_tokens, tools)
-                .await
-                .expect("history echo answers");
-            Box::pin(futures::stream::iter(vec![
-                codape_core::api_client::StreamEvent::TextDelta(response.content),
-                codape_core::api_client::StreamEvent::StopReason(response.stop_reason),
-                codape_core::api_client::StreamEvent::StreamEnd,
-            ]))
-        }
-    }
-
-    let config = ServerConfig {
-        valid_keys: vec!["key".into()],
-        idle_timeout: Duration::from_secs(3600),
-        max_sessions: 10,
-        rate_limit_per_minute: 100,
-        health_port: None,
-        persist_path: None,
-        allow_anonymous: false,
-    };
-    let factory: codape_session::engine_factory::EngineFactory = std::sync::Arc::new(|| {
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let mut engine = codape_core::engine::QueryEngine::new(
-            Box::new(HistoryEcho),
-            codape_core::types::ModelId::sonnet(),
-            codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
-            codape_core::permission_engine::PermissionEngine::new(
-                codape_core::permissions::PermissionChecker::new(
-                    codape_core::permissions::PermissionMode::BypassPermissions,
-                ),
-            ),
-            tx,
-        );
-        engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
-        codape_session::engine_factory::SessionEngineParts {
-            engine,
-            events: rx,
-            confirmations: None,
-            elicitation: None,
-        }
-    });
-    let addr = start_server_with_factory(config, factory).await;
+    let addr = start_server_with_factory(daemon_config(&["key"]), history_echo_factory()).await;
 
     let mut first = ws_connect(addr).await;
     let _sid = ws_auth(&mut first, "key").await;
@@ -609,6 +510,7 @@ async fn a_disconnect_stops_the_query_that_was_running() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let (addr, handles) =
         start_server_recording_handles(config, "a slow answer", Duration::from_secs(30)).await;
@@ -667,6 +569,7 @@ async fn the_session_store_never_holds_the_key() {
         health_port: None,
         persist_path: Some(db.clone()),
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -703,6 +606,7 @@ async fn a_quiet_connection_does_not_block_the_next_one() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
 
@@ -733,6 +637,7 @@ async fn a_query_without_an_engine_is_refused_rather_than_echoed() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -767,6 +672,7 @@ async fn structured_io_ping_pong() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -791,6 +697,7 @@ async fn structured_io_interrupt_returns_done() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -815,6 +722,7 @@ async fn structured_io_invalid_json_error_response() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -846,6 +754,7 @@ async fn structured_io_rate_limit_event() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server(config).await;
     let mut ws = ws_connect(addr).await;
@@ -911,6 +820,7 @@ async fn idle_cleanup_removes_inactive_session() {
         health_port: None,
         persist_path: None,
         allow_anonymous: true,
+        workspace: None,
     });
 
     let id = server.authenticate("any-token").unwrap();
@@ -934,6 +844,7 @@ async fn idle_cleanup_activity_resets_timer() {
         health_port: None,
         persist_path: None,
         allow_anonymous: true,
+        workspace: None,
     });
 
     let id = server.authenticate("tok").unwrap();
@@ -963,6 +874,7 @@ async fn session_listing_active_sessions() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     });
 
     server.authenticate("k1").unwrap();
@@ -982,6 +894,7 @@ async fn session_listing_after_disconnect() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     });
 
     let id1 = server.authenticate("k1").unwrap();
@@ -1004,6 +917,7 @@ async fn session_listing_count_atomic() {
         health_port: None,
         persist_path: None,
         allow_anonymous: true,
+        workspace: None,
     });
 
     assert_eq!(server.session_count(), 0);
@@ -1059,6 +973,7 @@ fn command_test_config() -> ServerConfig {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     }
 }
 
@@ -1149,6 +1064,7 @@ async fn full_websocket_lifecycle_auth_query_disconnect() {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server_with(config, Some("lifecycle answer")).await;
     let mut ws = ws_connect(addr).await;
@@ -1342,6 +1258,7 @@ async fn start_server_with_prompts() -> (SocketAddr, std::sync::Arc<std::sync::M
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     let addr = start_server_with_factory(config, factory).await;
     (addr, executed)
@@ -1606,6 +1523,7 @@ async fn start_server_with_elicitation() -> SocketAddr {
         health_port: None,
         persist_path: None,
         allow_anonymous: false,
+        workspace: None,
     };
     start_server_with_factory(config, factory).await
 }
@@ -1714,4 +1632,457 @@ async fn a_cancelled_elicitation_ends_the_turn() {
         saw_done,
         "a cancelled elicitation must still close the turn"
     );
+}
+
+// ═══════════════════════════════════════════════════════════════════════════
+//  13.6 Daemon versioning, reattach, list and resume
+// ═══════════════════════════════════════════════════════════════════════════
+
+/// A server config with the given keys and everything else at its default.
+fn daemon_config(keys: &[&str]) -> ServerConfig {
+    ServerConfig {
+        valid_keys: keys.iter().map(|key| (*key).to_string()).collect(),
+        idle_timeout: Duration::from_secs(3600),
+        max_sessions: 10,
+        rate_limit_per_minute: 100,
+        health_port: None,
+        persist_path: None,
+        allow_anonymous: false,
+        workspace: None,
+    }
+}
+
+/// Ask one query and collect the streamed answer until the turn closes.
+async fn ask(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    id: &str,
+    content: &str,
+) -> String {
+    ws_send_json(
+        ws,
+        &serde_json::json!({"id": id, "type": "query", "content": content}),
+    )
+    .await;
+    let mut answer = String::new();
+    loop {
+        let text = ws_recv_text(ws).await;
+        let frame: serde_json::Value = serde_json::from_str(&text).unwrap();
+        match frame.get("type").and_then(|value| value.as_str()) {
+            Some("stream_chunk") => {
+                answer.push_str(frame.get("chunk").and_then(|v| v.as_str()).unwrap_or(""));
+            }
+            Some("query_done") => break,
+            other => panic!("unexpected frame: {other:?} ({text})"),
+        }
+    }
+    answer
+}
+
+/// A model that answers with the length of the conversation it was shown.
+///
+/// The number is what proves a session carried its history across a
+/// reconnection, or picked it up from a transcript: a model that only echoed
+/// would answer the same either way.
+struct HistoryEcho;
+
+#[async_trait::async_trait]
+impl codape_core::api_client::ApiClient for HistoryEcho {
+    fn clone_box(&self) -> Box<dyn codape_core::api_client::ApiClient> {
+        Box::new(Self)
+    }
+
+    async fn create_message(
+        &self,
+        _system: &str,
+        messages: &[serde_json::Value],
+        _model: &codape_core::types::ModelId,
+        _max_tokens: u32,
+        _tools: &[codape_core::tool_executor::ToolInfo],
+    ) -> Result<codape_core::api_client::ApiResponse, codape_core::api_client::ApiError> {
+        Ok(codape_core::api_client::ApiResponse {
+            content: format!("history={}", messages.len()),
+            tool_calls: Vec::new(),
+            thinking: None,
+            usage: codape_core::types::UsageSummary::default(),
+            stop_reason: "end_turn".into(),
+            server_blocks: Vec::new(),
+        })
+    }
+
+    async fn create_message_streaming(
+        &self,
+        system: &str,
+        messages: &[serde_json::Value],
+        model: &codape_core::types::ModelId,
+        max_tokens: u32,
+        tools: &[codape_core::tool_executor::ToolInfo],
+    ) -> std::pin::Pin<
+        Box<dyn futures::Stream<Item = codape_core::api_client::StreamEvent> + Send + 'static>,
+    > {
+        let response = self
+            .create_message(system, messages, model, max_tokens, tools)
+            .await
+            .expect("history echo answers");
+        Box::pin(futures::stream::iter(vec![
+            codape_core::api_client::StreamEvent::TextDelta(response.content),
+            codape_core::api_client::StreamEvent::StopReason(response.stop_reason),
+            codape_core::api_client::StreamEvent::StreamEnd,
+        ]))
+    }
+}
+
+/// An engine factory whose model reports how long the conversation is.
+fn history_echo_factory() -> codape_session::engine_factory::EngineFactory {
+    std::sync::Arc::new(|| {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut engine = codape_core::engine::QueryEngine::new(
+            Box::new(HistoryEcho),
+            codape_core::types::ModelId::sonnet(),
+            codape_core::state::SessionState::new(std::path::PathBuf::from("/tmp")),
+            codape_core::permission_engine::PermissionEngine::new(
+                codape_core::permissions::PermissionChecker::new(
+                    codape_core::permissions::PermissionMode::BypassPermissions,
+                ),
+            ),
+            tx,
+        );
+        engine.set_tool_executor(Box::new(codape_core::tool_executor::NoOpToolExecutor));
+        codape_session::engine_factory::SessionEngineParts {
+            engine,
+            events: rx,
+            confirmations: None,
+            elicitation: None,
+        }
+    })
+}
+
+/// Authenticate with a full auth frame and return the ack.
+///
+/// The ack arrives before `session_ready`; both are consumed so the caller's
+/// next read is a response frame.
+async fn ws_auth_frame(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    frame: &serde_json::Value,
+) -> serde_json::Value {
+    ws_send_json(ws, frame).await;
+    let ack: serde_json::Value = serde_json::from_str(&ws_recv_text(ws).await).unwrap();
+    let ready: serde_json::Value = serde_json::from_str(&ws_recv_text(ws).await).unwrap();
+    assert_eq!(ready["event"], "session_ready", "{ready}");
+    ack
+}
+
+/// Read frames until one has the given `type`, and return it.
+async fn ws_read_until(
+    ws: &mut tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>,
+    kind: &str,
+) -> serde_json::Value {
+    loop {
+        let frame: serde_json::Value = serde_json::from_str(&ws_recv_text(ws).await).unwrap();
+        if frame.get("type").and_then(|v| v.as_str()) == Some(kind) {
+            return frame;
+        }
+    }
+}
+
+/// Write a transcript the way a session would, under `workspace`.
+fn write_transcript(workspace: &std::path::Path, id: &str, lines: &[&str]) {
+    let store = codape_memory::transcript::TranscriptStore::new(
+        codape_session::session_resume::transcript_dir(&workspace.to_string_lossy()),
+    );
+    for line in lines {
+        let message = if let Some(rest) = line.strip_prefix("user: ") {
+            codape_core::types::Message::user(rest)
+        } else if let Some(rest) = line.strip_prefix("assistant: ") {
+            codape_core::types::Message::assistant(rest)
+        } else {
+            panic!("transcript lines are prefixed `user: ` or `assistant: `")
+        };
+        store
+            .append(id, &message)
+            .expect("the transcript is written");
+    }
+}
+
+/// The ack names the protocol in force, so a client learns what it is speaking
+/// before it sends a request it would otherwise guess at.
+#[tokio::test]
+async fn the_auth_ack_names_the_protocol_in_force() {
+    let addr = start_server(daemon_config(&["key"])).await;
+    let mut ws = ws_connect(addr).await;
+    let ack = ws_auth_frame(&mut ws, &serde_json::json!({"token": "key", "version": 1})).await;
+    assert_eq!(ack["protocol_version"], DAEMON_PROTOCOL_VERSION);
+    assert!(
+        ack["session_id"]
+            .as_str()
+            .unwrap_or_default()
+            .starts_with("sess_")
+    );
+}
+
+/// A client too new for the server is not refused: the server answers with the
+/// version it does speak, and the client decides what it can do with that.
+#[tokio::test]
+async fn an_unknown_version_falls_back_to_the_servers_own() {
+    let addr = start_server(daemon_config(&["key"])).await;
+    let mut ws = ws_connect(addr).await;
+    let ack = ws_auth_frame(&mut ws, &serde_json::json!({"token": "key", "version": 99})).await;
+    assert_eq!(
+        ack["protocol_version"], DAEMON_PROTOCOL_VERSION,
+        "an unsupported version negotiates down rather than erroring"
+    );
+}
+
+/// A client written before versioning sends `{token}` alone (or a bare token
+/// string) and still gets a session — and now learns the version too.
+#[tokio::test]
+async fn a_pre_versioning_client_still_connects() {
+    let addr = start_server(daemon_config(&["key"])).await;
+    let mut ws = ws_connect(addr).await;
+    let ack = ws_auth_frame(&mut ws, &serde_json::json!({"token": "key"})).await;
+    assert_eq!(ack["protocol_version"], DAEMON_PROTOCOL_VERSION);
+
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut raw = ws_connect(addr).await;
+    raw.send(Message::Text("key".into())).await.unwrap();
+    let text = ws_recv_text(&mut raw).await;
+    let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert!(
+        parsed["session_id"].as_str().unwrap().starts_with("sess_"),
+        "a raw token still authenticates: {text}"
+    );
+    assert_eq!(parsed["protocol_version"], DAEMON_PROTOCOL_VERSION);
+}
+
+/// A dropped connection costs the client its socket, not its conversation: the
+/// session survives detached and the same id takes it up again, history and all.
+#[tokio::test]
+async fn a_dropped_connection_reattaches_to_its_session() {
+    let addr = start_server_with_factory(daemon_config(&["key"]), history_echo_factory()).await;
+
+    let mut first = ws_connect(addr).await;
+    let sid = ws_auth(&mut first, "key").await;
+    assert_eq!(
+        ask(&mut first, "q1", "remember pineapple").await,
+        "history=1"
+    );
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut second = ws_connect(addr).await;
+    let ack = ws_auth_frame(
+        &mut second,
+        &serde_json::json!({"token": "key", "session_id": sid}),
+    )
+    .await;
+    assert_eq!(ack["session_id"], sid, "the same session, not a new one");
+    assert_eq!(
+        ask(&mut second, "q2", "what fruit?").await,
+        "history=3",
+        "the reattached session carried the first exchange"
+    );
+}
+
+/// One connection per session: a second client cannot share a session that is
+/// already live, because two viewers of one engine would each see half of it.
+#[tokio::test]
+async fn a_live_session_refuses_a_second_client() {
+    let addr = start_server(daemon_config(&["key"])).await;
+    let mut holder = ws_connect(addr).await;
+    let sid = ws_auth(&mut holder, "key").await;
+
+    let mut second = ws_connect(addr).await;
+    ws_send_json(
+        &mut second,
+        &serde_json::json!({"token": "key", "session_id": sid}),
+    )
+    .await;
+    let text = ws_recv_text(&mut second).await;
+    assert!(text.contains("session busy"), "expected busy, got {text}");
+}
+
+/// A session id is not a credential: another key's auth frame does not land in
+/// someone else's conversation. It starts a fresh session instead, which is what
+/// a stale cached id does too.
+#[tokio::test]
+async fn another_key_cannot_take_over_a_session() {
+    let addr =
+        start_server_with_factory(daemon_config(&["alpha", "beta"]), history_echo_factory()).await;
+
+    let mut first = ws_connect(addr).await;
+    let sid = ws_auth(&mut first, "alpha").await;
+    assert_eq!(
+        ask(&mut first, "q1", "remember pineapple").await,
+        "history=1"
+    );
+    drop(first);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+
+    let mut thief = ws_connect(addr).await;
+    let ack = ws_auth_frame(
+        &mut thief,
+        &serde_json::json!({"token": "beta", "session_id": sid}),
+    )
+    .await;
+    let stolen = ack["session_id"].as_str().unwrap();
+    assert_ne!(
+        stolen, sid,
+        "another key must not be attached to that session"
+    );
+    assert_eq!(
+        ask(&mut thief, "q1", "what fruit?").await,
+        "history=1",
+        "the new session starts clean"
+    );
+}
+
+/// `list_sessions` answers both questions a reconnecting surface has: which of
+/// my sessions are still live, and which conversations can be resumed.
+#[tokio::test]
+async fn list_sessions_names_live_sessions_and_resumable_transcripts() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    write_transcript(
+        workspace.path(),
+        "transcript_1",
+        &["user: remember the plum", "assistant: noted"],
+    );
+    let config = ServerConfig {
+        workspace: Some(workspace.path().to_path_buf()),
+        ..daemon_config(&["key"])
+    };
+    let addr = start_server(config).await;
+
+    let mut ws = ws_connect(addr).await;
+    let sid = ws_auth(&mut ws, "key").await;
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "l1", "type": "list_sessions"}),
+    )
+    .await;
+    let list = ws_read_until(&mut ws, "session_list").await;
+
+    let live = list["sessions"].as_array().expect("a session list");
+    let mine = live
+        .iter()
+        .find(|entry| entry["id"] == sid)
+        .expect("the caller's own session is listed");
+    assert_eq!(mine["attached"], true, "this connection holds it");
+    assert_eq!(mine["role"], "remote");
+
+    let resumable = list["resumable"].as_array().expect("a resumable list");
+    let found = resumable
+        .iter()
+        .find(|entry| entry["id"] == "transcript_1")
+        .unwrap_or_else(|| panic!("the transcript is resumable: {list}"));
+    assert!(found["age_secs"].is_number(), "{found}");
+}
+
+/// Without a workspace there is nothing to resume, and the daemon says so
+/// rather than offering the directory it happens to have been started in.
+#[tokio::test]
+async fn list_sessions_without_a_workspace_offers_nothing_to_resume() {
+    let addr = start_server(daemon_config(&["key"])).await;
+    let mut ws = ws_connect(addr).await;
+    ws_auth(&mut ws, "key").await;
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "l1", "type": "list_sessions"}),
+    )
+    .await;
+    let list = ws_read_until(&mut ws, "session_list").await;
+    assert_eq!(
+        list["resumable"].as_array().expect("a list").len(),
+        0,
+        "no workspace, no transcripts"
+    );
+}
+
+/// `resume_session` turns a transcript into a live session: the answer names the
+/// id to attach to, and the first query on it carries the transcript's history.
+#[tokio::test]
+async fn resume_session_starts_a_session_from_a_transcript() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    write_transcript(
+        workspace.path(),
+        "transcript_1",
+        &["user: remember the plum", "assistant: noted"],
+    );
+    let config = ServerConfig {
+        workspace: Some(workspace.path().to_path_buf()),
+        ..daemon_config(&["key"])
+    };
+    let addr = start_server_with_factory(config, history_echo_factory()).await;
+
+    let mut ws = ws_connect(addr).await;
+    let sid = ws_auth(&mut ws, "key").await;
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "r1", "type": "resume_session", "transcript_id": "transcript_1"}),
+    )
+    .await;
+    let resumed = ws_read_until(&mut ws, "session_resumed").await;
+    assert_eq!(resumed["transcript_id"], "transcript_1");
+    let new_id = resumed["session_id"].as_str().expect("a new session id");
+    assert_ne!(
+        new_id, sid,
+        "a resume starts a session, it does not hijack one"
+    );
+
+    // The resumed session is detached until its own client attaches.
+    drop(ws);
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    let mut client = ws_connect(addr).await;
+    let ack = ws_auth_frame(
+        &mut client,
+        &serde_json::json!({"token": "key", "session_id": new_id}),
+    )
+    .await;
+    assert_eq!(ack["session_id"], new_id);
+    assert_eq!(
+        ask(&mut client, "q1", "what fruit?").await,
+        "history=3",
+        "the transcript came with the session"
+    );
+}
+
+/// A transcript id is a filename. `../` must not walk out of the workspace.
+#[tokio::test]
+async fn resume_session_refuses_an_unsafe_transcript_id() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config = ServerConfig {
+        workspace: Some(workspace.path().to_path_buf()),
+        ..daemon_config(&["key"])
+    };
+    let addr = start_server_with_factory(config, history_echo_factory()).await;
+
+    let mut ws = ws_connect(addr).await;
+    ws_auth(&mut ws, "key").await;
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "r1", "type": "resume_session", "transcript_id": "../../etc/passwd"}),
+    )
+    .await;
+    let error = ws_read_until(&mut ws, "error").await;
+    assert_eq!(error["code"], "invalid_session_id", "{error}");
+}
+
+/// A transcript that is not there is an answer, not a hang.
+#[tokio::test]
+async fn resume_session_reports_a_transcript_that_is_not_there() {
+    let workspace = tempfile::tempdir().expect("workspace");
+    let config = ServerConfig {
+        workspace: Some(workspace.path().to_path_buf()),
+        ..daemon_config(&["key"])
+    };
+    let addr = start_server_with_factory(config, history_echo_factory()).await;
+
+    let mut ws = ws_connect(addr).await;
+    ws_auth(&mut ws, "key").await;
+    ws_send_json(
+        &mut ws,
+        &serde_json::json!({"id": "r1", "type": "resume_session", "transcript_id": "nope"}),
+    )
+    .await;
+    let error = ws_read_until(&mut ws, "error").await;
+    assert_eq!(error["code"], "not_resumable", "{error}");
 }

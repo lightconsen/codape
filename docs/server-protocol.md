@@ -6,8 +6,71 @@ Codape daemon server communicates over WebSocket using a structured JSON protoco
 
 1. Connect to `ws://host:port` (or `wss://` when TLS is enabled).
 2. First message must be authentication: `{"token": "your-api-key"}`.
-3. Server responds with `{"session_id": "sess_N"}` or `{"error": "..."}`.
-4. After authentication, server sends an `event: "session_ready"` message.
+3. The server answers with `{"session_id": "sess_N", "protocol_version": 1}`, or
+   `{"error": "..."}`.
+4. After the ack, the server sends an `event: "session_ready"` message.
+
+The auth frame takes three optional fields beyond the token, and a client
+written before any of them existed still gets exactly what it got then:
+
+```json
+{"token": "key", "role": "bridge", "session_id": "sess_4", "version": 1}
+```
+
+- A first message that is not JSON at all is read as a raw token.
+- `session_id` asks to **reattach** to a live session instead of being issued a
+  new one — see *Sessions outlive connections*.
+- `version` declares the protocol the client speaks. The server answers with the
+  version actually in force, so a client learns what it is on before it sends a
+  request it would otherwise have to guess at.
+
+### Versioning
+
+`protocol_version` is the daemon's own number, independent of the stream-json
+`protocol_version` in [agent-protocol.md](agent-protocol.md): the two surfaces
+change for different reasons. It is bumped only for a change an attached client
+cannot ignore — a removed or retyped field, a changed meaning of a `type`, or a
+new frame the client must *answer*. Adding an optional field, or a response kind
+a tolerant reader skips, does not bump it.
+
+Negotiation is MCP-style: the server honors a version it supports and otherwise
+answers with its own. A client too new for the server is served, not refused —
+it is told which version is in force and decides what it can do with that. A
+server that answers `1` to a client that asked for `2` is a server that does not
+implement the `2` frames, which is why the ack, not the request, is the fact a
+client branches on.
+
+The same number is recorded in the daemon state file
+(`~/.codape/daemon.pid`, JSON, mode `0600`) as `version`, so a local client can
+choose its framing before it opens a socket. A state file without the field
+predates versioning: treat that as *unknown*, not as version 1 — a daemon from
+before this field has no `list_sessions`, and a client that assumed would wait
+for a reply that never arrives.
+
+### Sessions outlive connections
+
+A session belongs to the daemon, not to the socket that opened it. When a
+connection drops, the session is **detached**: its conversation and engine stay
+until the idle sweep ends it, and a running query is interrupted (nothing is
+left watching its frames). A reconnect authenticates with the id it had:
+
+```json
+{"token": "key", "session_id": "sess_4"}
+```
+
+Three outcomes, and only three:
+
+| Result | When |
+|---|---|
+| the ack names the same `session_id` | the session is live and detached, and the token is the one that opened it |
+| `{"error": "session busy"}` | another client holds it — v1 serves one connection per session, because two viewers of one engine each see half of it |
+| the ack names a **new** id | the id is gone, or the token is not the one that opened it |
+
+The last row is deliberate: a client's cached id from a session the sweep already
+took must not wedge its reconnect, so an unknown id starts fresh rather than
+erroring. A session id is not a credential — a client holding a different valid
+key is told the same "unknown" as one that guessed — and a reconnect never widens
+the role the session opened with.
 
 ### Session role
 
@@ -62,6 +125,20 @@ to run.
 The server enforces the whitelist; it does not run the command. Execution
 belongs to the session's own tool executor, which the daemon does not own.
 
+### List Sessions
+```json
+{"id": "l1", "type": "list_sessions"}
+```
+
+### Resume Session
+```json
+{"id": "r1", "type": "resume_session", "transcript_id": "2f1c..."}
+```
+
+`transcript_id` must be one `list_sessions` reported: it is checked as a path
+segment before anything is read, and it is read only from the daemon's own
+workspace.
+
 ### Permission Response
 
 ```json
@@ -82,12 +159,19 @@ under that id.
 ### Elicitation Response
 
 ```json
-{"id": "elic_3", "type": "elicitation_response", "response": "staging"}
+{"id": "elic_3", "type": "elicitation_response",
+ "selected": ["staging"], "other_text": null, "cancel": false}
 ```
 
-Answers an `elicitation_request` the same way. A served session installs no
-elicitation handler — the engine cancels the question rather than reading the
-daemon's stdin — so this request currently always answers `unsupported`.
+Answers the `elicitation_request` whose `request_id` is `elic_3` — again, **the
+request's own `id` is the request id it answers**. `selected` carries the option
+labels the person chose (one per question `header`, in `questions`); `other_text`
+is what they typed instead. `cancel: true` declines, and the turn proceeds with
+the question unanswered — a question nobody answered is not a refusal.
+
+A session started by the daemon does install an elicitation handler, so the
+engine's questions reach the client. A session with no elicitation channel (the
+engine never asks it anything) answers `no_pending_request`.
 
 ## Server → Client Responses
 
@@ -135,14 +219,19 @@ The `id` is the query the prompt belongs to; `request_id` is what a
 decision: a session with a confirmation channel never reaches the
 scheduler's `Ask` branch, so this frame is the only source of prompts.
 
-### Elicitation Request / Notification
+### Elicitation Request
 ```json
-{"id": "req_1", "type": "elicitation_request", "request_id": "elic_3", "message": "Which environment?"}
-{"type": "notification", "message": "Context compaction moved 12 messages out of the window"}
+{"id": "req_1", "type": "elicitation_request", "request_id": "elic_3",
+ "questions": [{"question": "Which environment?", "header": "env",
+                "options": [{"label": "staging", "description": ""}],
+                "multi_select": false}]}
 ```
 
-`elicitation_request` is not produced yet (see *Elicitation Response*).
-`notification` is advisory and carries no `id`.
+The turn is paused until `elicitation_response` arrives with `request_id`.
+`questions` is the same shape the stream-json control channel carries; a client
+that speaks both can render one component. `notification` is advisory and carries
+no `id` — the recorded answers are confirmed this way rather than with a frame of
+their own.
 
 ### Permission Recorded
 ```json
@@ -161,6 +250,29 @@ only that the engine heard the decision.
 ```json
 {"id": "req_4", "type": "command_resolved", "command": "ls -la", "description": "allowed by the command whitelist"}
 ```
+
+### Session List
+```json
+{"id": "l1", "type": "session_list",
+ "sessions": [{"id": "sess_4", "attached": true, "role": "remote"}],
+ "resumable": [{"id": "2f1c...", "title": "Fix the flaky test", "age_secs": 340}]}
+```
+
+`sessions` are the live ones the daemon holds, each with whether a client
+currently holds its connection slot — that is what a surface needs to decide
+between reattaching and resuming. `resumable` are transcripts in the daemon's
+workspace that `resume_session` accepts, newest first. A daemon started without a
+workspace (the `serve` subcommand always has one: the directory it was started
+in) reports an empty `resumable`.
+
+### Session Resumed
+```json
+{"id": "r1", "type": "session_resumed", "session_id": "sess_9", "transcript_id": "2f1c..."}
+```
+
+The transcript became a new session. It starts **detached**, so the client that
+asked for it attaches with that `session_id` on a fresh connection; its first
+query carries the transcript's conversation.
 
 ### Error
 ```json
@@ -186,6 +298,10 @@ Events are unsolicited messages (not correlated to a request):
 {"event": "session_closed", "reason": "idle timeout"}
 ```
 
+Defined but not emitted in v1: the idle sweep ends sessions from the daemon's
+side, and a client learns a session is gone when its id no longer attaches, not
+from a frame.
+
 ### Idle Warning
 ```json
 {"event": "idle_warning", "message": "Session will expire in 60s"}
@@ -205,8 +321,45 @@ Events are unsolicited messages (not correlated to a request):
 | `query_failed` | The engine could not finish the query |
 | `empty_command` | A `command` request with nothing in `line` |
 | `command_not_allowed` | The command is not on the session role's whitelist |
-| `no_pending_request` | A `permission_response` that names no prompt waiting — no confirmation channel, or the wrong id |
-| `unsupported` | The request kind is understood but this session cannot serve it (`elicitation_response`) |
+| `no_pending_request` | A `permission_response` or `elicitation_response` that names nothing waiting — no channel, or the wrong id |
+| `invalid_session_id` | A `resume_session` whose `transcript_id` is not a safe path segment |
+| `no_workspace` | `resume_session` on a daemon started without a workspace |
+| `not_resumable` | No transcript with that id in the daemon's workspace |
+| `no_session` | The requesting session is gone |
+
+Authentication failures are not error frames: the server sends
+`{"error": "..."}` and closes the connection. `invalid API key`, `empty API key`,
+`max sessions reached` and `session busy` arrive that way.
+
+## Schema and its guard
+
+[`schemas/daemon-ws-v1.json`](../schemas/daemon-ws-v1.json) is a JSON Schema
+(2020-12) for the four frames of a connection, generated from the wire types:
+
+```sh
+cargo run -p codape-server --bin codape-daemon-schema > schemas/daemon-ws-v1.json
+```
+
+It is never hand-edited. `cargo test -p codape-server --lib` compares it byte for
+byte against the code, and CI's *Protocol schema* job
+(`scripts/check-protocol-schema.py`) regenerates both committed schemas. When the
+guard fires, regenerate and review the diff: an additive field is a normal diff,
+anything a tolerant reader cannot skip is a version bump and belongs with a
+section in this file.
+
+## Discovery
+
+`codape serve` records where it is, so a local surface does not have to be told
+the port (which `--port 0` chooses at bind time):
+
+```sh
+codape serve-status        # PID, address, and the protocol version in force
+```
+
+The file behind that is `~/.codape/daemon.pid` — JSON with `pid`, `address`,
+`token` (only when the daemon minted one for loopback use) and `version`, created
+mode `0600` because it can hold a credential. An editor reads the same fields.
+
 
 ## Health Endpoint
 
@@ -228,6 +381,8 @@ interface WsRequest {
   id: string;
   type:
     | "query"
+    | "list_sessions"
+    | "resume_session"
     | "interrupt"
     | "ping"
     | "command"
@@ -235,19 +390,33 @@ interface WsRequest {
     | "elicitation_response";
   content?: string;
   line?: string;
+  transcript_id?: string;
   decision?: "approved" | "approve_session" | "denied";
+  selected?: string[];
+  other_text?: string | null;
+  cancel?: boolean;
   response?: string;
 }
 
 interface WsAuth {
   token: string;
   role?: "remote" | "bridge";
+  session_id?: string;
+  version?: number;
+}
+
+/** The auth ack: the session this connection is on, and the wire in force. */
+interface WsAuthAck {
+  session_id: string;
+  protocol_version: number;
 }
 
 interface WsResponse {
   id: string;
   type:
     | "query_ok"
+    | "session_list"
+    | "session_resumed"
     | "stream_chunk"
     | "query_done"
     | "tool_call_start"
@@ -267,6 +436,11 @@ interface WsResponse {
   summary?: string;
   result?: { tool_call_id: string; output: string; is_error: boolean };
   request_id?: string;
+  questions?: { question: string; header: string; options: { label: string; description: string }[]; multi_select: boolean }[];
+  sessions?: { id: string; attached: boolean; role: "remote" | "bridge" }[];
+  resumable?: { id: string; title?: string | null; age_secs: number }[];
+  transcript_id?: string;
+  protocol_version?: number;
   tool?: string;
   args?: unknown;
   allow_session?: boolean;
@@ -294,10 +468,10 @@ import websockets
 
 async def main():
     async with websockets.connect("ws://localhost:8080") as ws:
-        # Authenticate
-        await ws.send(json.dumps({"token": "my-api-key"}))
+        # Authenticate; the ack names the session and the protocol in force.
+        await ws.send(json.dumps({"token": "my-api-key", "version": 1}))
         resp = json.loads(await ws.recv())
-        print(f"Session: {resp}")
+        print(f"Session: {resp['session_id']} (protocol {resp['protocol_version']})")
 
         # Wait for session_ready
         ready = json.loads(await ws.recv())

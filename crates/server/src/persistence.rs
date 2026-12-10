@@ -197,6 +197,7 @@ pub fn restore_session(ps: &PersistedSession) -> super::Session {
         created_at: now,
         last_activity: now,
         authenticated: true,
+        attached: false,
     }
 }
 
@@ -270,6 +271,7 @@ mod tests {
             created_at: Instant::now(),
             last_activity: Instant::now(),
             authenticated: true,
+            attached: true,
         };
 
         let persisted = persist_session(&sess, store.fingerprint(&sess.auth_token));
