@@ -333,6 +333,73 @@ bug #179 fixed.
 `freecad`'s first attempt was lost to a full disk (`ENOSPC` truncated its
 `result.json`); the docker image cache was pruned and the task re-run clean.
 
+## Near-miss batch A2 and its Claude pair arms (2026-12-10)
+
+Four of the campaign's failures were *one test* short of passing, which under
+Terminal-Bench's all-or-nothing scoring is indistinguishable from a total failure
+— so the batch was built from them, on the two-vCPU host, restricted to tasks whose
+declared resource needs fit it: `production-planning`, `glycan-ms2-elucidation`,
+`vpp-loss-divergence`, `ctr-optimization`, `roy-polymorph-cn`, `coq-block-bound`
+(codape arm `2026-12-10__08-18-37`).
+
+| task | result | tests | failing check |
+|---|---|---|---|
+| `production-planning` | **reward 1.0** | 20/20 | — |
+| `glycan-ms2-elucidation` | `success`, reward 0 | 11/12 | `test_full_output_matches_golden_solution` |
+| `vpp-loss-divergence` | `success`, reward 0 | 4/5 | `test_losses_match_reference` (367 turns) |
+| `roy-polymorph-cn` | `success`, reward 0 | 2/3 | `test_values_accuracy` |
+| `coq-block-bound` | `error_no_output`, reward 0 | 2/3 | `test_axiom_whitelist` |
+| `ctr-optimization` | **unmeasured** | — | killed after 3.7 h at 0.11 % CPU |
+
+One of six passed outright. The other four graded results are all the same shape:
+the agent did the work and missed one assertion, which is the population a
+harness improvement moves fastest through.
+
+`ctr-optimization` was stopped by hand and is recorded as *unmeasured*, not as a
+loss: its containers sat at 0.11 % CPU with two `collect.py` processes asleep for
+the whole 3.7 h, and the previous sweep had already returned no result for it. A
+trial that never reaches a verdict is a statement about the host, not about the
+agent, and counting it as a failure would have depressed both arms of every
+comparison built on this batch.
+
+### The two pair arms, and what they decide
+
+`coq-block-bound` and `photonic-waveguide-routing` are the two tasks whose codape
+runs ended at a reasoning wall. Both were re-run under Claude Code against the
+**same gateway and the same model** (`z-ai/glm-5.3-flash`, OpenRouter, key from the
+same file; job `2026-12-10__15-04-53`), which is the only experiment that
+separates "our harness" from "this model":
+
+| task | codape arm | Claude arm | verdict |
+|---|---|---|---|
+| `coq-block-bound` | reward 0, 2/3, `error_no_output`, 6 steps, **95,865** completion tokens, ends on an empty agent message | **reward 1.0, 4/4** (incl. `test_axiom_whitelist`, `test_no_admit_in_source`), **355,743** thinking tokens | **harness** |
+| `photonic-waveguide-routing` | reward 0, 12/14, `error_no_output` after a 100,270-char reasoning wall | reward 0, 12/14, `OutputTokenExceededError`, both failures `routing_result_1.json not found` | **model/gateway** |
+
+The `coq-block-bound` pair is the actionable one, and it inverts the obvious guess.
+The model can finish this proof on this gateway — Claude Code did, with 3.7× the
+reasoning budget spent. Codape's run stopped after six steps with an empty final
+message, so what failed is not the ceiling but **what our loop does when it hits a
+wall**: it reports `error_no_output` and closes the turn instead of continuing
+under a refreshed budget. That is the same defect family the campaign already
+tracked on `html-js-filter` and `wal` (stall/truncation continuation), now with a
+paired control that passed on the identical model.
+
+`photonic-waveguide-routing` closes the other direction: Claude Code hit
+`OutputTokenExceededError` and never wrote the deliverable either, at the same
+12/14. #179's residual there is a **gateway output ceiling**, not a codape defect,
+and should stop consuming investigation time.
+
+### What to do next
+
+1. `coq-block-bound` as the reproduction case for wall-continuation: a run that ends
+   `error_no_output` with a non-zero tool history should re-enter with a further
+   budget rather than terminate, the way the stall-continuation path already does
+   for `bun`/`wal`.
+2. Re-measure `production-planning` (the one outright pass) if any harness change
+   touches planning-length runs, since it is the only clean positive control here.
+3. Do not requeue `ctr-optimization` on a two-vCPU host; it needs either more CPUs
+   or a task-level timeout that the suite can survive.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
@@ -369,3 +436,11 @@ Default-budget gateway fix (#179) reach, `error_during_execution` family
   ENOSPC)
 - freecad re-run: `2026-12-10__0*` (post docker-cache prune, success 1/2)
 - html-js fix confirmation: `2026-12-09__21-20-50` (success 1/2, wall 8913)
+
+Near-miss batch A2 and its Claude pair arms (2026-12-10, main `ad669532`+):
+
+- A2 (codape): `2026-12-10__08-18-37` — production-planning 20/20, glycan 11/12,
+  vpp 4/5, roy 2/3, coq 2/3, ctr killed after 3.7 h (unmeasured)
+- pair arms (claude-code, same gateway/model): `2026-12-10__15-04-53` — coq 4/4
+  reward 1.0 (355,743 thinking tokens), photonic 12/14 reward 0 with
+  `OutputTokenExceededError`
