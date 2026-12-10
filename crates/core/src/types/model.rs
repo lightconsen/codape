@@ -832,6 +832,21 @@ pub fn normalized_model_name(name: &str) -> String {
             break;
         }
     }
+    // Then any remaining router namespace. The list above is a decade of
+    // conventions (`openai/`, `bedrock/`, `vertex/`), but a gateway can put
+    // *anything* in front of a model id — `z-ai/glm-5.3-flash`, `moonshot/k3`,
+    // a self-hosted `team-proxy/llama-3.3` — and no hand-maintained list keeps
+    // up. The namespace is not part of the model: it names who serves it, and
+    // every table below is keyed by what the model *is*. Nothing in these tables
+    // contains a `/`, so dropping a leading segment cannot invent a match that
+    // was meant for a different id.
+    while let Some((_, rest)) = normalized.split_once('/') {
+        let rest = rest.trim();
+        if rest.is_empty() {
+            break;
+        }
+        normalized = rest.to_string();
+    }
     normalized
 }
 
@@ -929,10 +944,47 @@ pub fn family_matches(normalized: &str, prefix: &str) -> bool {
 
 pub(super) fn table_context_window(name: &str) -> Option<usize> {
     let normalized = normalized_model_name(name);
-    MODEL_CONTEXT_WINDOWS
+    table_family_lookup(MODEL_CONTEXT_WINDOWS, &normalized)
+}
+
+/// Find `normalized` in a family-keyed table.
+///
+/// Two passes, and the order is the whole point. The strict pass
+/// ([`family_matches`], where only `-` continues a family) runs first so an
+/// existing entry keeps resolving exactly as it did: a table that lists both
+/// `glm-4` and `glm-4.6` means those to be *different* models, and a relaxed
+/// first pass would let `glm-4.6-xxx` answer to whichever is listed earlier.
+/// The relaxed pass runs only when nothing matched at all, and then a `.` is
+/// accepted as a family boundary too — which is what makes `glm-5.3-flash`
+/// resolve through `glm-5` instead of falling off the table entirely.
+///
+/// Falling off the table is not a cosmetic miss. An unresolved name comes back as
+/// [`UNKNOWN_CONTEXT_WINDOW`] with [`ContextWindowSource::Unknown`], and
+/// `retry_ceiling` refuses to raise an output ceiling for a window it considers a
+/// guess — so a reasoning model that fills its ceiling with thinking gets one
+/// chance and then reports `error_no_output`. That is how
+/// `biped-contact-dynamics`, `ks-solver-cpp` and `coq-block-bound` ended.
+fn table_family_lookup<T>(table: &[(&str, T)], normalized: &str) -> Option<T>
+where
+    T: Copy,
+{
+    table
         .iter()
-        .find(|(prefix, _)| family_matches(&normalized, prefix))
-        .map(|(_, window)| *window)
+        .find(|(prefix, _)| family_matches(normalized, prefix))
+        .or_else(|| {
+            table
+                .iter()
+                .find(|(prefix, _)| family_matches_dotted(normalized, prefix))
+        })
+        .map(|(_, value)| *value)
+}
+
+/// [`family_matches`], additionally accepting `.` as the family boundary.
+fn family_matches_dotted(normalized: &str, prefix: &str) -> bool {
+    normalized == prefix
+        || normalized
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with(['-', '.']))
 }
 
 /// The largest `max_tokens` a model accepts in one request.
@@ -987,8 +1039,5 @@ pub const MODEL_MAX_OUTPUT_TOKENS: &[(&str, u32)] = &[
 #[must_use]
 pub fn table_max_output_tokens(name: &str) -> Option<u32> {
     let normalized = normalized_model_name(name);
-    MODEL_MAX_OUTPUT_TOKENS
-        .iter()
-        .find(|(prefix, _)| family_matches(&normalized, prefix))
-        .map(|(_, cap)| *cap)
+    table_family_lookup(MODEL_MAX_OUTPUT_TOKENS, &normalized)
 }
