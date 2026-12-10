@@ -335,6 +335,20 @@ jobs:
           python3 sdks/python/tests/test_e2e.py
           python3 sdks/python/tests/test_daemon.py
 
+  # The retry workflow's selector decides whether a red `main` gets re-run at all,
+  # and a filter that matches nothing fails silently — which is how a cancelled
+  # `Test (macOS plist carrier)` left the branch red with the workflow reporting
+  # "nothing to retry". The filter lives in `scripts/retry-filter.jq` so this check
+  # can drive it with a table of job lists.
+  retry-filter:
+    name: Retry filter
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the retry workflow's job filter
+        run: python3 scripts/check-retry-filter.py
+
   # `process::exit` skips destructors: telemetry and transcript writers never
   # flush and in-flight teardown never runs. Library code returns errors; the
   # entry points and the two signal handlers may exit, and their sites are
