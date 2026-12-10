@@ -6,6 +6,16 @@ name: Retry cancelled tests
 # call. It happens on `main` as well, and the same commit has both passed and
 # failed, so it is not a regression in the change under test. See issue #25.
 #
+# The job names grew too. Run 48535469123 on `main` ended red because
+# `Test (macOS plist carrier)` was **cancelled** by the runner, and this workflow
+# matched only the literal names `Test` and `Coverage`, printed "nothing to retry",
+# and left the branch failing until a person re-ran it. A cancelled job is not a
+# code failure by definition — GitHub reserves that conclusion for a job that was
+# stopped — so the filter now takes any cancelled job plus any failed test job,
+# while the log markers below still decide whether a *failed* one was cut off or
+# genuinely red. A run whose whole conclusion is `cancelled` is still left alone
+# for the reason stated further down.
+#
 # A retry loop inside the job cannot help: the signal reaches the shell as
 # well, so the loop dies with the step (verified — a wrapper takes SIGTERM and
 # exits 143 without reaching its second iteration). The retry has to be a new
@@ -104,9 +114,30 @@ jobs:
           failed=false
           unreadable=false
 
+          # Two kinds of job are worth looking at.
+          #
+          # A *failed* job whose name is one of the test jobs — `Test`,
+          # `Test (Windows runtime)`, `Test (macOS plist carrier)`, `Coverage`.
+          # The original filter, from #26, compared against the literal names
+          # `Test` and `Coverage` only, so the parameterised ones were invisible
+          # to it: a job listed as `Test (macOS plist carrier)` never matched
+          # `.name=="Test"`. Prefix-plus-boundary matching covers all three
+          # spellings without pulling in unrelated jobs that merely start with
+          # the same letters.
+          #
+          # And any job the runner **cancelled**, whatever it was called. A
+          # cancelled conclusion cannot be a code failure — GitHub records it when
+          # the job was stopped, not when a step returned non-zero — so leaving it
+          # out was a way for `main` to stay red on an infrastructure hiccup with
+          # nothing willing to retry it. That is exactly what happened on run
+          # 48535469123: `Test (macOS plist carrier)` was cancelled, this workflow
+          # found no job matching its filter, reported "nothing to retry", and the
+          # branch stayed failing until a human re-ran it by hand.
+          # The selector lives in scripts/retry-filter.jq so it can be tested
+          # (scripts/check-retry-filter.py); inlined here it could only ever fail
+          # by silently matching nothing.
           list=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" \
-            --jq '.jobs[] | select(.name=="Test" or .name=="Coverage")
-                  | select(.conclusion=="failure") | "\(.id) \(.name)"') || {
+            --jq "$(cat scripts/retry-filter.jq)") || {
             echo "::warning::Could not list the jobs of run $RUN_ID; not retrying."
             exit 0
           }
@@ -115,7 +146,7 @@ jobs:
             # there is nothing here for this workflow to do. A failed listing
             # is caught above: it must not look like this, because then a
             # transient API error would read as "nothing to retry".
-            echo "No failed Test/Coverage job to re-run."
+            echo "No failed or cancelled test job to re-run."
             exit 0
           fi
 
@@ -241,14 +272,14 @@ jobs:
           # A real failure anywhere wins over a cut-off elsewhere. Retrying a run
           # that also contains a genuine red would give that red a second chance.
           if [[ "$failed" == "true" ]]; then
-            echo "::warning::A Test/Coverage step genuinely failed; not re-run. See the job log."
+            echo "::warning::A test step genuinely failed; not re-run. See the job log."
             exit 0
           fi
           if [[ "$cut_off" != "true" ]]; then
             if [[ "$unreadable" == "true" ]]; then
-              echo "::warning::Could not classify a failed Test/Coverage job; not retrying."
+              echo "::warning::Could not classify a failed test job; not retrying."
             else
-              echo "No failed Test/Coverage job to re-run."
+              echo "No failed test job to re-run."
             fi
             exit 0
           fi
