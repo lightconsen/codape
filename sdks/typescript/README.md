@@ -121,7 +121,7 @@ instead of skipping it, so CI cannot go green by not testing.
 [`schemas/daemon-ws-v1.json`](../../schemas/daemon-ws-v1.json):
 
 ```ts
-import { CodapeSession } from '@codape/sdk';
+import { CodapeSession, kindOf } from '@codape/sdk';
 
 // Find a running daemon the way an editor does: the state file records the
 // bound address (chosen at bind time, so it cannot be assumed) and the local
@@ -133,7 +133,10 @@ const session = await CodapeSession.fromStateFile(`${configHome}/daemon.pid`);
 session.protocolVersion; // from the ack, not from what this client asked for
 
 const turn = await session.query('explain this repository', (frame) => {
-  if (frame.type === 'tool_call_start') console.log(frame.summary);
+  // `kindOf` because daemon frames are tagged two ways: replies carry `type`,
+  // pushed events carry `event`. Reading only `type` misses half the stream.
+  // Python exposes the same rule as `CodapeSession.kind_of`.
+  if (kindOf(frame) === 'tool_call_start') console.log(frame.summary);
 });
 console.log(turn.answer, turn.reason);
 

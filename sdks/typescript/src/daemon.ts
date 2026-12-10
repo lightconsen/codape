@@ -136,6 +136,21 @@ export interface DaemonState {
 }
 
 /** The daemon refused the request; the code is the protocol's, not this SDK's. */
+/**
+ * The field a daemon frame is switched on: `type` for a response, `event` for an
+ * event, `frame` for anything else.
+ *
+ * The daemon's frames are tagged two different ways — replies carry `type`,
+ * pushed events carry `event` — so a host that reads only one of them silently
+ * misses half the stream. This is the same rule the Python client exposes as
+ * `CodapeSession.kind_of`, spelled with truthiness on both sides: an empty-string
+ * tag falls through to the next field rather than becoming a kind.
+ */
+export function kindOf(frame: DaemonFrame): string {
+  const shape = frame as { type?: string; event?: string };
+  return shape.type || shape.event || 'frame';
+}
+
 export class DaemonError extends Error {
   readonly code: string;
 
@@ -304,6 +319,11 @@ export class CodapeSession {
       version: state.version,
       ...overrides,
     });
+  }
+
+  /** The frame's discriminator — see {@link kindOf}. Mirrors Python's `kind_of`. */
+  static kindOf(frame: DaemonFrame): string {
+    return kindOf(frame);
   }
 
   /** Every frame seen so far, oldest first, capped by the `history` option. */

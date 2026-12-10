@@ -41,7 +41,7 @@ export type {
 } from './protocol.generated.ts';
 // The daemon transport. `CodapeSession` is the client; the `Daemon*` aliases are
 // the frames it speaks, narrowed from the generated contract.
-export { CodapeSession, DaemonError } from './daemon.ts';
+export { CodapeSession, DaemonError, kindOf } from './daemon.ts';
 export type {
   DaemonOptions,
   DaemonFrame,
