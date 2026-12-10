@@ -207,6 +207,21 @@ control is the permission model (tools the checker would ask about are not
 advertised). Neither should be reached over a network without something in front
 that does authenticate.
 
+## The conformance vectors
+
+Both SDK fixtures replay one file —
+[`sdks/conformance/stream-json-v1.json`](../sdks/conformance/stream-json-v1.json) —
+which spells out what the agent writes (including the junk lines and the duplicate
+`result`), what a correct host writes back, and what a reader must yield after the
+tolerant-reader rules. It is data, so CI checks it independently:
+`scripts/check-conformance-vectors.py` re-implements the rules, validates every frame
+kind against `schemas/protocol-v1.json`, and refuses a vector that answers a request id
+nothing asked or presses a button no tree contains.
+
+If you are writing a host, this file is the cheapest place to start: point your reader
+at it and assert the `expect` block, and you have tested the rules above without
+building a provider or a codape binary. Both `fake-agent` scripts show how to replay it.
+
 ## Testing a surface
 
 The repository's own suites are the pattern to copy, because both transports are

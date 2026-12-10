@@ -257,6 +257,11 @@ jobs:
       - uses: dtolnay/rust-toolchain@1.99.1
       - name: Check the committed protocol schema
         run: python3 scripts/check-protocol-schema.py
+      # The SDK conformance fixture is data too, and data can be wrong quietly: this
+      # re-derives the reader rules over it and refuses a fixture whose expectations
+      # disagree with the schema they claim to follow.
+      - name: Check the conformance vectors
+        run: python3 scripts/check-conformance-vectors.py
 
   # The TypeScript SDK is a wrapper over the committed stream-json contract, so
   # its tests are only worth what the binary they drive is worth: this job builds

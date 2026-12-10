@@ -10,6 +10,7 @@
  */
 
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -23,6 +24,42 @@ import type {
 } from '../src/index.ts';
 
 const fake = fileURLToPath(new URL('./fake-agent.mjs', import.meta.url));
+
+/** The shared conformance vectors both SDK fixtures replay. */
+const vectors = JSON.parse(
+  readFileSync(fileURLToPath(new URL('../../conformance/stream-json-v1.json', import.meta.url)), 'utf8'),
+) as {
+  expect: { yielded_types: string[]; result_count: number };
+  host_writes: Record<string, unknown>[];
+  outbound_init: { capabilities: Record<string, boolean> };
+};
+
+/**
+ * Every expected field is present and equal; extra fields are the host's own
+ * wording (an empty `message`, an explicit `other_text`) and not protocol.
+ */
+function matchesSubset(actual: unknown, expected: unknown): boolean {
+  if (Array.isArray(expected)) {
+    return (
+      Array.isArray(actual) &&
+      actual.length === expected.length &&
+      expected.every((item, index) => matchesSubset(actual[index], item))
+    );
+  }
+  if (expected !== null && typeof expected === 'object') {
+    if (actual === null || typeof actual !== 'object') return false;
+    const record = actual as Record<string, unknown>;
+    return Object.entries(expected as Record<string, unknown>).every(([key, value]) =>
+      matchesSubset(record[key], value),
+    );
+  }
+  return actual === expected;
+}
+
+/** Frames the protocol actually produced, without the fixture's own echoes. */
+function protocolFrames(frames: ProtocolMessage[]): ProtocolMessage[] {
+  return frames.filter((frame) => (frame as { subtype?: string }).subtype !== 'host_line');
+}
 
 const options = {
   bin: process.execPath,
@@ -76,32 +113,24 @@ test('a handshake arrives before any content frame, and names the capabilities',
   await run.close();
   assert.equal(handshake?.subtype, 'init');
   assert.equal(handshake?.protocol_version, 1);
-  assert.deepEqual(handshake?.capabilities, {
-    can_use_tool: true,
-    elicitation: true,
-    mod_ui: true,
-  });
+  // Compared against the vector's own handshake rather than a copy of it here, so
+  // the fixture cannot drift from what the test claims it proves.
+  assert.deepEqual(handshake?.capabilities, vectors.outbound_init.capabilities);
 });
 
 test('junk and unknown frame kinds are skipped rather than raised', async () => {
   const { frames } = await drive();
-  const types = frames.map((frame) => frame.type);
-  assert.ok(!(types as string[]).includes('from_a_future_version'), 'unknown kinds are skipped');
-  // Only the frames this build models: assistant, the two requests, the mod
-  // block, three echoed host lines, and one result.
+  const yielded = protocolFrames(frames).map((frame) => frame.type);
+  assert.ok(
+    !(frames.map((frame) => frame.type) as string[]).includes('from_a_future_version'),
+    'unknown kinds are skipped',
+  );
+  // The sequence comes from the shared vectors, not from a list kept beside the
+  // assertion — a fixture-local expectation would only prove the fixture agrees
+  // with itself.
   assert.deepEqual(
-    types,
-    [
-      'system',
-      'assistant',
-      'control_request',
-      'control_request',
-      'system',
-      'system',
-      'system',
-      'system',
-      'result',
-    ],
+    yielded,
+    vectors.expect.yielded_types,
     frames.map((frame) => `${frame.type}:${(frame as SystemFrame).subtype ?? ''}`).join(' '),
   );
 });
@@ -109,17 +138,28 @@ test('junk and unknown frame kinds are skipped rather than raised', async () => 
 test('one result closes the stream, even when the writer sends two', async () => {
   const { frames } = await drive();
   const results = frames.filter((frame) => frame.type === 'result');
-  assert.equal(results.length, 1, 'a duplicate result would end a turn twice');
+  assert.equal(
+    results.length,
+    vectors.expect.result_count,
+    'a duplicate result would end a turn twice',
+  );
   const first = results[0];
   assert.equal(first?.type === 'result' ? first.result : null, 'done');
 });
 
 test('an approval and an elicitation are answered on the channel that asked', async () => {
   const { written } = await drive();
-  assert.deepEqual(
-    written.map((frame) => `${frame.type}`),
-    ['control_response', 'control_response', 'mod_action'],
+  assert.equal(
+    written.length,
+    vectors.host_writes.length,
+    `expected ${vectors.host_writes.length} writes, saw ${written.length}`,
   );
+  for (const [index, expected] of vectors.host_writes.entries()) {
+    assert.ok(
+      matchesSubset(written[index], expected),
+      `write ${index} does not satisfy ${JSON.stringify(expected)}: ${JSON.stringify(written[index])}`,
+    );
+  }
   const [approval, question] = written;
   assert.equal(approval?.response?.request_id, 'r1');
   assert.equal(approval?.response?.response?.behavior, 'deny');

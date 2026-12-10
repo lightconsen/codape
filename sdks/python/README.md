@@ -130,6 +130,10 @@ unreachable address (`code="unreachable"`), a refused auth (`code="auth"`), and 
 `no_workspace`, `session busy`…).
 
 ## Tests
+The reader rules come from the shared vectors at
+`sdks/conformance/stream-json-v1.json`, the same file the TypeScript suite replays —
+one definition of a correct reader, checked by
+`python3 scripts/check-conformance-vectors.py`.
 
 ```sh
 python3 sdks/python/tests/test_run.py                 # wrapper vs a scripted agent
