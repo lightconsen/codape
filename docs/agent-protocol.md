@@ -255,9 +255,10 @@ The subprocess wrapper lives in this repository, at
 [`sdks/typescript`](../sdks/typescript): its frame types are generated from
 `schemas/protocol-v1.json` (`python3 scripts/gen-sdk-types.py`, drift-guarded in
 CI) rather than hand-copied, and its tests drive the built `codape` binary
-against the static provider the Rust suites use. The daemon wrapper is the next
-step — the socket's frame types are already generated there, only the client is
-missing.
+against the static provider the Rust suites use. The daemon wrapper lives beside it
+(`CodapeSession`): version negotiation, reattach, `list_sessions`,
+`resume_session`, prompts, questions and mod buttons, over Node's built-in
+`WebSocket` — still no runtime dependency.
 
 Anything else a host builds pins against this file and the schema; the SDK adds
 no protocol of its own and is not a place to negotiate one quietly.

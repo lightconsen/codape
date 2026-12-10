@@ -106,9 +106,58 @@ permission settings would answer the tool call before the control channel is
 ever consulted. With `CODAPE_SDK_REQUIRE_E2E=1` a missing binary fails the run
 instead of skipping it, so CI cannot go green by not testing.
 
-## Not here yet
+## The daemon transport
 
-The daemon WebSocket frames are typed (`daemon.generated.ts`, from
-`schemas/daemon-ws-v1.json`) but no socket client ships with this package; a
-daemon host type-checks against the contract today and gets the client in the
-next step of the interface program.
+`CodapeSession` speaks `codape serve` over its WebSocket, from
+[`schemas/daemon-ws-v1.json`](../../schemas/daemon-ws-v1.json):
+
+```ts
+import { CodapeSession } from '@codape/sdk';
+
+// Find a running daemon the way an editor does: the state file records the
+// bound address (chosen at bind time, so it cannot be assumed) and the local
+// token, and the protocol version the daemon speaks.
+const session = await CodapeSession.fromStateFile(`${home}/.codape/daemon.pid`);
+session.protocolVersion; // from the ack, not from what this client asked for
+
+const turn = await session.query('explain this repository', (frame) => {
+  if (frame.type === 'tool_call_start') console.log(frame.summary);
+});
+console.log(turn.answer, turn.reason);
+
+// Sessions outlive their socket, so a reconnect can take the same conversation
+// up again. A session another client holds is refused `session busy`; an unknown
+// id, or one opened under a different token, starts fresh instead of wedging.
+const reconnected = await CodapeSession.connect({
+  url: `ws://${address}`,
+  token,
+  session: session.sessionId,
+});
+
+const { sessions, resumable } = await reconnected.sessions();
+const resumedId = await reconnected.resume(resumable[0].id); // detached until attached
+await reconnected.ping();
+await reconnected.interrupt(); // reports `nothing running` when idle
+reconnected.close();
+```
+
+Prompts and buttons follow the same rules as the subprocess transport: the
+request's own `id` is the id an answer has to name, so `answerPermission(id, …)`
+takes the `permission_request`'s `request_id`. Pass `onPermission` /
+`onElicitation` to answer as they arrive — and answer **both** kinds if you pass
+either: a scripted or real model that asks a question often reaches for a tool on
+the way back, and an unanswered prompt is a turn that waits by design.
+
+A mod's button over the socket is `press(buttonId)`; the mod's answer arrives as
+`mod_ui` / `mod_panel` frames after `mod_recorded`, which `waitFor` finds whether
+it already happened or is still coming:
+
+```ts
+session.press('show-details');
+await session.waitFor((f) => f.type === 'mod_recorded');
+```
+
+Nothing else about the daemon is hidden: `DaemonError` carries the protocol's own
+`code` (`session busy` surfaces as an auth failure, `no_mods` and `not_resumable`
+as typed replies), and a socket the daemon closed rejects pending calls instead of
+hanging them.

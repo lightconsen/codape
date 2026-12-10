@@ -381,6 +381,14 @@ guard fires, regenerate and review the diff: an additive field is a normal diff,
 anything a tolerant reader cannot skip is a version bump and belongs with a
 section in this file.
 
+## Client
+
+[`sdks/typescript`](../sdks/typescript) ships `CodapeSession`, a zero-dependency
+client for this protocol (its frames are generated from
+[`schemas/daemon-ws-v1.json`](../schemas/daemon-ws-v1.json), and its tests drive
+a real `codape serve`). Nothing in that client adds a message this file does not
+describe.
+
 ## Discovery
 
 `codape serve` records where it is, so a local surface does not have to be told
