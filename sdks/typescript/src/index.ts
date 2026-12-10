@@ -6,10 +6,10 @@
  * - {@link CodapeRun} drives `codape -p --output-format stream-json` as a
  *   subprocess — the frames are `protocol.generated.ts`, generated from
  *   `schemas/protocol-v1.json`.
- * - `daemon.generated.ts` describes the daemon's WebSocket frames (generated
- *   from `schemas/daemon-ws-v1.json`). The socket client that uses it is the
- *   next step; the types land first so a daemon host can type-check against the
- *   contract today.
+ * - {@link CodapeSession} drives `codape serve` over its WebSocket — version
+ *   negotiation, reattach to a session that outlived its socket, `list_sessions`,
+ *   `resume_session`, prompts, questions, and mod buttons. Its frames are
+ *   `daemon.generated.ts`, generated from `schemas/daemon-ws-v1.json`.
  *
  * Nothing here adds a wire behavior. If a field or frame is not in the schema,
  * this SDK does not send it.
@@ -39,8 +39,19 @@ export type {
   SystemFrame,
   UserFrame,
 } from './protocol.generated.ts';
+// The daemon transport. `CodapeSession` is the client; the `Daemon*` aliases are
+// the frames it speaks, narrowed from the generated contract.
+export { CodapeSession, DaemonError } from './daemon.ts';
 export type {
+  DaemonOptions,
   DaemonFrame,
+  DaemonResponse,
+  DaemonState,
+  ElicitationPrompt,
+  PermissionPrompt,
+  TurnResult,
+} from './daemon.ts';
+export type {
   PermissionDecision,
   ResumableSession,
   SessionInfo,
