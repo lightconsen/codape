@@ -51,6 +51,15 @@ are generated from the schemas (`scripts/gen-sdk-types.py`, checked by
   release — and the SDKs' own tests assert the opposite behaviour, so a
   skip-list you maintain by hand will silently drop a frame the day the protocol
   grows it. Take the known-kinds set from the schema (`FRAME_TYPES`).
+- **They are 2020-12, and their `format`s are real ones.** Both documents declare
+  `$schema: .../draft/2020-12/schema`, so the validator has to be pointed at that
+  dialect: with ajv that is `ajv/dist/2020`, and the default export rejects the
+  document outright (`no schema with key or ref "…/draft/2020-12/schema"`). The
+  vocabulary is kept clean in the other direction too — `u64` and `NonZeroU32` used
+  to reach the file as `"format": "uint64"`/`"uint32"`, strings no validator knows,
+  which is fatal under strict settings — so `normalize_schema` drops any `format`
+  JSON Schema does not register, and a test holds both committed schemas to it. The
+  `type` beside a dropped format was already the constraint.
 - **Branch on the version/capability, never on `codape --version`.** For the
   subprocess transport the handshake's `capabilities` map is the truth about what
   this run will send and accept. For the daemon, the **ack's** `protocol_version`

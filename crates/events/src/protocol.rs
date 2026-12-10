@@ -1246,17 +1246,99 @@ pub enum TurnError {
 #[must_use]
 pub fn protocol_schema() -> Value {
     let schema = schemars::schema_for!(ProtocolMessage);
-    sort_keys(serde_json::to_value(&schema).expect("a schema is serializable"))
+    normalize_schema(serde_json::to_value(&schema).expect("a schema is serializable"))
 }
 
-/// Rebuild every JSON object with its keys in sorted order, recursively.
+/// The `format` vocabularies a conforming validator knows, and nothing else.
+///
+/// `schemars` copies a Rust type name into `format` for integer wrappers —
+/// `u64` becomes `"uint64"`, `NonZeroU32` becomes `"uint32"` — and none of those
+/// strings exist in JSON Schema. A validator with strict schemas (ajv's default)
+/// refuses the document outright over them; a lenient one ignores them and says so
+/// once per frame. Either way the field carries no constraint the sibling `type`
+/// does not already carry, so what survives normalization is what a consumer can
+/// actually check.
+const STANDARD_FORMATS: &[&str] = &[
+    "date-time",
+    "date",
+    "time",
+    "duration",
+    "email",
+    "idn-email",
+    "hostname",
+    "idn-hostname",
+    "ipv4",
+    "ipv6",
+    "uri",
+    "uri-reference",
+    "iri",
+    "iri-reference",
+    "uuid",
+    "uri-template",
+    "json-pointer",
+    "relative-json-pointer",
+    "regex",
+];
+
+/// Every `format` string in `schema` that no validator will recognise.
+///
+/// Exported so each committed schema has a test that keeps this list empty rather
+/// than a comment asking people to be careful.
+#[must_use]
+pub fn unknown_formats(schema: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    collect_unknown_formats(schema, &mut found);
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn collect_unknown_formats(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(format)) = map.get("format")
+                && !STANDARD_FORMATS.contains(&format.as_str())
+            {
+                found.push(format.clone());
+            }
+            for child in map.values() {
+                collect_unknown_formats(child, found);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_unknown_formats(child, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn strip_unknown_formats(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .filter(|(key, child)| {
+                    !(key == "format"
+                        && matches!(child, Value::String(text) if !STANDARD_FORMATS.contains(&text.as_str())))
+                })
+                .map(|(key, child)| (key, strip_unknown_formats(child)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(strip_unknown_formats).collect()),
+        other => other,
+    }
+}
+
+/// Rebuild every JSON object with its keys in sorted order, recursively, after
+/// dropping `format` values no validator knows.
 ///
 /// Every committed schema in this workspace is run through this, for the
 /// `preserve_order` reason spelled out on [`protocol_schema`]; object order
 /// carries no meaning in JSON Schema, so it is lossless.
 #[must_use]
 pub fn normalize_schema(value: Value) -> Value {
-    sort_keys(value)
+    sort_keys(strip_unknown_formats(value))
 }
 
 fn sort_keys(value: Value) -> Value {
@@ -1575,6 +1657,50 @@ mod tests {
             "the committed schema drifted; regenerate it with \
              cargo run -p codape-events --bin codape-events-schema > schemas/protocol-v1.json"
         );
+    }
+
+    /// A `format` string outside JSON Schema's vocabulary makes the document
+    /// unusable by a validator running strict schemas — which is ajv's default — and
+    /// it constrains nothing the sibling `type` does not already constrain. So it is
+    /// dropped, and the committed schema is what a host parses.
+    #[test]
+    fn an_invented_format_does_not_survive_normalization() {
+        let schema = serde_json::json!({
+            "properties": {"duration_ms": {"format": "uint64", "type": "integer"}},
+            "type": "object",
+        });
+        assert_eq!(
+            normalize_schema(schema)["properties"]["duration_ms"],
+            serde_json::json!({"type": "integer"}),
+            "the type survives, the Rust type name does not",
+        );
+    }
+
+    /// Dropping the invented ones must not mean dropping the real ones: a host
+    /// generating a date parser depends on `date-time` being present.
+    #[test]
+    fn a_standard_format_survives_normalization() {
+        let schema = serde_json::json!({"format": "date-time", "type": "string"});
+        assert_eq!(normalize_schema(schema)["format"], "date-time");
+    }
+
+    #[test]
+    fn the_emitted_protocol_schema_holds_no_invented_formats() {
+        assert_eq!(
+            unknown_formats(&protocol_schema()),
+            Vec::<String>::new(),
+            "every format a host's validator will reject has to be gone before commit",
+        );
+    }
+
+    /// The vocabulary is only as good as the check that reads it, so the detector
+    /// is tested against a document that does contain a stray format.
+    #[test]
+    fn the_format_detector_finds_an_invented_format() {
+        let schema = serde_json::json!({
+            "properties": {"age_secs": {"format": "int64", "type": "integer"}},
+        });
+        assert_eq!(unknown_formats(&schema), vec!["int64".to_string()]);
     }
 
     /// A button press is the one frame the host writes that is not an answer to

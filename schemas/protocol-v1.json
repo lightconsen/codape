@@ -333,7 +333,6 @@
       "properties": {
         "duration_ms": {
           "description": "Wall-clock duration of the turn, in milliseconds.",
-          "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
@@ -343,7 +342,6 @@
         },
         "num_turns": {
           "description": "Number of model turns consumed.",
-          "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },

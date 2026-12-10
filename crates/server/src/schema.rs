@@ -132,4 +132,16 @@ mod tests {
              cargo run -p codape-server --bin codape-daemon-schema > schemas/daemon-ws-v1.json"
         );
     }
+
+    /// The daemon's contract is served to hosts written in other languages, and a
+    /// `format` outside JSON Schema's vocabulary — which is what `u64` and
+    /// `NonZeroU32` used to emit — makes a strict validator refuse the document.
+    #[test]
+    fn the_emitted_daemon_schema_holds_no_invented_formats() {
+        assert_eq!(
+            codape_events::unknown_formats(&daemon_schema()),
+            Vec::<String>::new(),
+            "the shipped contract must validate, not merely parse",
+        );
+    }
 }
