@@ -132,6 +132,7 @@ export class CodapeRun {
   readonly child: ChildProcessWithoutNullStreams;
   readonly exit: Promise<number>;
 
+  #stderr = '';
   #queue: ProtocolMessage[] = [];
   #puller: ((frame: ProtocolMessage | typeof END) => void) | null = null;
   #ended = false;
@@ -167,9 +168,30 @@ export class CodapeRun {
       this.#resultSettled = resolve;
     });
 
+    // The child's stderr is diagnostic output (progress lines, hook reports,
+    // the mods load banner). It has to be drained: a pipe nobody reads fills at
+    // 64 KiB and the child blocks on its next write, which looks exactly like a
+    // hung run. The tail is kept so a failing host can print why.
+    this.child.stderr.setEncoding('utf8');
+    this.child.stderr.on('data', (chunk: string) => {
+      this.#stderr += chunk;
+      if (this.#stderr.length > 32_768) this.#stderr = this.#stderr.slice(-16_384);
+    });
+
     const lines = createInterface({ input: this.child.stdout });
     lines.on('line', (line) => this.#onLine(line, options));
     lines.on('close', () => this.#finish());
+  }
+
+  /**
+   * What the run wrote to stderr, most recent last (truncated at 16 KiB).
+   *
+   * Protocol failures do not travel on stdout — a provider rejection, a hook
+   * that refused to load, the mods banner — so this is where a host looks when
+   * a turn ended without saying why.
+   */
+  get stderrText(): string {
+    return this.#stderr;
   }
 
   /** Spawn a run. Kept separate from the constructor so a caller can await setup. */
