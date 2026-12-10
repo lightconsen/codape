@@ -465,6 +465,7 @@ impl StartupOrchestrator {
                 capabilities: serde_json::json!({
                     codape_events::capability::STREAM_EVENTS: true,
                     codape_events::capability::CAN_USE_TOOL: true,
+                    codape_events::capability::ELICITATION: true,
                     codape_events::capability::TOOL_INPUT_IN_STREAM:
                         self.ctx.io.verbose_tool_input,
                 })

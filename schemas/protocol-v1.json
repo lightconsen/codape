@@ -41,28 +41,56 @@
           "description": "Why the tool needs approval.",
           "type": "string"
         },
-        "subtype": {
-          "description": "Always [`CAN_USE_TOOL_SUBTYPE`] for a tool approval.",
-          "type": "string"
-        },
         "tool_name": {
           "description": "Name of the tool that wants to run.",
           "type": "string"
         }
       },
       "required": [
-        "subtype",
         "tool_name",
         "input"
       ],
       "type": "object"
     },
+    "ControlRequestBody": {
+      "description": "The body of a [`ControlRequestFrame`], tagged by `subtype`.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/CanUseToolRequest",
+          "description": "A tool approval request (`can_use_tool`).",
+          "properties": {
+            "subtype": {
+              "const": "can_use_tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "subtype"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ElicitationRequest",
+          "description": "An interactive question (`elicitation`).",
+          "properties": {
+            "subtype": {
+              "const": "elicitation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "subtype"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ControlRequestFrame": {
       "description": "A `control_request` frame: the agent asks its host to approve a tool call.\n\nUnlike the other frames, this one is a question: the turn does not proceed\nuntil the host writes a [`ControlResponseFrame`] back on stdin. A host that\nnever answers leaves the turn waiting — there is deliberately no timeout,\nbecause a timeout would turn a slow person into a silent denial.",
       "properties": {
         "request": {
-          "$ref": "#/$defs/CanUseToolRequest",
-          "description": "The request body. Only `can_use_tool` is defined today."
+          "$ref": "#/$defs/ControlRequestBody",
+          "description": "The request body: a tool approval or an elicitation question."
         },
         "request_id": {
           "description": "Correlates the answer with this request. The agent generates it; the\nhost must echo it on the response.",
@@ -85,6 +113,17 @@
         "behavior": {
           "description": "[`CONTROL_BEHAVIOR_ALLOW`], [`CONTROL_BEHAVIOR_ALLOW_SESSION`], or\n[`CONTROL_BEHAVIOR_DENY`].",
           "type": "string"
+        },
+        "elicitation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElicitationAnswers"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The elicitation answers, present only for an elicitation response."
         },
         "message": {
           "default": "",
@@ -143,6 +182,115 @@
       },
       "required": [
         "response"
+      ],
+      "type": "object"
+    },
+    "ElicitationAnswer": {
+      "description": "One question's answer in an [`ElicitationAnswers`].",
+      "properties": {
+        "header": {
+          "description": "The question header this answers.",
+          "type": "string"
+        },
+        "other_text": {
+          "description": "Free-text answer, when the host typed one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selected": {
+          "default": [],
+          "description": "The selected option labels.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "header"
+      ],
+      "type": "object"
+    },
+    "ElicitationAnswers": {
+      "description": "The answers to an elicitation, carried by a `respond` control response.",
+      "properties": {
+        "answers": {
+          "description": "One answer per question, correlated by `header`.",
+          "items": {
+            "$ref": "#/$defs/ElicitationAnswer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "answers"
+      ],
+      "type": "object"
+    },
+    "ElicitationOption": {
+      "description": "One offered choice in an elicitation question.",
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "A longer description of the choice.",
+          "type": "string"
+        },
+        "label": {
+          "description": "The choice label.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "ElicitationQuestion": {
+      "description": "One elicitation question, as it crosses the wire.",
+      "properties": {
+        "header": {
+          "description": "A short stable label correlating the answer with this question.",
+          "type": "string"
+        },
+        "multi_select": {
+          "default": false,
+          "description": "Whether more than one option may be selected.",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "The offered choices.",
+          "items": {
+            "$ref": "#/$defs/ElicitationOption"
+          },
+          "type": "array"
+        },
+        "question": {
+          "description": "The question text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "header",
+        "options"
+      ],
+      "type": "object"
+    },
+    "ElicitationRequest": {
+      "description": "The `elicitation` body of a [`ControlRequestFrame`].",
+      "properties": {
+        "questions": {
+          "description": "The questions to put to the host.",
+          "items": {
+            "$ref": "#/$defs/ElicitationQuestion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "questions"
       ],
       "type": "object"
     },

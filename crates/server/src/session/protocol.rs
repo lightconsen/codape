@@ -51,8 +51,15 @@ pub enum WsRequestKind {
     /// Answers in the engine's own terms: a label chosen from the offered
     /// options, or free text.
     ElicitationResponse {
-        /// The chosen label, or the text the person typed.
-        response: String,
+        /// The chosen option labels.
+        #[serde(default)]
+        selected: Vec<String>,
+        /// Free text the person typed, if any.
+        #[serde(default)]
+        other_text: Option<String>,
+        /// Whether the person declined to answer (cancels the elicitation).
+        #[serde(default)]
+        cancel: bool,
     },
 }
 
@@ -146,15 +153,14 @@ pub enum WsResponseKind {
     },
     /// The engine is asking the person to choose or type an answer.
     ///
-    /// This frame is not produced yet: a served session installs no
-    /// elicitation handler, so the engine cancels the question instead of
-    /// reading the daemon's stdin. It is listed here so the protocol does
-    /// not grow a new shape when a client actually gets to answer one.
+    /// Produced by the elicitation bus pump (the questions wait on the bus,
+    /// the same way permission prompts do); the client answers with an
+    /// `elicitation_response` naming `request_id`.
     ElicitationRequest {
         /// The id to answer with.
         request_id: String,
-        /// The question.
-        message: String,
+        /// The questions to put to the person.
+        questions: Vec<codape_core::elicitation::ElicitationQuestion>,
     },
     /// An advisory message from the engine (degradation warnings, and the like).
     Notification {
@@ -243,16 +249,12 @@ pub(super) fn query_frame(id: &str, event: EngineEvent) -> Option<String> {
             call_id,
             result: codape_core::wire_protocol::WireToolResult::from(result),
         },
-        EngineEvent::ElicitationRequest {
-            id: request_id,
-            message,
-        } => WsResponseKind::ElicitationRequest {
-            request_id,
-            message,
-        },
         EngineEvent::Notification { message } => WsResponseKind::Notification { message },
         // Everything else — compaction bookkeeping, sub-agent events the
         // parent renders, mod UI the terminal owns — has no frame yet.
+        // Elicitation is framed by the bus pump (`elicitation_frame`), which
+        // carries the full questions; the engine event alone has only a
+        // message, so it falls here.
         _ => return None,
     };
     serde_json::to_string(&WsResponse {
@@ -318,4 +320,50 @@ pub(super) const fn confirmation_response(
         }
         PermissionDecision::Denied => codape_core::confirmation_bus::ConfirmationResponse::Denied,
     }
+}
+
+/// The next elicitation question, for a select loop that must also end when
+/// the turn does. Resolves to `None` when the session has no elicitation
+/// channel, mirroring [`next_prompt`].
+pub(super) async fn next_elicitation(
+    elicitation: Option<codape_core::elicitation_bus::ElicitationBus>,
+) -> Option<codape_core::elicitation_bus::ElicitationRequest> {
+    match elicitation {
+        Some(bus) => bus.next_request().await,
+        None => std::future::pending().await,
+    }
+}
+
+/// The elicitation frame for a request waiting on the elicitation bus.
+pub(super) fn elicitation_frame(
+    query_id: &str,
+    request: &codape_core::elicitation_bus::ElicitationRequest,
+) -> Option<String> {
+    serde_json::to_string(&WsResponse {
+        id: query_id.to_string(),
+        kind: WsResponseKind::ElicitationRequest {
+            request_id: request.id.clone(),
+            questions: request.questions.clone(),
+        },
+    })
+    .ok()
+}
+
+/// The bus result a client's elicitation answer means.
+pub(super) fn elicitation_result(
+    request_id: &str,
+    selected: Vec<String>,
+    other_text: Option<String>,
+    cancel: bool,
+) -> codape_core::elicitation::ElicitationResult {
+    if cancel {
+        return codape_core::elicitation::ElicitationResult::Cancelled;
+    }
+    codape_core::elicitation::ElicitationResult::Responded(
+        codape_core::elicitation::ElicitationResponse {
+            request_id: request_id.to_string(),
+            selected,
+            other_text,
+        },
+    )
 }

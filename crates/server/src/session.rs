@@ -23,7 +23,10 @@ mod protocol;
 pub use protocol::{
     PermissionDecision, WsEvent, WsRequest, WsRequestKind, WsResponse, WsResponseKind,
 };
-use protocol::{confirmation_response, next_prompt, permission_frame, query_frame};
+use protocol::{
+    confirmation_response, elicitation_frame, elicitation_result, next_elicitation, next_prompt,
+    permission_frame, query_frame,
+};
 
 // ─── Structured JSON Protocol Types ──────────────────────────────────────
 
@@ -190,6 +193,9 @@ struct SessionEngineSlot {
     /// answer: the query task holds it for the whole turn, and the turn is
     /// exactly what is waiting for the answer.
     confirmations: Option<codape_core::confirmation_bus::ConfirmationBus>,
+    /// The bus the engine's elicitation questions arrive on, cloned out for
+    /// the same deadlock-free reason as `confirmations`.
+    elicitation: Option<codape_core::elicitation_bus::ElicitationBus>,
 }
 
 impl std::fmt::Debug for SessionEngineSlot {
@@ -725,6 +731,7 @@ impl Connection {
                             engine,
                             events,
                             confirmations,
+                            elicitation,
                         } = factory();
                         let slot = SessionEngineSlot {
                             interrupt: engine.interrupt_handle(),
@@ -733,6 +740,7 @@ impl Connection {
                                 events,
                             })),
                             confirmations,
+                            elicitation,
                         };
                         shared.engines.insert(session_id.to_string(), slot.clone());
                         slot
@@ -747,6 +755,7 @@ impl Connection {
                 // same task that pumps the event stream — one writer, so a
                 // prompt cannot overtake the `tool_call_start` it belongs to.
                 let confirmations = slot.confirmations.clone();
+                let elicitation = slot.elicitation.clone();
                 tokio::spawn(async move {
                     let mut guard = slot.engine.lock().await;
                     let SessionEngine { engine, events } = &mut *guard;
@@ -763,6 +772,7 @@ impl Connection {
                         // Re-armed after each prompt: a pinned future that has
                         // already resolved must not be polled again.
                         let mut prompts = Box::pin(next_prompt(confirmations.clone()));
+                        let mut elicitations = Box::pin(next_elicitation(elicitation.clone()));
                         loop {
                             tokio::select! {
                                 // Events first: a prompt that is emitted
@@ -784,6 +794,14 @@ impl Connection {
                                         break Err("client disconnected".to_string());
                                     }
                                     prompts = Box::pin(next_prompt(confirmations.clone()));
+                                }
+                                request = &mut elicitations => {
+                                    if let Some(request) = request
+                                        && let Some(frame) = elicitation_frame(&id, &request)
+                                        && out.send(frame).is_err() {
+                                        break Err("client disconnected".to_string());
+                                    }
+                                    elicitations = Box::pin(next_elicitation(elicitation.clone()));
                                 }
                                 result = &mut submit => break result,
                             }
@@ -889,12 +907,52 @@ impl Connection {
                 });
                 None
             }
-            WsRequestKind::ElicitationResponse { response: _ } => Some(WsResponse::error(
-                &req.id,
-                "unsupported",
-                "a served session installs no elicitation handler, so no elicitation is waiting \
-                 for an answer",
-            )),
+            WsRequestKind::ElicitationResponse {
+                selected,
+                other_text,
+                cancel,
+            } => {
+                let bus = self
+                    .shared
+                    .lock()
+                    .engines
+                    .get(session_id)
+                    .and_then(|slot| slot.elicitation.clone());
+                let Some(bus) = bus else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_pending_request",
+                        "this session has no elicitation channel, so nothing is waiting for an \
+                         answer",
+                    ));
+                };
+                // Delivered without the engine lock, for the same reason as a
+                // permission response: the turn holding the lock is what waits.
+                let id = req.id.clone();
+                let out = out.clone();
+                let result = elicitation_result(&id, selected, other_text, cancel);
+                tokio::spawn(async move {
+                    let delivered = bus.respond(&id, result).await;
+                    let frame = if delivered {
+                        WsResponse {
+                            id,
+                            kind: WsResponseKind::Notification {
+                                message: "elicitation recorded".to_string(),
+                            },
+                        }
+                    } else {
+                        WsResponse::error(
+                            &id,
+                            "no_pending_request",
+                            "no elicitation is waiting under that id",
+                        )
+                    };
+                    if let Ok(json) = serde_json::to_string(&frame) {
+                        let _ = out.send(json);
+                    }
+                });
+                None
+            }
         }
     }
 }

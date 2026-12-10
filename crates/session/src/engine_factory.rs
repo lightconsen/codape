@@ -38,6 +38,8 @@ pub struct SessionEngineParts {
     pub events: tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
     /// Where the engine's permission prompts wait for an answer.
     pub confirmations: Option<codape_core::confirmation_bus::ConfirmationBus>,
+    /// Where the engine's elicitation questions wait for an answer.
+    pub elicitation: Option<codape_core::elicitation_bus::ElicitationBus>,
 }
 
 impl std::fmt::Debug for SessionEngineParts {
@@ -45,6 +47,7 @@ impl std::fmt::Debug for SessionEngineParts {
         formatter
             .debug_struct("SessionEngineParts")
             .field("has_confirmations", &self.confirmations.is_some())
+            .field("has_elicitation", &self.elicitation.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -197,10 +200,18 @@ pub fn serve_engine_factory(
         let confirmations = codape_core::confirmation_bus::ConfirmationBus::new(16);
         engine.set_confirmation_bus(confirmations.clone());
 
+        // The elicitation counterpart: a served session's questions wait on
+        // this bus for the client's answer, the same way permission prompts do.
+        let elicitation = codape_core::elicitation_bus::ElicitationBus::new(4);
+        engine.set_elicitation_handler(Box::new(
+            codape_core::elicitation::BusElicitationHandler::new(elicitation.clone()),
+        ));
+
         SessionEngineParts {
             engine,
             events: rx,
             confirmations: Some(confirmations),
+            elicitation: Some(elicitation),
         }
     }))
 }
