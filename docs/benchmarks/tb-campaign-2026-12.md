@@ -389,9 +389,29 @@ paired control that passed on the identical model.
 12/14. #179's residual there is a **gateway output ceiling**, not a codape defect,
 and should stop consuming investigation time.
 
+### The re-measure: #191 turned the harness case into a pass
+
+`coq-block-bound` was re-run against a build containing #191 (job
+`2026-12-10__18-01-48`, fresh clone, guarded on the fix's own test marker):
+
+> **reward 1.0, 4/4 passed** — including `test_axiom_whitelist` and
+> `test_no_admit_in_source`, the two the wall-killed run missed.
+
+That is the same score the Claude Code arm reached on the same gateway and the same
+model, which closes the loop the pairing was built for: the task was never a model
+ceiling, it was a `z-ai/`-namespaced model id missing the context-window table, and
+the miss cost the run its one retry. A harness bug, fixed, worth one Terminal-Bench
+task — the honest size of it.
+
+`photonic-waveguide-routing` was not re-measured and is not expected to move: both
+arms failed identically there, with Claude's ending on `OutputTokenExceededError`.
+If it is revisited, the question is the gateway's soft cap on a raised thinking
+budget, not our table lookup.
+
 ### What to do next
 
-1. ~~`coq-block-bound` as the reproduction case for wall-continuation~~ — **root
+1. ~~`coq-block-bound` as the reproduction case for wall-continuation~~ — **re-measured:
+   reward 1.0, 4/4** (job `2026-12-10__18-01-48`), so this item is closed — **root
    cause found, fixed**: the death was upstream of the loop. The run's model id was
    `z-ai/glm-5.3-flash`; `normalized_model_name` stripped only a hand-listed set of
    router namespaces (`openrouter/`, `anthropic/`, `deepseek/`, …) and
