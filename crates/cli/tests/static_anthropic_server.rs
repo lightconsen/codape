@@ -349,15 +349,40 @@ fn extract_text_from_sse(sse: &str) -> String {
 // passed. These tests hold the new contract: named a script, got a script, or stop.
 
 fn server_command(args: &[&str], cwd: Option<&std::path::Path>) -> std::process::Command {
-    let binary = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+    // Cargo exports the path of its own package's binaries to the integration tests
+    // it runs. That is the binary built *for this run*, in whatever target directory
+    // the caller picked — which is what `cargo llvm-cov` moves. Preferring it is what
+    // keeps these tests off the build lock: with only the `cargo run` fallback they
+    // each tried to rebuild the server and timed out at 20 s in the Coverage job.
+    let from_cargo = std::env::var("CARGO_BIN_EXE_static-anthropic-server")
+        .ok()
+        .filter(|path| std::path::Path::new(path).exists());
+    let prebuilt = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/debug/static-anthropic-server");
-    let mut cmd = if binary.exists() {
-        let mut cmd = std::process::Command::new(&binary);
+    let mut cmd = if let Some(path) = from_cargo.or_else(|| {
+        prebuilt
+            .exists()
+            .then(|| prebuilt.to_string_lossy().into_owned())
+    }) {
+        let mut cmd = std::process::Command::new(path);
         cmd.args(args);
         cmd
     } else {
+        // Last resort: `--manifest-path` because these tests set the server's working
+        // directory to a tempdir, and cargo finds its workspace by walking up from the
+        // cwd — without it the fallback dies on "could not find Cargo.toml" (exit 101).
+        let manifest = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml");
         let mut cmd = std::process::Command::new("cargo");
-        cmd.args(["run", "--quiet", "--bin", "static-anthropic-server", "--"]);
+        cmd.args([
+            "run",
+            "--quiet",
+            "--locked",
+            "--manifest-path",
+            manifest.to_str().expect("utf-8 manifest path"),
+            "--bin",
+            "static-anthropic-server",
+            "--",
+        ]);
         cmd.args(args);
         cmd
     };

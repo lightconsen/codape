@@ -6,3 +6,4 @@ crates/cli/src/orchestrator/commands.rs the `update` and `plugin typecheck` subc
 crates/cli/src/repl/impl_submit.rs submit_prompt's SIGTERM arm: the person asked the process to die; PID file removed, monitors killed, then exit 128+15
 crates/cli/src/repl/run_tui.rs run_tui propagates a signal's exit status after the session-end hook and artifact serving have run — the normal teardown already happened
 crates/cli/src/tmux.rs apply() wraps the session in tmux and exits with the child's status; nothing is owned beyond that point
+crates/cli/src/bin/static_anthropic_server.rs a fixture server handed a script it cannot read must fail the harness rather than serve built-in answers and look healthy; it owns no transcripts, monitors or buffers to flush
