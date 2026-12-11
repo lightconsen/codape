@@ -364,7 +364,7 @@ dataset — but its own README points new users at Harbor, and Harbor is what
 Terminal-Bench 4.1 is published against (`v4.1.0`, 2026-11-03, 66 tasks). The
 two adapters share no base class, so they are separate files; deleting the old
 one would strand the runs recorded in
-[terminal-bench.md](../../docs/terminal-bench.md).
+[terminal-bench.md](../../docs/benchmarks/terminal-bench.md).
 
 ### Running an arm: `run-harbor.sh`
 
@@ -436,7 +436,7 @@ the trial. What it enforces that a hand-typed command does not:
 - **The Claude arm gets the same setup multiplier.** `--agent-setup-timeout-
   multiplier 6` applied to the Codape arm only in the sweep, which is why five
   `AgentSetupTimeoutError` trials sit in the Claude column
-  ([tb-harbor-4.1.md](../../docs/tb-harbor-4.1.md)). That was a configuration
+  ([tb-harbor-4.1.md](../../docs/benchmarks/tb-harbor-4.1.md)). That was a configuration
   asymmetry, not a model property, so both arms get it here.
 
 `prices.json` is the price table `--pricing` uploads; it lived outside the
@@ -975,7 +975,7 @@ letter short and unreachable, for an entire 108-trial sweep.
   `CERTIFICATE_VERIFY_FAILED` on live HTTPS endpoints. Neither batch had empty
   patches or error instances. Run IDs, timings, patch sizes, and the reasons
   these are pipeline checks rather than scores are recorded in
-  [`docs/benchmark.md`](../../docs/benchmark.md#swe-bench-run-history).
+  [`docs/benchmark.md`](../../docs/benchmarks/benchmark.md#swe-bench-run-history).
 - Two zero-token corrected-grammar replays of the Verified batch's unresolved
   instance, both resolving 1/1 with 3/3 FAIL_TO_PASS and 732/732 PASS_TO_PASS:
   `verified-astropy14369-grammarfix-20261110-140245` (12 764 bytes) and a

@@ -16,6 +16,7 @@ members = [
     "crates/server",
     "crates/ui",
     "crates/events",
+    "crates/session",
     "crates/config",
     "crates/telemetry",
     "crates/cli",
@@ -133,6 +134,7 @@ hex = "0.4"
 rand_core = { version = "0.6", features = ["getrandom"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
+schemars = "1"
 
 # OAuth2
 oauth2 = "5"

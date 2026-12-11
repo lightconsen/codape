@@ -5,14 +5,13 @@
 //! Split out of the REPL monolith (6.5).
 
 use anyhow::Result;
+// Brings `write!` into scope for the checkpoint nudge below; unused as a method here.
+use std::fmt::Write as _;
 
 use codape_core::engine::TerminalReason;
-use codape_core::types::EngineEvent;
-
-use crate::session_resume;
+use codape_core::types::{Message, MessageContent};
 
 use super::ReplLoop;
-use super::ui_actions::protocol_frame;
 impl super::ReplLoop {
     /// Run one prompt with no UI: the answer (or protocol stream) on stdout,
     /// Run a single query in non-interactive (headless) mode.
@@ -22,7 +21,7 @@ impl super::ReplLoop {
     /// A failure to serve is logged by [`Self::start_artifact_serving`] and
     /// does not stop the turn.
     pub async fn run_headless(&mut self, prompt: &str) -> Result<String> {
-        if let Some(error) = self.setup_error.as_deref() {
+        if let Some(error) = self.host.setup_error.as_deref() {
             return Err(anyhow::anyhow!("{error}"));
         }
 
@@ -30,22 +29,24 @@ impl super::ReplLoop {
         // Headless starts used to leave a previous session's stale "running"
         // records alone. Settle them and report on stderr: stdout carries the
         // answer (or the protocol stream) and must not gain a banner.
-        for notification in self.background_job_notifications() {
+        for notification in self.host.background_job_notifications() {
             tracing::info!("{notification}");
             eprintln!("{notification}");
         }
-        if let Some(monitors) = self.plugins.monitors.clone() {
-            match crate::plugin_monitors::PluginMonitorSupervisor::start(
+        if let Some(monitors) = self.host.plugins.monitors.clone() {
+            match codape_session::plugin_monitors::PluginMonitorSupervisor::start(
                 &monitors,
-                std::path::Path::new(&self.cwd),
+                std::path::Path::new(&self.host.cwd),
             ) {
-                Ok(supervisor) => self.plugins.supervisor = Some(supervisor),
+                Ok(supervisor) => self.host.plugins.supervisor = Some(supervisor),
                 Err(error) => tracing::warn!(%error, "plugin monitors were not started"),
             }
         }
         let mut result = self.run_headless_turn(prompt).await;
+        result = self.checkpoint_required_artifacts(result, prompt).await;
         result = self.continue_until_artifacts(result, prompt).await;
         result = self.continue_after_stall(result, prompt).await;
+        result = self.continue_without_tests(result, prompt).await;
 
         // Mod submissions become ordinary turns after the person's turn. The
         // same loop guard as the interactive path applies: submit what was
@@ -56,11 +57,11 @@ impl super::ReplLoop {
             let mut output = first.clone();
             let mut failure = None;
             let mut pending: std::collections::VecDeque<String> =
-                self.mods.submit_queue.take().into();
+                self.host.mods.submit_queue.take().into();
             let mut auto_turns = 0usize;
             let mut submitted = 0usize;
             loop {
-                pending.extend(self.mods.submit_queue.take());
+                pending.extend(self.host.mods.submit_queue.take());
                 let mut submissions = Vec::new();
                 for action in plan_mod_drain(&mut pending, auto_turns, submitted) {
                     match action {
@@ -107,7 +108,7 @@ impl super::ReplLoop {
         // tree back against the task and repair once if the review finds a
         // problem. A run that already failed stays failed: there is nothing
         // to review, and its error is the result.
-        if self.options.verify_on_finish && result.is_ok() {
+        if self.host.options.verify_on_finish && result.is_ok() {
             let answer = result.unwrap_or_default();
             match self.run_verification_pass(prompt).await {
                 Ok(report) => result = Ok(join_verification_report(&answer, &report)),
@@ -126,7 +127,7 @@ impl super::ReplLoop {
         // turn, so a session record is written here rather than from the
         // command that happened to end it. The engine latches, so the
         // interactive exit path and an interrupt cannot fire it a second time.
-        if let Some(engine) = self.session.engine.as_ref() {
+        if let Some(engine) = self.host.session.engine.as_ref() {
             let reason = if result.is_ok() { "completed" } else { "error" };
             engine.fire_session_end_hook(reason).await;
         }
@@ -134,8 +135,8 @@ impl super::ReplLoop {
         // Headless runs used to leave no transcript behind, so `--print`
         // sessions could not be resumed or found by `/resume`. Persist what
         // the turn produced; slash-command-only runs are covered too.
-        self.persist_headless_session();
-        if let Some(mut supervisor) = self.plugins.supervisor.take() {
+        self.host.persist_headless_session();
+        if let Some(mut supervisor) = self.host.plugins.supervisor.take() {
             supervisor.stop().await;
         }
         self.stop_artifact_serving().await;
@@ -213,7 +214,7 @@ impl super::ReplLoop {
         // (`diff.<driver>.textconv` can point anywhere); `-c
         // safe.directory=<cwd>` keeps the container-checkout read working
         // without the wildcard's blanket waiver.
-        let safe = format!("safe.directory={}", self.cwd);
+        let safe = format!("safe.directory={}", self.host.cwd);
         let runs: [(&str, Vec<&str>); 3] = [
             (
                 "git status --porcelain",
@@ -239,7 +240,7 @@ impl super::ReplLoop {
         for (label, args) in runs {
             let output = match codape_core::git_hardening::git_command()
                 .args(&args)
-                .current_dir(&self.cwd)
+                .current_dir(&self.host.cwd)
                 .output()
             {
                 Ok(output) => output,
@@ -272,44 +273,71 @@ impl super::ReplLoop {
         out
     }
 
-    /// Write the transcript and index entry for a headless session.
-    pub fn persist_headless_session(&self) {
-        if self.options.no_persistence {
-            return;
+    /// Whether the session's transcript shows enough tool calls to be real
+    /// work rather than a question.
+    fn session_did_real_work(&self) -> bool {
+        match self.host.session.engine.as_ref() {
+            Some(engine) => session_tool_call_count(&engine.session().messages) >= 3,
+            None => false,
         }
-        let Some(engine) = self.session.engine.as_ref() else {
-            return;
+    }
+
+    /// After the first turn, ask for a baseline delivery when the deliverable
+    /// is still missing.
+    ///
+    /// The end-of-run artifact continuation comes too late for the failure
+    /// that earned it: `rs-archive-clone` spent three hours and 368 turns
+    /// reverse-engineering a codec, never once wrote `/app/archive-clone`,
+    /// and died in a context-bloated stall — every rescue nudge after that
+    /// point met a session too big to answer in turn. The checkpoint fires
+    /// while the session is young and can still act: write a first working
+    /// version now, keep it current in later turns. Once, and only when the
+    /// first turn did real tool work — a research turn with nothing produced
+    /// yet has nothing to deliver.
+    pub async fn checkpoint_required_artifacts(
+        &mut self,
+        result: Result<String>,
+        prompt: &str,
+    ) -> Result<String> {
+        if prompt.starts_with('/') {
+            return result;
+        }
+        let Ok(_) = &result else {
+            return result;
         };
-        let session = engine.session();
-        if session.messages.is_empty() {
-            return;
+        let (missing, hedged) = self.unfinished_required_artifacts();
+        if missing.is_empty() && hedged.is_empty() {
+            return result;
         }
-        let session_id = session.session_id.to_string();
-        let store = codape_memory::transcript::TranscriptStore::new(
-            session_resume::transcript_dir(&self.cwd),
-        );
-        if let Err(error) = store.rewrite(&session_id, &session.messages) {
-            tracing::warn!(%error, "headless transcript was not written");
-            return;
+        if !self.session_did_real_work() {
+            return result;
         }
-        session_resume::index_saved_session(
-            &self.cwd,
-            &session_id,
-            session.title.as_deref(),
-            &session.messages,
+        tracing::info!(
+            missing = ?missing,
+            hedged = ?hedged,
+            "deliverable checkpoint: first turn ended with required artifacts unfinished"
         );
-        session_resume::index_session_usage(
-            &self.cwd,
-            &session_id,
-            session.cost_usd,
-            i64::try_from(
-                session.usage.input_tokens
-                    + session.usage.output_tokens
-                    + session.usage.cache_read_tokens
-                    + session.usage.cache_creation_tokens,
-            )
-            .unwrap_or(i64::MAX),
+        let mut nudge = format!(
+            "Checkpoint: the request's deliverable is still missing: {}. Write a first working \
+             version to those paths now — a partial but correct deliverable is worth points, an \
+             empty path is worth zero. Keep the same paths current from here on: update the \
+             files as the work improves, and never leave them empty at the end.",
+            missing.join("; ")
         );
+        if !hedged.is_empty() {
+            if !missing.is_empty() {
+                nudge.push_str(" Also: ");
+            }
+            // `write!` into the same buffer rather than `push_str(&format!(..))`.
+            let _ = write!(
+                nudge,
+                "these deliverables already hedge in a field — {} — and a field left as \
+                 `unknown` or `not-applicable` scores as no answer at all. Derive the real value \
+                 from the data on disk and rewrite the file with it.",
+                hedged.join("; ")
+            );
+        }
+        self.run_headless_turn(&nudge).await
     }
 
     /// Send a finished headless run back to work when its deliverable is
@@ -322,6 +350,11 @@ impl super::ReplLoop {
     /// given (`--require-artifact`, or the paths the request names), and the
     /// continuation is capped: a model that will not produce the artifact in
     /// three tries will not produce it in ten.
+    ///
+    /// A turn that ended in an error gets one rescue as well, when the session
+    /// behind it did real work: the error is already on the wire as a frame,
+    /// but the graded artifact still beats the error message. The rescue
+    /// result replaces the error only if the rescue itself finished.
     pub async fn continue_until_artifacts(
         &mut self,
         mut result: Result<String>,
@@ -329,31 +362,49 @@ impl super::ReplLoop {
     ) -> Result<String> {
         /// How many times a finished run is sent back for a missing artifact.
         const MAX_ARTIFACT_CONTINUATIONS: usize = 3;
+        /// How many times it is sent back to fill in a hedged field. Smaller than the
+        /// missing-artifact budget on purpose: a deliverable is already on disk, and a
+        /// model that wrote `not-applicable` once often will not derive it on a second
+        /// ask either — every round past that is cost without a change in answer.
+        const MAX_HEDGE_CONTINUATIONS: usize = 2;
 
         if prompt.starts_with('/') {
             return result;
         }
         let mut continuations = 0;
+        let mut hedge_rounds = 0;
+        let mut error_rescued = false;
         loop {
-            let Ok(_) = &result else {
-                return result;
-            };
-            let missing = self.missing_required_artifacts();
-            if missing.is_empty() || continuations >= MAX_ARTIFACT_CONTINUATIONS {
+            let (missing, hedged) = self.unfinished_required_artifacts();
+            if missing.is_empty() && hedged.is_empty() {
                 return result;
             }
-            continuations += 1;
-            let reminder = format!(
-                "The turn ended, but the request's deliverable is still missing: {}. Produce it \
-                 now from what you already have: write the best version that meets the stated \
-                 format to that path, then confirm it exists and is not empty. Do not start a new \
-                 search or change approach.",
-                missing.join("; ")
-            );
+            if result.is_err() {
+                if error_rescued {
+                    return result;
+                }
+                if !self.session_did_real_work() {
+                    return result;
+                }
+                error_rescued = true;
+            } else if !missing.is_empty() {
+                if continuations >= MAX_ARTIFACT_CONTINUATIONS {
+                    return result;
+                }
+                continuations += 1;
+            } else {
+                if hedge_rounds >= MAX_HEDGE_CONTINUATIONS {
+                    return result;
+                }
+                hedge_rounds += 1;
+            }
+            let reminder = unfinished_artifact_reminder(&missing, &hedged);
             tracing::info!(
                 missing = ?missing,
+                hedged = ?hedged,
                 attempt = continuations,
-                "headless turn ended without the required artifact"
+                hedge_attempt = hedge_rounds,
+                "headless turn ended with the required artifact unfinished"
             );
             eprintln!("{reminder}");
             result = self.run_headless_turn(&reminder).await;
@@ -377,11 +428,11 @@ impl super::ReplLoop {
         if prompt.starts_with('/') {
             return result;
         }
-        if !Self::terminal_is_a_stall(self.last_terminal.as_ref()) {
-            self.last_terminal = None;
+        if !Self::terminal_is_a_stall(self.host.last_terminal.as_ref()) {
+            self.host.last_terminal = None;
             return result;
         }
-        self.last_terminal = None;
+        self.host.last_terminal = None;
         tracing::info!(
             "headless turn ended with no output after a productive run; re-submitting once"
         );
@@ -400,6 +451,58 @@ impl super::ReplLoop {
         )
     }
 
+    /// Send a run that did real work but never ran a test back once.
+    ///
+    /// Three benchmark runs delivered code the graded tests then failed — a
+    /// `remove_node` that left an incident edge behind, an anonymization
+    /// token that collided between two entities — and in each one the model
+    /// had spent a whole session verifying its work with *self-built*
+    /// scripts while the task's own test suite sat unrun in the container.
+    /// The prompt's self-verification rule does not move this model to run
+    /// graded tests (three runs, zero test-like calls between them), so the
+    /// harness says it once: a session with real tool work behind it and no
+    /// test-like command anywhere in its transcript gets one re-submission
+    /// that asks for the suite. Whatever happens after that is reported.
+    ///
+    /// Opt-in, not default: an ordinary one-shot headless run should not grow
+    /// a turn, and a session recorded by the cassette harness cannot grow one
+    /// either (the replay would ask for a recording that does not exist). The
+    /// benchmark adapter sets `CODAPE_HEADLESS_TEST_NUDGE=1` for its runs.
+    pub async fn continue_without_tests(
+        &mut self,
+        result: Result<String>,
+        prompt: &str,
+    ) -> Result<String> {
+        if prompt.starts_with('/') {
+            return result;
+        }
+        if !test_nudge_enabled() {
+            return result;
+        }
+        let Ok(_) = &result else {
+            return result;
+        };
+        let needs_nudge = match self.host.session.engine.as_ref() {
+            Some(engine) => session_needs_test_nudge(&engine.session().messages),
+            None => false,
+        };
+        if !needs_nudge {
+            return result;
+        }
+        tracing::info!("headless session ended with tool work but no test run; re-submitting once");
+        let nudge = "This session did real work with tools but never ran a test suite. \
+             Before finishing: locate the task's own tests (a tests/ directory, a \
+             test_*.py, a Makefile or package.json target, a runner config) and run \
+             them the way the repository runs them. Fix any failure the run points at \
+             in the code — never by editing the test. If no test suite exists, do not \
+             fall back to a spot check: derive a property checklist from the task's \
+             own statement — every stated requirement becomes one assertion (row \
+             counts, uniqueness, cross-file consistency, formats, invariants the \
+             wording implies) — write each assertion as code, and run it against the \
+             deliverable now. Say in one line why no suite was run.";
+        self.run_headless_turn(nudge).await
+    }
+
     pub async fn run_headless_turn(&mut self, prompt: &str) -> Result<String> {
         if prompt.starts_with('/') {
             // Slash commands go through the same dispatch the interactive
@@ -413,8 +516,8 @@ impl super::ReplLoop {
             // template for a turn. Running it and stopping would print the
             // expansion and never ask the model, which is the one thing the
             // file exists to do.
-            if let Some(expanded) = self.session.effects.pending_submit_prompt.take() {
-                if self.session.engine.is_none() {
+            if let Some(expanded) = self.host.session.effects.pending_submit_prompt.take() {
+                if self.host.session.engine.is_none() {
                     return Err(anyhow::anyhow!(
                         "No QueryEngine configured. Set ANTHROPIC_API_KEY or run `codape --api-key <key>`"
                     ));
@@ -430,7 +533,7 @@ impl super::ReplLoop {
             return Ok(String::from_utf8_lossy(&buffer).into_owned());
         }
 
-        if self.session.engine.is_none() {
+        if self.host.session.engine.is_none() {
             return Err(anyhow::anyhow!(
                 "No QueryEngine configured. Set ANTHROPIC_API_KEY or run `codape --api-key <key>`"
             ));
@@ -441,7 +544,7 @@ impl super::ReplLoop {
         // `SessionStart` is fired first: its `watchPaths` have to be known
         // before the watcher starts, and the turn's own lazy call then no-ops.
         #[cfg(feature = "hot-reload")]
-        let watcher = self.spawn_headless_file_watcher().await;
+        let watcher = self.host.spawn_headless_file_watcher().await;
 
         // Route to the QueryEngine rather than a placeholder.
         let output = self.submit_prompt(prompt, true).await;
@@ -467,51 +570,21 @@ impl super::ReplLoop {
         protocol: &mut Option<codape_events::MessageSink<Box<dyn std::io::Write + Send + Sync>>>,
         session_id: &str,
     ) {
-        self.drain_events_inner(output, protocol.as_mut(), session_id);
+        let mut mod_ui = Vec::new();
+        self.host
+            .drain_events_inner(output, protocol.as_mut(), session_id, &mut mod_ui);
+        if !mod_ui.is_empty() {
+            append_mod_ui_block(output, &mod_ui);
+        }
     }
 
     #[cfg(test)]
     pub fn drain_events(&mut self, output: &mut String) {
-        self.drain_events_inner(output, None, "");
-    }
-
-    pub fn drain_events_inner(
-        &mut self,
-        output: &mut String,
-        mut protocol: Option<
-            &mut codape_events::MessageSink<Box<dyn std::io::Write + Send + Sync>>,
-        >,
-        session_id: &str,
-    ) {
-        // Collect first: recording needs `&mut self`, while the receiver
-        // borrows `self.session.event_rx`.
-        let events: Vec<EngineEvent> = self
-            .session
-            .event_rx
-            .as_mut()
-            .map(|rx| std::iter::from_fn(|| rx.try_recv().ok()).collect())
-            .unwrap_or_default();
-        for event in events {
-            self.record_engine_event_telemetry(&event);
-            if let Some(sink) = protocol.as_mut()
-                && let Some(frame) =
-                    protocol_frame(&event, session_id, self.options.verbose_tool_input)
-                && let Err(error) = sink.emit(&frame)
-            {
-                tracing::warn!("could not write a protocol frame: {error}");
-            }
-            match event {
-                EngineEvent::TextDelta(delta) => output.push_str(&delta),
-                EngineEvent::ModUi(elements) => append_mod_ui_block(output, &elements),
-                // Everything else, panels included, is a surface's business.
-                // A panel in particular is a slot the host keeps on screen;
-                // this run has no surface, so there is nothing to update.
-                // Saying so would put a frame of noise in the middle of the
-                // answer for a mod that works perfectly well in the TUI.
-                _ => {}
-            }
+        let mut mod_ui = Vec::new();
+        self.host.drain_events_inner(output, None, "", &mut mod_ui);
+        if !mod_ui.is_empty() {
+            append_mod_ui_block(output, &mod_ui);
         }
-        self.drain_agent_observable_events();
     }
 }
 
@@ -888,6 +961,103 @@ pub const MAX_AUTO_MOD_TURNS: usize = 3;
 /// Most queued mod messages drained in one person-initiated turn.
 pub const MAX_MOD_PROMPTS_PER_TURN: usize = 8;
 
+/// Below this many tool calls a session is a question, not a task, and does
+/// not earn the test-suite nudge. A one-shot answer that read two files made
+/// two calls; a benchmark task that built and ran a pipeline makes dozens.
+const TEST_NUDGE_MIN_TOOL_CALLS: usize = 5;
+
+/// Whether the session opted into the test-suite nudge.
+///
+/// Non-empty and not one of the negative spellings enables it; unset keeps it
+/// off. The same switch convention as `CODAPE_DISABLE_ADOPT`.
+pub fn test_nudge_enabled() -> bool {
+    match std::env::var("CODAPE_HEADLESS_TEST_NUDGE") {
+        Ok(value) => {
+            let enabled = value.trim().to_ascii_lowercase();
+            !matches!(enabled.as_str(), "" | "0" | "false" | "no")
+        }
+        Err(_) => false,
+    }
+}
+
+/// Whether a session's transcript earns the one test-suite nudge.
+///
+/// The bar is deliberately blunt: enough tool calls to be real work, and not
+/// one test-like command among them. A session that ran its own `pytest`
+/// already meets the rule's spirit; a session that verified with self-built
+/// scripts is the miss the nudge exists for. Pure so it can be tested
+/// against a transcript without a turn loop.
+pub fn session_needs_test_nudge(messages: &[Message]) -> bool {
+    let calls = session_tool_call_count(messages);
+    calls >= TEST_NUDGE_MIN_TOOL_CALLS && !session_ran_tests(messages)
+}
+
+/// Count tool calls across a transcript.
+pub fn session_tool_call_count(messages: &[Message]) -> usize {
+    messages
+        .iter()
+        .filter(|m| matches!(m.content, MessageContent::ToolCall(_)))
+        .count()
+}
+
+/// Whether any tool call in the transcript looks like a test run.
+pub fn session_ran_tests(messages: &[Message]) -> bool {
+    messages.iter().any(|m| match &m.content {
+        MessageContent::ToolCall(call) => is_test_runner_call(call),
+        _ => false,
+    })
+}
+
+/// Whether a tool call would run a test suite.
+///
+/// Only shell calls are considered: the test runner's name has to appear in
+/// the command line, and a dedicated test tool would not need the nudge.
+fn is_test_runner_call(call: &codape_core::types::ToolCall) -> bool {
+    let is_shell = matches!(
+        call.name.to_ascii_lowercase().as_str(),
+        "bash" | "shell" | "sh"
+    );
+    if !is_shell {
+        return false;
+    }
+    let command = call
+        .input
+        .get("command")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default();
+    looks_like_test_command(command)
+}
+
+/// Whether a shell command looks like it runs a test suite.
+///
+/// Substring matching over the lowercased command: a runner invoked through
+/// a wrapper (`python -m pytest`, `npx jest`, `make -C build test`) still
+/// carries its name, and the false-positive cost is a nudge that tells the
+/// model to run the suite it was already running — harmless.
+pub fn looks_like_test_command(command: &str) -> bool {
+    const RUNNERS: [&str; 17] = [
+        "pytest",
+        "unittest",
+        "go test",
+        "cargo test",
+        "npm test",
+        "npm run test",
+        "yarn test",
+        "pnpm test",
+        "npx jest",
+        "vitest",
+        "make test",
+        "mvn test",
+        "gradle test",
+        "tox",
+        "ctest",
+        "run_tests",
+        "test_outputs",
+    ];
+    let lowered = command.to_ascii_lowercase();
+    RUNNERS.iter().any(|runner| lowered.contains(runner))
+}
+
 /// One thing the turn loop should do with mod submissions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ModDrainAction {
@@ -983,4 +1153,72 @@ pub fn mod_ui_key_action(
     }
 }
 
+/// The nudge for a run that stopped with a required deliverable unfinished.
+///
+/// The two kinds are named separately because they need different answers. A missing
+/// file is a delivery failure and wants "write your best version now"; a field that
+/// reads `unknown` is a reasoning failure, and telling that model to write its best
+/// guess is precisely the wrong instruction — it produces a second placeholder, or
+/// worse an invented number.
+fn unfinished_artifact_reminder(missing: &[String], hedged: &[String]) -> String {
+    let mut parts = Vec::new();
+    if !missing.is_empty() {
+        parts.push(format!(
+            "missing: {}. Produce it now from what you already have: write the best version that \
+             meets the stated format to that path, then confirm it exists and is not empty",
+            missing.join("; ")
+        ));
+    }
+    if !hedged.is_empty() {
+        parts.push(format!(
+            "answered with a placeholder instead of a value: {}. Replace each one with what the \
+             data you already have supports — derive it, and if the request needs a computation \
+             you have not run, run it now. Do not answer with another hedge, and do not invent a \
+             number you cannot support",
+            hedged.join("; ")
+        ));
+    }
+    format!(
+        "The turn ended, but the request's deliverable is not yet an answer — {}. Do not start a \
+         new search or change approach.",
+        parts.join("; and ")
+    )
+}
+
 impl ReplLoop {}
+
+#[cfg(test)]
+mod reminder_tests {
+    use super::unfinished_artifact_reminder;
+
+    #[test]
+    fn a_missing_file_is_asked_for_a_delivery_not_a_guess() {
+        let text = unfinished_artifact_reminder(&["/app/out.json".to_string()], &[]);
+        assert!(text.contains("missing: /app/out.json"), "{text}");
+        assert!(text.contains("write the best version"), "{text}");
+        assert!(!text.contains("placeholder"), "no hedge was found: {text}");
+    }
+
+    #[test]
+    fn a_hedged_field_is_asked_to_derive_and_not_to_guess() {
+        let hedged = vec!["/app/out.json (glycan_name reads \"not-applicable\")".to_string()];
+        let text = unfinished_artifact_reminder(&[], &hedged);
+        assert!(text.contains("answered with a placeholder"), "{text}");
+        assert!(text.contains("derive"), "{text}");
+        // The wording that would make it worse: telling a model to guess when it
+        // should compute.
+        assert!(!text.contains("write the best version"), "{text}");
+    }
+
+    #[test]
+    fn both_kinds_are_named_in_one_nudge() {
+        let text = unfinished_artifact_reminder(
+            &["/a".to_string()],
+            &["/b (x reads \"unknown\")".to_string()],
+        );
+        assert!(
+            text.contains("missing: /a") && text.contains("/b"),
+            "{text}"
+        );
+    }
+}

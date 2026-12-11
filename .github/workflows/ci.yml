@@ -237,6 +237,123 @@ jobs:
       - name: Check the git-spawn allowlist
         run: python3 scripts/check-git-spawns.py
 
+  # The two committed wire contracts: `schemas/protocol-v1.json` is what a
+  # stream-json host parses before it has any typed model of the frames
+  # (docs/agent-protocol.md), and `schemas/daemon-ws-v1.json` is what a daemon
+  # client speaks (docs/server-protocol.md). Both are generated — from
+  # `codape-events` and `codape-server` — and never hand-edited: a wire-type
+  # change that did not regenerate and review the schema fails here. Review the
+  # regenerated diff — removing or retyping a field a tolerant reader cannot
+  # skip is a protocol version bump, not a v1 edit.
+  protocol-schema:
+    name: Protocol schema
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Check the committed protocol schema
+        run: python3 scripts/check-protocol-schema.py
+      # The SDK conformance fixture is data too, and data can be wrong quietly: this
+      # re-derives the reader rules over it and refuses a fixture whose expectations
+      # disagree with the schema they claim to follow.
+      - name: Check the conformance vectors
+        run: python3 scripts/check-conformance-vectors.py
+
+  # The TypeScript SDK is a wrapper over the committed stream-json contract, so
+  # its tests are only worth what the binary they drive is worth: this job builds
+  # `codape` and the static Anthropic-compatible provider, then runs the suite
+  # against them with CODAPE_SDK_REQUIRE_E2E=1 (a missing binary fails the job
+  # rather than skipping). Node runs the TypeScript directly, so there is no
+  # build step to cache here — only the generated types and the type check.
+  sdk-typescript:
+    name: SDK (TypeScript)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Build the binaries the SDK drives
+        run: cargo build -p codape-cli --bins --locked
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sdks/typescript/package-lock.json
+      - name: Install the SDK dev dependencies
+        working-directory: sdks/typescript
+        run: npm ci
+      - name: Check the generated frame types are current
+        run: python3 scripts/gen-sdk-types.py --check
+      - name: Type check
+        working-directory: sdks/typescript
+        run: npm run typecheck
+      - name: Test
+        working-directory: sdks/typescript
+        env:
+          CODAPE_BIN: ${{ github.workspace }}/target/debug/codape
+          CODAPE_STATIC_BIN: ${{ github.workspace }}/target/debug/static-anthropic-server
+          CODAPE_SDK_REQUIRE_E2E: "1"
+        run: npm test
+
+  # The Python wrapper's subprocess transport is stdlib-only; its daemon transport
+  # sits behind `[daemon]`, which this job installs so that suite runs rather than
+  # skipping. It builds the binaries the E2E drives, then runs three suites with
+  # unittest. The generated types are checked against the committed schemas by the
+  # same script the TypeScript job uses, which is what keeps the two SDKs from
+  # describing the wire differently.
+  sdk-python:
+    name: SDK (Python)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - name: Build the binaries the SDK drives
+        run: cargo build -p codape-cli --bins --locked
+      - name: Check the generated frame types are current
+        run: python3 scripts/gen-sdk-types.py --check
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      # The subprocess transport needs nothing; the daemon transport sits behind an
+      # extra, which is installed here so `test_daemon.py` runs instead of skipping.
+      - name: Install the daemon extra
+        run: python3 -m pip install --quiet "websockets>=13"
+      - name: Test the wrapper against a scripted agent
+        run: python3 sdks/python/tests/test_run.py
+      - name: Test against the real binary
+        env:
+          CODAPE_BIN: ${{ github.workspace }}/target/debug/codape
+          CODAPE_STATIC_BIN: ${{ github.workspace }}/target/debug/static-anthropic-server
+          CODAPE_SDK_REQUIRE_E2E: "1"
+        run: |
+          python3 sdks/python/tests/test_e2e.py
+          python3 sdks/python/tests/test_daemon.py
+
+  # The retry workflow's selector decides whether a red `main` gets re-run at all,
+  # and a filter that matches nothing fails silently — which is how a cancelled
+  # `Test (macOS plist carrier)` left the branch red with the workflow reporting
+  # "nothing to retry". The filter lives in `scripts/retry-filter.jq` so this check
+  # can drive it with a table of job lists.
+  retry-filter:
+    name: Retry filter
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check the retry workflow's job filter
+        run: python3 scripts/check-retry-filter.py
+
   # `process::exit` skips destructors: telemetry and transcript writers never
   # flush and in-flight teardown never runs. Library code returns errors; the
   # entry points and the two signal handlers may exit, and their sites are

@@ -231,6 +231,7 @@ impl RemoteManagedSettingsClient {
     }
 
     /// Load the last cached checksum from disk.
+    #[cfg_attr(not(feature = "enterprise"), allow(dead_code))]
     fn load_cached_checksum(&self) -> Option<String> {
         self.cache_path
             .as_ref()
@@ -238,6 +239,7 @@ impl RemoteManagedSettingsClient {
     }
 
     /// Load full cached settings from disk (for offline fallback).
+    #[cfg_attr(not(feature = "enterprise"), allow(dead_code))]
     fn load_cached_settings(&self) -> Option<RemoteManagedSettings> {
         self.cache_path
             .as_ref()

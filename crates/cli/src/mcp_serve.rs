@@ -38,7 +38,7 @@ use codape_core::permissions::{PermissionChecker, PermissionMode, PermissionResu
 use codape_core::tool_executor::ToolExecutor as _;
 use codape_tools::{
     ExecutionContext, RegistryToolDispatcher, TaskStore, ToolExecutor as ToolsExecutor,
-    ToolRegistry, platform_shell_tool, register_builtin_tools,
+    platform_shell_tool,
 };
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
@@ -290,13 +290,14 @@ impl Server {
             ));
         }
 
-        let mut registry = ToolRegistry::new();
-        register_builtin_tools(&mut registry);
+        let registry = codape_session::runtime_tools::baseline_registry();
         let registry = Arc::new(registry);
 
         let mut dispatcher = RegistryToolDispatcher::new(
             registry,
-            Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config())),
+            Arc::new(ToolsExecutor::new(
+                codape_session::tool_sandbox::execution_config(),
+            )),
             ExecutionContext::Normal,
             cwd,
         );
@@ -556,8 +557,7 @@ async fn write_frame(frame: &Value) -> std::io::Result<()> {
 /// configured still applies.
 fn load_settings(cwd: &Path) -> codape_config::Settings {
     let user_path = codape_config::config_home().join("settings.json");
-    let project =
-        crate::orchestrator::StartupOrchestrator::find_project_config(&cwd.to_string_lossy());
+    let project = crate::orchestrator::find_project_config(&cwd.to_string_lossy());
     let service = codape_config::ConfigService::new(user_path, project)
         .with_local_config_path(cwd.join(".codape/settings.local.json"));
     match service.resolve_with_workspace_trust(false) {
@@ -585,8 +585,7 @@ mod tests {
     /// off because a test's temporary directory is not the session's working
     /// directory and the write policy is judged against the latter.
     fn server(cwd: &Path, mode: PermissionMode) -> Server {
-        let mut registry = ToolRegistry::new();
-        register_builtin_tools(&mut registry);
+        let registry = codape_session::runtime_tools::baseline_registry();
         let dispatcher = RegistryToolDispatcher::new(
             Arc::new(registry),
             Arc::new(ToolsExecutor::new(codape_tools::ExecutionConfig {
@@ -641,8 +640,7 @@ mod tests {
     fn the_published_surface_is_registered() {
         // A name in `exposed_tools` that no tool answers to would be a
         // documented capability the server cannot keep.
-        let mut registry = ToolRegistry::new();
-        register_builtin_tools(&mut registry);
+        let registry = codape_session::runtime_tools::baseline_registry();
         let names: std::collections::HashSet<String> = registry
             .all_descriptors()
             .into_iter()

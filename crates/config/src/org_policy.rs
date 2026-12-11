@@ -12,13 +12,22 @@ use std::collections::HashSet;
 pub enum OrgPolicyError {
     /// Policy not found for the given org.
     #[error("no policy found for org {org_id}")]
-    NotFound { org_id: String },
+    NotFound {
+        /// The organization the lookup was made for.
+        org_id: String,
+    },
     /// Policy violation — action not allowed.
     #[error("policy violation: {reason}")]
-    Violation { reason: String },
+    Violation {
+        /// Why the action was refused.
+        reason: String,
+    },
     /// Not authorized for this org.
     #[error("not authorized for org {org_id}")]
-    NotAuthorized { org_id: String },
+    NotAuthorized {
+        /// The organization the caller is not a member of.
+        org_id: String,
+    },
 }
 
 /// An organization-scoped remote policy.
