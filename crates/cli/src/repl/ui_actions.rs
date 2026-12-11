@@ -14,6 +14,8 @@ use std::sync::Arc;
 use tokio::sync::mpsc;
 
 use codape_core::confirmation_bus::{ConfirmationBus, ConfirmationRequest, ConfirmationResponse};
+use codape_core::elicitation::{ElicitationResponse, ElicitationResult};
+use codape_core::elicitation_bus::ElicitationBus;
 use codape_core::permissions::PermissionChecker;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InteractivePhase {
@@ -768,6 +770,11 @@ pub fn permission_request_args(arguments: &str) -> serde_json::Value {
 /// [`ConfirmationResponse::ApproveSession`]).
 pub type PermissionSessionApprovals = std::sync::Arc<std::sync::Mutex<HashMap<String, bool>>>;
 
+/// The request ids that belong to the elicitation bus, so the shared stdin
+/// reader routes an elicitation answer to the elicitation bus and a tool
+/// approval to the confirmation bus.
+pub type ElicitationIds = std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
+
 /// Turn one stdin line into a bus response.
 ///
 /// `None` for anything that is not a usable `control_response`; the reader
@@ -793,6 +800,31 @@ pub fn control_response_from_line(
         ControlDecision::Deny | ControlDecision::Error(_) => ConfirmationResponse::Denied,
     };
     Some((request_id, response))
+}
+
+/// Map an elicitation `control_response` line to the result the bus expects.
+///
+/// A `cancel` behavior is [`ElicitationResult::Cancelled`]; a `respond` behavior
+/// carries the host's selections/text. The handler trait returns a single
+/// [`ElicitationResponse`], so the first answer is used (the engine's heuristic
+/// elicitation asks one question).
+pub fn elicitation_response_from_line(line: &str) -> Option<(String, ElicitationResult)> {
+    use codape_events::protocol::ControlResponseFrame;
+    let frame = ControlResponseFrame::parse_line(line).ok()?;
+    let request_id = frame.response.request_id.clone();
+    if frame.is_elicitation_cancel() {
+        return Some((request_id, ElicitationResult::Cancelled));
+    }
+    let answers = frame.elicitation_answers()?;
+    let first = answers.answers.first()?;
+    Some((
+        request_id.clone(),
+        ElicitationResult::Responded(ElicitationResponse {
+            request_id,
+            selected: first.selected.clone(),
+            other_text: first.other_text.clone(),
+        }),
+    ))
 }
 
 /// Wait for a SIGTERM. Never resolves where there is no SIGTERM to catch.
@@ -823,12 +855,31 @@ pub async fn wait_for_sigterm(_signal: &mut Option<()>) {
 pub fn spawn_headless_control_reader(
     bus: ConfirmationBus,
     approvals: PermissionSessionApprovals,
+    elicitation: Option<(ElicitationBus, ElicitationIds)>,
+    mod_actions: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> tokio::task::JoinHandle<()> {
     use tokio::io::AsyncBufReadExt as _;
 
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            // A button press is not an answer to anything, so it is tried
+            // before the control-response parse rather than after: a press that
+            // found no channel is worth a log line, and one that reaches the
+            // control parser would be dropped as "not a control response" —
+            // which reads like a host bug and is a wiring one.
+            if let Some(id) = codape_events::protocol::ModActionFrame::id_from_line(&line) {
+                if let Some(tx) = mod_actions.as_ref() {
+                    if tx.send(id).is_err() {
+                        tracing::debug!("the turn ended before a mod press could be routed");
+                    }
+                } else {
+                    tracing::debug!(
+                        "a mod_action arrived on stdin with no mod UI channel to route it"
+                    );
+                }
+                continue;
+            }
             // Parse the id once to look up whether this request permitted a
             // session-wide answer; the helper re-parses the same line to
             // apply the mapping.
@@ -837,6 +888,19 @@ pub fn spawn_headless_control_reader(
                 continue;
             };
             let request_id = &frame.response.request_id;
+            // An elicitation answer goes to the elicitation bus, not the
+            // confirmation bus; the id set tells the two apart.
+            let is_elicitation = elicitation
+                .as_ref()
+                .is_some_and(|(_, ids)| ids.lock().is_ok_and(|ids| ids.contains(request_id)));
+            if is_elicitation {
+                if let Some((elic_bus, _)) = elicitation.as_ref()
+                    && let Some((id, result)) = elicitation_response_from_line(&line)
+                {
+                    elic_bus.respond(&id, result).await;
+                }
+                continue;
+            }
             let allowed = approvals
                 .lock()
                 .is_ok_and(|approvals| approvals.get(request_id).copied().unwrap_or(false));

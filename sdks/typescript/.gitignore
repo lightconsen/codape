@@ -1,0 +1,3 @@
+# npm's install tree. The lockfile next to it is committed, so CI installs the
+# same graph this package was tested against.
+node_modules

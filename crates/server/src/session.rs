@@ -4,7 +4,7 @@
 use codape_commands::registry::{CommandRegistry, register_all_commands};
 use codape_core::engine::{QueryEngine, SubmitOptions};
 use codape_core::types::EngineEvent;
-use codape_session::engine_factory::{EngineFactory, SessionEngineParts};
+use codape_session::engine_factory::{EngineFactory, EngineRequest, SessionEngineParts};
 use futures::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -19,6 +19,17 @@ use tracing::{debug, info, warn};
 use crate::auth::{AuthError, ServiceAuth};
 use crate::filter::{CommandFilter, SafetyLevel};
 
+mod protocol;
+pub use protocol::{
+    AttachFailure, AuthFailure, DAEMON_PROTOCOL_VERSION, PermissionDecision, ResumableSession,
+    SessionInfo, WsAck, WsAuth, WsAuthRejected, WsEvent, WsRequest, WsRequestKind, WsResponse,
+    WsResponseKind,
+};
+use protocol::{
+    SUPPORTED_DAEMON_VERSIONS, confirmation_response, elicitation_frame, elicitation_result,
+    mod_frames, next_elicitation, next_prompt, permission_frame, query_frame, resolve_surface,
+};
+
 // ─── Structured JSON Protocol Types ──────────────────────────────────────
 
 /// How long a connection may say nothing before it is considered gone.
@@ -28,321 +39,6 @@ use crate::filter::{CommandFilter, SafetyLevel};
 /// flat-300 s behavior. Applies only when nothing is owed to the client
 /// (no running query, no unanswered permission).
 const READ_IDLE_TIMEOUT: Duration = Duration::from_secs(600);
-
-/// Client → Server request message.
-#[derive(Debug, Serialize, Deserialize)]
-#[allow(missing_docs)]
-pub struct WsRequest {
-    /// Unique request ID for correlation.
-    pub id: String,
-    /// Request type.
-    #[serde(flatten)]
-    pub kind: WsRequestKind,
-}
-
-/// Type of client request.
-#[derive(Debug, Serialize, Deserialize)]
-#[allow(missing_docs)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum WsRequestKind {
-    /// Send a query/prompt to the assistant.
-    Query { content: String },
-    /// Interrupt the current query.
-    Interrupt,
-    /// Ping to keep the connection alive.
-    Ping,
-    /// Resolve a command the session wants to run.
-    ///
-    /// `line` is what the client typed: a slash command when it starts with
-    /// `/`, a shell command otherwise. The server answers whether the
-    /// session's role may run it at all — a command outside the role's
-    /// whitelist never resolves.
-    Command {
-        /// The command line, as typed.
-        line: String,
-    },
-    /// Answer a `permission_request` the server sent.
-    ///
-    /// `id` is the request id the prompt carried. Until it arrives the
-    /// engine is waiting: a client that never answers leaves the turn
-    /// paused, and one that disconnects has its pending prompts denied.
-    PermissionResponse {
-        /// What the person decided.
-        decision: PermissionDecision,
-    },
-    /// Answer an `elicitation_request` the server sent.
-    ///
-    /// Answers in the engine's own terms: a label chosen from the offered
-    /// options, or free text.
-    ElicitationResponse {
-        /// The chosen label, or the text the person typed.
-        response: String,
-    },
-}
-
-/// A client's answer to a permission prompt.
-///
-/// Serialized as the three decisions a person can make, not as a boolean:
-/// "yes, and stop asking for this tool" is a different answer from "yes,
-/// once", and flattening them loses the one the person chose.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PermissionDecision {
-    /// Allow this one call.
-    Approved,
-    /// Allow this tool for the rest of the session.
-    ApproveSession,
-    /// Refuse the call.
-    Denied,
-}
-
-/// Server → Client response message.
-#[derive(Debug, Serialize)]
-#[allow(missing_docs)]
-pub struct WsResponse {
-    /// Correlates to the request ID.
-    pub id: String,
-    /// Response payload.
-    #[serde(flatten)]
-    pub kind: WsResponseKind,
-}
-
-/// Type of server response.
-#[derive(Debug, Serialize)]
-#[allow(missing_docs)]
-#[serde(tag = "type", rename_all = "snake_case")]
-pub enum WsResponseKind {
-    /// Successful query response.
-    QueryOk { content: String },
-    /// Streaming chunk from a query in progress.
-    StreamChunk { chunk: String },
-    /// Query completed, and why it ended.
-    QueryDone {
-        /// How the turn finished: `completed`, `token_limit_stop`, and so on.
-        /// A truncated or interrupted answer is not the same as a finished one.
-        reason: String,
-    },
-    /// Ping response.
-    Pong,
-    /// The command resolved, and may run.
-    CommandResolved {
-        /// The command, as it was resolved.
-        command: String,
-        /// What the command does.
-        description: String,
-    },
-    /// A tool call started, during the query that requested it.
-    ///
-    /// Client-side this is what turns a stream of text into a transcript: a
-    /// client that only sees `stream_chunk` cannot show that the model ran a
-    /// command, only that it said something.
-    ToolCallStart {
-        /// The tool call identifier, for correlating with the end frame.
-        call_id: String,
-        /// Tool name.
-        name: String,
-        /// One-line, safe description of the activity.
-        summary: String,
-    },
-    /// A tool call finished, during the query that requested it.
-    ToolCallEnd {
-        /// The tool call identifier.
-        call_id: String,
-        /// The tool's output, and whether it failed.
-        result: codape_core::wire_protocol::WireToolResult,
-    },
-    /// The engine needs a person to allow or refuse a tool call.
-    ///
-    /// The turn is paused until `permission_response` arrives with this
-    /// `request_id`. A client that cannot prompt should answer `denied`
-    /// rather than staying silent: silence holds the turn open.
-    PermissionRequest {
-        /// The id to answer with.
-        request_id: String,
-        /// Tool name.
-        tool: String,
-        /// The tool's arguments, so the client can show what is being asked.
-        args: serde_json::Value,
-        /// Why the permission engine asked instead of deciding.
-        reason: String,
-        /// Whether "allow for the session" is an option.
-        allow_session: bool,
-    },
-    /// The engine is asking the person to choose or type an answer.
-    ///
-    /// This frame is not produced yet: a served session installs no
-    /// elicitation handler, so the engine cancels the question instead of
-    /// reading the daemon's stdin. It is listed here so the protocol does
-    /// not grow a new shape when a client actually gets to answer one.
-    ElicitationRequest {
-        /// The id to answer with.
-        request_id: String,
-        /// The question.
-        message: String,
-    },
-    /// An advisory message from the engine (degradation warnings, and the like).
-    Notification {
-        /// The message.
-        message: String,
-    },
-    /// A `permission_response` was delivered to the engine.
-    ///
-    /// Delivered, not obeyed: the engine is still deciding what the call
-    /// becomes. This frame says the answer reached the prompt it named, so a
-    /// client can tell a mis-addressed answer from an accepted one.
-    PermissionRecorded {
-        /// What was recorded.
-        decision: PermissionDecision,
-    },
-    /// Error response.
-    Error { code: String, message: String },
-}
-
-/// Server → Client unsolicited event (not correlated to a request).
-#[derive(Debug, Serialize)]
-#[allow(missing_docs)]
-#[serde(tag = "event", rename_all = "snake_case")]
-pub enum WsEvent {
-    /// Session is ready to receive messages.
-    SessionReady { session_id: String },
-    /// Warning that the session is approaching idle timeout.
-    IdleWarning { message: String },
-    /// Session has been closed.
-    SessionClosed { reason: String },
-    /// Rate limit exceeded.
-    RateLimited,
-}
-
-impl WsResponse {
-    fn error(id: &str, code: &str, message: &str) -> Self {
-        Self {
-            id: id.to_string(),
-            kind: WsResponseKind::Error {
-                code: code.to_string(),
-                message: message.to_string(),
-            },
-        }
-    }
-
-    fn pong(id: &str) -> Self {
-        Self {
-            id: id.to_string(),
-            kind: WsResponseKind::Pong,
-        }
-    }
-}
-
-/// The frame an engine event becomes, when it becomes one.
-///
-/// A `None` is an event with no client-facing shape: the tool-use summary is
-/// a renderer hint that rides in front of a `ToolCallStart` carrying the same
-/// text, and the remaining engine events are internal bookkeeping. Dropping
-/// them here rather than downstream keeps the pump's `select!` loop from
-/// growing a match arm per event it never sends.
-///
-/// `PermissionRequest` is deliberately not here. A session with a
-/// confirmation channel never reaches the scheduler's `Ask` branch — the
-/// permission engine consumes the decision through the bus before the
-/// scheduler sees it — so the event is only ever emitted by a session that
-/// *cannot* answer prompts, and forwarding it would offer a client a prompt
-/// whose answer nothing is listening for. The bus is where prompts come
-/// from; see [`permission_frame`].
-fn query_frame(id: &str, event: EngineEvent) -> Option<String> {
-    let kind = match event {
-        EngineEvent::TextDelta(chunk) => WsResponseKind::StreamChunk { chunk },
-        EngineEvent::ToolCallStart {
-            id: call_id,
-            name,
-            summary,
-            ..
-        } => WsResponseKind::ToolCallStart {
-            call_id,
-            name,
-            summary,
-        },
-        EngineEvent::ToolCallEnd {
-            id: call_id,
-            result,
-        } => WsResponseKind::ToolCallEnd {
-            call_id,
-            result: codape_core::wire_protocol::WireToolResult::from(result),
-        },
-        EngineEvent::ElicitationRequest {
-            id: request_id,
-            message,
-        } => WsResponseKind::ElicitationRequest {
-            request_id,
-            message,
-        },
-        EngineEvent::Notification { message } => WsResponseKind::Notification { message },
-        // Everything else — compaction bookkeeping, sub-agent events the
-        // parent renders, mod UI the terminal owns — has no frame yet.
-        _ => return None,
-    };
-    serde_json::to_string(&WsResponse {
-        id: id.to_string(),
-        kind,
-    })
-    .ok()
-}
-
-/// The next permission prompt, for a select loop that must also end when the
-/// turn does.
-///
-/// Resolves to `None` when the session has no channel — or when the channel
-/// closes, which is what happens when the engine that owns the sending half
-/// goes away. Both cases leave the branch able to resolve, so the loop can
-/// re-arm it without spinning on a again.
-async fn next_prompt(
-    confirmations: Option<codape_core::confirmation_bus::ConfirmationBus>,
-) -> Option<codape_core::confirmation_bus::ConfirmationRequest> {
-    match confirmations {
-        Some(bus) => bus.next_request().await,
-        None => std::future::pending().await,
-    }
-}
-
-/// The prompt frame for a request waiting on the confirmation bus.
-///
-/// The `id` is the query the prompt belongs to, so a client can tie the
-/// question to the turn that raised it; `request_id` is what the answer has
-/// to name.
-fn permission_frame(
-    query_id: &str,
-    request: &codape_core::confirmation_bus::ConfirmationRequest,
-) -> Option<String> {
-    let args = serde_json::from_str(&request.arguments).unwrap_or(serde_json::Value::Null);
-    serde_json::to_string(&WsResponse {
-        id: query_id.to_string(),
-        kind: WsResponseKind::PermissionRequest {
-            request_id: request.id.clone(),
-            tool: request.tool_name.clone(),
-            args,
-            reason: request.reason.clone(),
-            allow_session: request.allow_session,
-        },
-    })
-    .ok()
-}
-
-/// The bus decision a client's answer means.
-///
-/// `PermissionDecision` and `ConfirmationResponse` are the same three
-/// choices; the conversion is spelled out so a new choice on either side
-/// fails to compile here rather than silently becoming "denied".
-const fn confirmation_response(
-    decision: PermissionDecision,
-) -> codape_core::confirmation_bus::ConfirmationResponse {
-    match decision {
-        PermissionDecision::Approved => {
-            codape_core::confirmation_bus::ConfirmationResponse::Approved
-        }
-        PermissionDecision::ApproveSession => {
-            codape_core::confirmation_bus::ConfirmationResponse::ApproveSession
-        }
-        PermissionDecision::Denied => codape_core::confirmation_bus::ConfirmationResponse::Denied,
-    }
-}
 
 /// Token-bucket rate limiter per session.
 #[derive(Debug)]
@@ -438,6 +134,13 @@ pub struct Session {
     pub last_activity: Instant,
     /// Whether the session is authenticated.
     pub authenticated: bool,
+    /// Whether a client connection currently holds this session.
+    ///
+    /// A session survives its connection: the conversation and the engine
+    /// stay until the idle sweep, and the next auth may reattach to this id.
+    /// While detached no one can watch frames, so a running query is
+    /// interrupted at disconnect; starting one requires being attached.
+    pub attached: bool,
 }
 
 /// Configuration for the daemon server.
@@ -462,6 +165,23 @@ pub struct ServerConfig {
     pub health_port: Option<u16>,
     /// Optional path to SQLite database for session persistence.
     pub persist_path: Option<std::path::PathBuf>,
+    /// The workspace whose transcripts the daemon may list and resume.
+    ///
+    /// Transcripts live under `<cwd>/.codape/transcripts`, so this is what
+    /// `list_sessions` reports as resumable and what `resume_session` reads.
+    /// `None` means the daemon serves queries only: there is no transcript
+    /// store to offer, and `resume_session` says so rather than guessing a
+    /// directory the client did not ask it to read.
+    pub workspace: Option<std::path::PathBuf>,
+    /// The permission mode served sessions run under, spelled the way
+    /// `--permissions` takes it, and reported to each client in `session_ready`.
+    ///
+    /// The mode decides whether a `permission_request` can arrive at all: under
+    /// `plan` or `dont-ask` a tool the mode refuses is denied without asking, so a
+    /// host that built an approval UI needs to know this before it waits. `None`
+    /// means whoever started the daemon did not say, and the event omits the field
+    /// rather than inventing a value.
+    pub permission_mode: Option<String>,
 }
 
 impl Default for ServerConfig {
@@ -474,6 +194,8 @@ impl Default for ServerConfig {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
+            permission_mode: None,
         }
     }
 }
@@ -499,6 +221,15 @@ struct SessionEngineSlot {
     /// answer: the query task holds it for the whole turn, and the turn is
     /// exactly what is waiting for the answer.
     confirmations: Option<codape_core::confirmation_bus::ConfirmationBus>,
+    /// The bus the engine's elicitation questions arrive on, cloned out for
+    /// the same deadlock-free reason as `confirmations`.
+    elicitation: Option<codape_core::elicitation_bus::ElicitationBus>,
+    /// The mod runtime's button handle, when this session loaded mods.
+    ///
+    /// Held here rather than reached through the engine so a press is answered
+    /// without the engine lock: the handler runs on the mod worker, and the
+    /// query task is what holds that lock while it waits for a tool.
+    mod_ui: Option<codape_mods::ModUiHandle>,
 }
 
 impl std::fmt::Debug for SessionEngineSlot {
@@ -553,14 +284,10 @@ impl Shared {
         token: &str,
         role: SessionRole,
         config: &ServerConfig,
-    ) -> Result<String, String> {
+    ) -> Result<String, AuthFailure> {
         if config.valid_keys.is_empty() {
             if !config.allow_anonymous {
-                return Err(
-                    "server has no API keys configured; set one, or enable anonymous \
-                     access explicitly for local development"
-                        .to_string(),
-                );
+                return Err(AuthFailure::Unconfigured);
             }
         } else if let Err(error) =
             ServiceAuth::new(config.valid_keys.iter().cloned()).check_token(token)
@@ -570,12 +297,12 @@ impl Shared {
             // cannot mint an all-accepting empty key, and the comparison is
             // constant-time rather than an early-exiting `==`.
             return Err(match error {
-                AuthError::Missing => "empty API key".to_string(),
-                AuthError::Invalid => "invalid API key".to_string(),
+                AuthError::Missing => AuthFailure::EmptyApiKey,
+                AuthError::Invalid => AuthFailure::InvalidApiKey,
             });
         }
         if self.sessions.len() >= config.max_sessions {
-            return Err("max sessions reached".to_string());
+            return Err(AuthFailure::MaxSessions);
         }
 
         // A counter, not `sessions.len()`: removing a session lowers the
@@ -591,6 +318,7 @@ impl Shared {
             created_at: now,
             last_activity: now,
             authenticated: true,
+            attached: true,
         };
         self.sessions.insert(id.clone(), session);
 
@@ -611,6 +339,47 @@ impl Shared {
 }
 
 impl Shared {
+    /// Reattach a new connection to a live detached session.
+    ///
+    /// `Err(Busy)` when another client holds it — v1 serves one connection per
+    /// session — and `Err(Unknown)` when the id is gone *or the token is not the one
+    /// that opened it*, so the caller falls back to a fresh session rather than
+    /// wedging on a cached id. A session id is not a credential: two clients holding
+    /// different valid keys must not read each other's conversation, and one answer
+    /// for both cases keeps the check from doubling as an id probe. The role is
+    /// whatever the session was created with; a reconnect cannot widen it.
+    fn attach(&mut self, id: &str, token: &str) -> Result<(), AttachFailure> {
+        let Some(session) = self.sessions.get_mut(id) else {
+            return Err(AttachFailure::Unknown);
+        };
+        if session.auth_token != token {
+            return Err(AttachFailure::Unknown);
+        }
+        if session.attached {
+            return Err(AttachFailure::Busy);
+        }
+        session.attached = true;
+        session.last_activity = Instant::now();
+        Ok(())
+    }
+
+    /// Release a session from its connection, keeping the conversation alive
+    /// for a reattach until the idle sweep.
+    fn detach(&mut self, session_id: &str) {
+        if let Some(session) = self.sessions.get_mut(session_id) {
+            session.attached = false;
+            session.last_activity = Instant::now();
+        }
+    }
+
+    /// The token and role a session was opened with, for a `resume_session`
+    /// that must mint under the same credentials.
+    fn session_credentials(&self, session_id: &str) -> Option<(String, SessionRole)> {
+        self.sessions
+            .get(session_id)
+            .map(|s| (s.auth_token.clone(), s.role))
+    }
+
     /// Note that a session was used, so idle cleanup leaves it alone.
     fn record_activity(&mut self, session_id: &str) -> bool {
         if let Some(session) = self.sessions.get_mut(session_id) {
@@ -622,6 +391,10 @@ impl Shared {
     }
 
     /// Drop the sessions that have been idle past the timeout.
+    ///
+    /// This is also what ends a session now that a disconnect only detaches:
+    /// the store row goes with it, or a daemon whose clients come and go would
+    /// accumulate rows for conversations no one can return to.
     fn cleanup_idle(&mut self, timeout: Duration) -> Vec<String> {
         let now = Instant::now();
         let mut removed = Vec::new();
@@ -636,6 +409,11 @@ impl Shared {
         });
         for id in &removed {
             self.engines.remove(id);
+            if let Some(ref mut store) = self.store
+                && let Err(e) = store.remove(id)
+            {
+                warn!("Failed to remove session {id} from store: {e}");
+            }
         }
         removed
     }
@@ -666,7 +444,52 @@ struct Connection {
 }
 
 impl Connection {
-    fn authenticate(&self, token: &str, role: SessionRole) -> Result<String, String> {
+    /// Authenticate the auth frame: reattach a named detached session,
+    /// otherwise mint a fresh one. An unknown `session_id` is not an error —
+    /// a client's stale id starts a new session rather than wedging the
+    /// reconnect; a *busy* id is, because stealing a live client's session
+    /// is worse than a second empty one.
+    fn authenticate_or_attach(&self, auth: &WsAuth) -> Result<(String, bool), AuthFailure> {
+        if let Some(requested) = auth.session_id.as_deref() {
+            // The lock is scoped to the attempt: falling through authenticates,
+            // which takes it again.
+            let attempt = self.shared.lock().attach(requested, &auth.token);
+            match attempt {
+                Ok(()) => return Ok((requested.to_string(), true)),
+                // Busy is the one answer the caller cannot work around: the session
+                // exists and someone else holds it.
+                Err(AttachFailure::Busy) => return Err(AuthFailure::SessionBusy),
+                // Unknown (gone, or not this token's) means start fresh, not fail.
+                Err(AttachFailure::Unknown) => {}
+            }
+        }
+        let role = auth
+            .role
+            .as_deref()
+            .and_then(|r| serde_json::from_value::<SessionRole>(serde_json::json!(r)).ok())
+            .unwrap_or_default();
+        self.authenticate(&auth.token, role).map(|id| (id, false))
+    }
+
+    /// Transcripts in the daemon's workspace that `resume_session` accepts.
+    fn list_resumable(&self) -> Vec<ResumableSession> {
+        let Some(workspace) = self.config.workspace.as_ref() else {
+            return Vec::new();
+        };
+        let cwd = workspace.to_string_lossy();
+        codape_session::session_resume::list_recent_sessions(&cwd, 50)
+            .into_iter()
+            .map(|meta| ResumableSession {
+                id: meta.session_id,
+                title: meta.ai_title.or(meta.tag),
+                age_secs: chrono::Utc::now()
+                    .signed_duration_since(meta.last_active_at)
+                    .num_seconds(),
+            })
+            .collect()
+    }
+
+    fn authenticate(&self, token: &str, role: SessionRole) -> Result<String, AuthFailure> {
         let id = self.shared.lock().authenticate(token, role, &self.config)?;
         self.sync_session_count();
         Ok(id)
@@ -743,14 +566,6 @@ impl Connection {
         self.shared.lock().record_activity(session_id)
     }
 
-    fn disconnect(&self, session_id: &str) -> bool {
-        let removed = self.shared.lock().disconnect(session_id);
-        if removed {
-            self.sync_session_count();
-        }
-        removed
-    }
-
     fn session_count(&self) -> usize {
         self.shared.lock().sessions.len()
     }
@@ -801,28 +616,62 @@ impl Connection {
             }
         };
 
-        // Parse auth JSON: {"token":"...", "role":"bridge"}
-        let (token, role) = serde_json::from_str::<serde_json::Value>(&auth_msg).map_or_else(
-            |_| (auth_msg.to_string(), SessionRole::default()), // fallback: raw token
-            |v| {
-                (
-                    v.get("token")
-                        .and_then(|t| t.as_str())
-                        .unwrap_or("")
-                        .to_string(),
-                    v.get("role")
-                        .and_then(|r| serde_json::from_value::<SessionRole>(r.clone()).ok())
-                        .unwrap_or_default(),
-                )
+        // Parse the auth frame: {"token", "role"?, "session_id"?, "version"?}.
+        // A non-JSON first message is a raw token, as before; absent fields
+        // keep the pre-versioning semantics.
+        let auth: WsAuth = serde_json::from_str::<serde_json::Value>(&auth_msg).map_or_else(
+            |_| WsAuth {
+                token: auth_msg.to_string(),
+                role: None,
+                session_id: None,
+                surface: None,
+                version: None,
+            },
+            |v| WsAuth {
+                token: v
+                    .get("token")
+                    .and_then(|t| t.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                role: v.get("role").and_then(|r| r.as_str()).map(str::to_string),
+                session_id: v
+                    .get("session_id")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string),
+                surface: v
+                    .get("surface")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string),
+                version: v
+                    .get("version")
+                    .and_then(serde_json::Value::as_u64)
+                    .map(|x| x as u32),
             },
         );
+        // MCP-style negotiation: honor a version the server knows, fall back
+        // to its own otherwise. The ack says which is in force.
+        let protocol_version = auth
+            .version
+            .filter(|v| SUPPORTED_DAEMON_VERSIONS.contains(v))
+            .unwrap_or(DAEMON_PROTOCOL_VERSION);
 
-        let session_id = match self.authenticate(&token, role) {
-            Ok(id) => id,
+        // Resolved once for the connection: whichever query first builds this
+        // session's engine carries this surface into the mod runtime, and the
+        // surface cannot change under a runtime that already answered on it.
+        let surface = resolve_surface(auth.surface.as_deref());
+        let (session_id, reattached) = match self.authenticate_or_attach(&auth) {
+            Ok(v) => v,
             Err(e) => {
                 warn!("authentication failed: {e}");
                 let _ = ws
-                    .send(Message::Text(format!(r#"{{"error":"{e}"}}"#).into()))
+                    .send(Message::Text(
+                        serde_json::to_string(&WsAuthRejected {
+                            error: e.to_string(),
+                            code: e.code().to_string(),
+                        })
+                        .expect("an error message is serializable")
+                        .into(),
+                    ))
                     .await;
                 return;
             }
@@ -830,9 +679,17 @@ impl Connection {
 
         let _ = ws
             .send(Message::Text(
-                format!(r#"{{"session_id":"{session_id}"}}"#).into(),
+                serde_json::to_string(&WsAck {
+                    session_id: session_id.clone(),
+                    protocol_version,
+                })
+                .expect("an ack is serializable")
+                .into(),
             ))
             .await;
+        if reattached {
+            info!("session {session_id} reattached");
+        }
 
         info!(
             "session {session_id} authenticated, {} active",
@@ -846,6 +703,7 @@ impl Connection {
         // Send session-ready event
         let ready = WsEvent::SessionReady {
             session_id: session_id.clone(),
+            permission_mode: self.config.permission_mode.clone(),
         };
         let _ = ws
             .send(Message::Text(serde_json::to_string(&ready).unwrap().into()))
@@ -909,7 +767,13 @@ impl Connection {
                             // A query answers through the channel as it runs;
                             // everything else answers here.
                             let Some(response) =
-                                self.handle_message(&session_id, &text, &out_tx, &mut running_queries)
+                                self.handle_message(
+                                    &session_id,
+                                    &text,
+                                    &out_tx,
+                                    &mut running_queries,
+                                    &surface,
+                                )
                             else {
                                 continue;
                             };
@@ -962,12 +826,13 @@ impl Connection {
         // The bus is cloned out before the await: the guard is not `Send`, and
         // holding it across `abandon_all` would make the whole connection
         // future unspawnable.
-        let waiting_bus = {
+        let (waiting_bus, waiting_elicitations) = {
             let shared = self.shared.lock();
-            shared
-                .engines
-                .get(&session_id)
-                .and_then(|slot| slot.confirmations.clone())
+            let slot = shared.engines.get(&session_id);
+            (
+                slot.and_then(|s| s.confirmations.clone()),
+                slot.and_then(|s| s.elicitation.clone()),
+            )
         };
         if let Some(bus) = waiting_bus {
             let abandoned = bus.abandon_all().await;
@@ -975,8 +840,16 @@ impl Connection {
                 debug!("session {session_id} disconnected with {abandoned} unanswered prompt(s)");
             }
         }
+        if let Some(bus) = waiting_elicitations {
+            let abandoned = bus.abandon_all().await;
+            if abandoned > 0 {
+                debug!("session {session_id} disconnected with {abandoned} unanswered question(s)");
+            }
+        }
 
-        self.disconnect(&session_id);
+        // The session survives its connection, detached, so a reconnect can
+        // reattach to the same conversation; the idle sweep owns the rest.
+        self.shared.lock().detach(&session_id);
         info!(
             "session {session_id} disconnected, {} active",
             self.session_count()
@@ -993,6 +866,7 @@ impl Connection {
         text: &str,
         out: &tokio::sync::mpsc::UnboundedSender<String>,
         running_queries: &mut HashMap<String, codape_core::engine::InterruptHandle>,
+        surface: &codape_core::surface::SurfaceDescriptor,
     ) -> Option<WsResponse> {
         let req: WsRequest = match serde_json::from_str(text) {
             Ok(r) => r,
@@ -1006,6 +880,110 @@ impl Connection {
         };
 
         match req.kind {
+            WsRequestKind::ListSessions => {
+                let sessions: Vec<SessionInfo> = {
+                    let shared = self.shared.lock();
+                    shared
+                        .sessions
+                        .values()
+                        .map(|sess| SessionInfo {
+                            id: sess.id.clone(),
+                            attached: sess.attached,
+                            role: match sess.role {
+                                SessionRole::Remote => "remote",
+                                SessionRole::Bridge => "bridge",
+                            }
+                            .to_string(),
+                        })
+                        .collect()
+                };
+                Some(WsResponse {
+                    id: req.id,
+                    kind: WsResponseKind::SessionList {
+                        sessions,
+                        resumable: self.list_resumable(),
+                    },
+                })
+            }
+            WsRequestKind::ResumeSession { transcript_id } => {
+                if !codape_core::session_id::is_safe_path_segment(&transcript_id) {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "invalid_session_id",
+                        "the transcript id must be a safe path segment",
+                    ));
+                }
+                let Some(workspace) = self.config.workspace.as_ref() else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_workspace",
+                        "this daemon was started without a workspace, so nothing is resumable",
+                    ));
+                };
+                let messages = match codape_session::session_resume::load_resume_messages(
+                    &workspace.to_string_lossy(),
+                    &transcript_id,
+                ) {
+                    Ok(messages) => messages,
+                    Err(e) => {
+                        return Some(WsResponse::error(
+                            &req.id,
+                            "not_resumable",
+                            &format!("could not read transcript {transcript_id}: {e}"),
+                        ));
+                    }
+                };
+                let Some(factory) = self.engine_factory.clone() else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_engine",
+                        "this server was started without a query engine",
+                    ));
+                };
+                let Some((token, role)) = self.shared.lock().session_credentials(session_id) else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_session",
+                        "the requesting session is gone",
+                    ));
+                };
+                let minted = self.shared.lock().authenticate(&token, role, &self.config);
+                let new_id = match minted {
+                    Ok(id) => id,
+                    Err(e) => {
+                        return Some(WsResponse::error(&req.id, e.code(), &e.to_string()));
+                    }
+                };
+                // Create and seed the engine slot now, so the resumed history
+                // is in place before the first query even if no one ever
+                // attaches to start one.
+                let mut parts = factory(EngineRequest {
+                    surface: surface.clone(),
+                });
+                let mut resumed = parts.engine.session().clone();
+                resumed.messages = messages;
+                parts.engine.set_session(resumed);
+                let slot = SessionEngineSlot {
+                    interrupt: parts.engine.interrupt_handle(),
+                    engine: Arc::new(tokio::sync::Mutex::new(SessionEngine {
+                        engine: parts.engine,
+                        events: parts.events,
+                    })),
+                    confirmations: parts.confirmations,
+                    elicitation: parts.elicitation,
+                    mod_ui: parts.mod_ui,
+                };
+                // The fresh session is detached until the client attaches.
+                self.shared.lock().detach(&new_id);
+                self.shared.lock().engines.insert(new_id.clone(), slot);
+                Some(WsResponse {
+                    id: req.id,
+                    kind: WsResponseKind::SessionResumed {
+                        session_id: new_id,
+                        transcript_id,
+                    },
+                })
+            }
             WsRequestKind::Query { content } => {
                 debug!(
                     "query from session {session_id}: {}",
@@ -1034,7 +1012,11 @@ impl Connection {
                             engine,
                             events,
                             confirmations,
-                        } = factory();
+                            elicitation,
+                            mod_ui,
+                        } = factory(EngineRequest {
+                            surface: surface.clone(),
+                        });
                         let slot = SessionEngineSlot {
                             interrupt: engine.interrupt_handle(),
                             engine: Arc::new(tokio::sync::Mutex::new(SessionEngine {
@@ -1042,6 +1024,8 @@ impl Connection {
                                 events,
                             })),
                             confirmations,
+                            elicitation,
+                            mod_ui,
                         };
                         shared.engines.insert(session_id.to_string(), slot.clone());
                         slot
@@ -1056,6 +1040,7 @@ impl Connection {
                 // same task that pumps the event stream — one writer, so a
                 // prompt cannot overtake the `tool_call_start` it belongs to.
                 let confirmations = slot.confirmations.clone();
+                let elicitation = slot.elicitation.clone();
                 tokio::spawn(async move {
                     let mut guard = slot.engine.lock().await;
                     let SessionEngine { engine, events } = &mut *guard;
@@ -1072,6 +1057,7 @@ impl Connection {
                         // Re-armed after each prompt: a pinned future that has
                         // already resolved must not be polled again.
                         let mut prompts = Box::pin(next_prompt(confirmations.clone()));
+                        let mut elicitations = Box::pin(next_elicitation(elicitation.clone()));
                         loop {
                             tokio::select! {
                                 // Events first: a prompt that is emitted
@@ -1093,6 +1079,14 @@ impl Connection {
                                         break Err("client disconnected".to_string());
                                     }
                                     prompts = Box::pin(next_prompt(confirmations.clone()));
+                                }
+                                request = &mut elicitations => {
+                                    if let Some(request) = request
+                                        && let Some(frame) = elicitation_frame(&id, &request)
+                                        && out.send(frame).is_err() {
+                                        break Err("client disconnected".to_string());
+                                    }
+                                    elicitations = Box::pin(next_elicitation(elicitation.clone()));
                                 }
                                 result = &mut submit => break result,
                             }
@@ -1124,6 +1118,75 @@ impl Connection {
                     // needs to find it while the query is in flight.
                 });
 
+                None
+            }
+            WsRequestKind::ModActivate { pressed } => {
+                let handle = self
+                    .shared
+                    .lock()
+                    .engines
+                    .get(session_id)
+                    .and_then(|slot| slot.mod_ui.clone());
+                let Some(handle) = handle else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_mods",
+                        "this session loaded no mods, so no button is waiting for a press",
+                    ));
+                };
+                // The worker answers on a sync channel with a reply budget, so
+                // this is blocking work: it runs off the connection task, which
+                // also keeps the engine lock out of it (the turn that drew the
+                // button may well be the one waiting on the answer).
+                let out = out.clone();
+                let query_id = req.id.clone();
+                tokio::spawn(async move {
+                    let ack = pressed.clone();
+                    let frames = match tokio::task::spawn_blocking(move || {
+                        handle.activate(&pressed)
+                    })
+                    .await
+                    {
+                        Ok(Ok(activation)) => {
+                            // Acknowledge first: a client that correlates its own
+                            // request id to this frame learns the press landed
+                            // even when the handler drew nothing.
+                            let mut frames = Vec::new();
+                            if let Ok(json) = serde_json::to_string(&WsResponse {
+                                id: query_id.clone(),
+                                kind: WsResponseKind::ModRecorded { pressed: ack },
+                            }) {
+                                frames.push(json);
+                            }
+                            frames.extend(mod_frames(&query_id, &activation));
+                            frames
+                        }
+                        // A press the runtime could not answer is reported, not
+                        // swallowed: waiting for a repaint that will not come is
+                        // the one thing a client cannot debug.
+                        Ok(Err(error)) => vec![
+                            serde_json::to_string(&WsResponse::error(
+                                &query_id,
+                                "mod_not_answered",
+                                &format!("the mod did not answer the press: {error}"),
+                            ))
+                            .unwrap_or_default(),
+                        ],
+                        Err(error) => vec![
+                            serde_json::to_string(&WsResponse::error(
+                                &query_id,
+                                "mod_not_answered",
+                                &format!("the mod activation task was lost: {error}"),
+                            ))
+                            .unwrap_or_default(),
+                        ],
+                    };
+                    for frame in frames {
+                        if !frame.is_empty() {
+                            let _ = out.send(frame);
+                        }
+                    }
+                });
                 None
             }
             WsRequestKind::Interrupt => {
@@ -1198,12 +1261,52 @@ impl Connection {
                 });
                 None
             }
-            WsRequestKind::ElicitationResponse { response: _ } => Some(WsResponse::error(
-                &req.id,
-                "unsupported",
-                "a served session installs no elicitation handler, so no elicitation is waiting \
-                 for an answer",
-            )),
+            WsRequestKind::ElicitationResponse {
+                selected,
+                other_text,
+                cancel,
+            } => {
+                let bus = self
+                    .shared
+                    .lock()
+                    .engines
+                    .get(session_id)
+                    .and_then(|slot| slot.elicitation.clone());
+                let Some(bus) = bus else {
+                    return Some(WsResponse::error(
+                        &req.id,
+                        "no_pending_request",
+                        "this session has no elicitation channel, so nothing is waiting for an \
+                         answer",
+                    ));
+                };
+                // Delivered without the engine lock, for the same reason as a
+                // permission response: the turn holding the lock is what waits.
+                let id = req.id.clone();
+                let out = out.clone();
+                let result = elicitation_result(&id, selected, other_text, cancel);
+                tokio::spawn(async move {
+                    let delivered = bus.respond(&id, result).await;
+                    let frame = if delivered {
+                        WsResponse {
+                            id,
+                            kind: WsResponseKind::Notification {
+                                message: "elicitation recorded".to_string(),
+                            },
+                        }
+                    } else {
+                        WsResponse::error(
+                            &id,
+                            "no_pending_request",
+                            "no elicitation is waiting under that id",
+                        )
+                    };
+                    if let Ok(json) = serde_json::to_string(&frame) {
+                        let _ = out.send(json);
+                    }
+                });
+                None
+            }
         }
     }
 }
@@ -1323,12 +1426,16 @@ impl DaemonServer {
     /// Authenticate a new session with the given token.
     ///
     /// The session gets the default role; [`Self::authenticate_as`] names one.
-    pub fn authenticate(&mut self, token: &str) -> Result<String, String> {
+    pub fn authenticate(&mut self, token: &str) -> Result<String, AuthFailure> {
         self.authenticate_as(token, SessionRole::default())
     }
 
     /// Authenticate a new session with the given token and role.
-    pub fn authenticate_as(&mut self, token: &str, role: SessionRole) -> Result<String, String> {
+    pub fn authenticate_as(
+        &mut self,
+        token: &str,
+        role: SessionRole,
+    ) -> Result<String, AuthFailure> {
         let id = self.shared.lock().authenticate(token, role, &self.config)?;
         self.sync_session_count();
         Ok(id)
@@ -1552,6 +1659,8 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
+            permission_mode: None,
         })
     }
 
@@ -1569,7 +1678,11 @@ mod tests {
     fn authenticate_with_invalid_key() {
         let mut server = server_with_keys();
         let err = server.authenticate("badkey").unwrap_err();
-        assert_eq!(err, "invalid API key");
+        // Both halves of the reply, pinned together: what a person reads and what
+        // a client branches on. A wording change here is a wire change there.
+        assert_eq!(err, AuthFailure::InvalidApiKey);
+        assert_eq!(err.code(), "unauthorized");
+        assert_eq!(err.to_string(), "invalid API key");
     }
 
     #[test]
@@ -1587,9 +1700,17 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
+            permission_mode: None,
         });
-        assert_eq!(server.authenticate("").unwrap_err(), "empty API key");
-        assert_eq!(server.authenticate("  ").unwrap_err(), "empty API key");
+        assert_eq!(
+            server.authenticate("").unwrap_err(),
+            AuthFailure::EmptyApiKey
+        );
+        assert_eq!(
+            server.authenticate("  ").unwrap_err(),
+            AuthFailure::EmptyApiKey
+        );
         // The real key still works, and the empty entry was dropped rather
         // than becoming an all-accepting candidate.
         assert!(server.authenticate("key1").is_ok());
@@ -1601,7 +1722,8 @@ mod tests {
         // reach the port.
         let mut server = DaemonServer::new();
         let err = server.authenticate("anything").unwrap_err();
-        assert!(err.contains("no API keys"), "{err}");
+        assert_eq!(err, AuthFailure::Unconfigured);
+        assert!(err.to_string().contains("no API keys"), "{err}");
         assert!(server.get_session("sess_1").is_none());
     }
 
@@ -1615,6 +1737,8 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
+            permission_mode: None,
         });
         let id = server.authenticate("anything").unwrap();
         assert!(server.get_session(&id).is_some());
@@ -1632,6 +1756,8 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
+            permission_mode: None,
         });
         let first = server.authenticate("a").unwrap();
         let second = server.authenticate("b").unwrap();
@@ -1683,6 +1809,8 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: Some(path.clone()),
+            workspace: None,
+            permission_mode: None,
         });
 
         assert!(server.get_session("sess_9").is_some(), "rows were restored");
@@ -1707,6 +1835,8 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
+            permission_mode: None,
         });
         let id = server.authenticate("tok").unwrap();
         // Wait for timeout
@@ -1726,6 +1856,8 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
+            permission_mode: None,
         });
         let id = server.authenticate("tok").unwrap();
         // Activity right before timeout
@@ -1747,11 +1879,13 @@ mod tests {
             rate_limit_per_minute: 100,
             health_port: None,
             persist_path: None,
+            workspace: None,
+            permission_mode: None,
         });
         server.authenticate("a").unwrap();
         server.authenticate("b").unwrap();
         let err = server.authenticate("c").unwrap_err();
-        assert_eq!(err, "max sessions reached");
+        assert_eq!(err, AuthFailure::MaxSessions);
     }
 
     #[test]
@@ -1838,10 +1972,12 @@ mod tests {
     fn protocol_serialize_event() {
         let evt = WsEvent::SessionReady {
             session_id: "sess_1".to_string(),
+            permission_mode: Some("plan".to_string()),
         };
         let json = serde_json::to_string(&evt).unwrap();
         assert!(json.contains("session_ready"));
         assert!(json.contains("sess_1"));
+        assert!(json.contains("\"permission_mode\":\"plan\""));
     }
 
     #[test]
@@ -2024,5 +2160,129 @@ mod tests {
         let mut server = server_with_keys();
         let id = server.authenticate_as("key1", SessionRole::Bridge).unwrap();
         assert_eq!(server.get_session(&id).unwrap().role, SessionRole::Bridge);
+    }
+
+    /// The conversation is the session's, not the connection's: dropping the
+    /// socket leaves the session detached, and the same id can be taken up
+    /// again. Before this, `disconnect` deleted the session on hangup, so a
+    /// network blip cost the history.
+    #[test]
+    fn a_detached_session_takes_its_next_connection() {
+        let mut server = server_with_keys();
+        let id = server.authenticate("key1").unwrap();
+        // Authenticating attaches the session to that connection.
+        assert_eq!(
+            server.shared.lock().attach(&id, "key1").unwrap_err(),
+            AttachFailure::Busy
+        );
+
+        server.shared.lock().detach(&id);
+        assert!(!server.get_session(&id).unwrap().attached);
+        server.shared.lock().attach(&id, "key1").unwrap();
+        assert!(server.get_session(&id).unwrap().attached);
+        // Reattaching is not a new session: the slot count did not move.
+        assert_eq!(server.session_count(), 1);
+    }
+
+    /// A session id is not a credential. Two clients holding different valid
+    /// keys must not read each other's conversation, and the reply for "not
+    /// yours" is the reply for "no such session" so the check cannot be used
+    /// to enumerate ids.
+    #[test]
+    fn another_keys_token_cannot_take_over_a_session() {
+        let mut server = server_with_keys();
+        let id = server.authenticate("key1").unwrap();
+        server.shared.lock().detach(&id);
+        assert_eq!(
+            server.shared.lock().attach(&id, "key2").unwrap_err(),
+            AttachFailure::Unknown
+        );
+        // The refusal left the session alone: its own token still attaches.
+        server.shared.lock().attach(&id, "key1").unwrap();
+    }
+
+    /// A client's cached id from a sweeped-away session must not wedge its
+    /// reconnect: an unknown id is reported, and the caller starts fresh.
+    #[test]
+    fn an_unknown_id_is_not_reattachable() {
+        let server = server_with_keys();
+        assert_eq!(
+            server
+                .shared
+                .lock()
+                .attach("sess_gone", "key1")
+                .unwrap_err(),
+            AttachFailure::Unknown
+        );
+    }
+
+    /// A declared surface is what a mod sees, so the parse has to be tested on the
+    /// inputs that arrive from arbitrary clients, not only the good one.
+    #[test]
+    fn an_auth_frame_declares_its_surface_and_invalid_ones_fall_back_to_web() {
+        use codape_core::surface::SurfaceId;
+        assert_eq!(resolve_surface(Some("ide")).id.as_str(), SurfaceId::IDE);
+        assert_eq!(
+            resolve_surface(Some("  desktop ")).id.as_str(),
+            SurfaceId::DESKTOP
+        );
+        // A host may name itself something this repository has never heard of; the
+        // id is a name, not an enum, and mods branch on the string.
+        assert_eq!(resolve_surface(Some("my-app")).id.as_str(), "my-app");
+        // Absent, blank and unusable spellings all mean the same thing to the
+        // daemon: it does not know, so it says the honest default.
+        for declared in [
+            None,
+            Some(""),
+            Some("   "),
+            Some("Web App"),
+            Some("a/b"),
+            Some("has space"),
+        ] {
+            let surface = resolve_surface(declared);
+            assert_eq!(
+                surface.id.as_str(),
+                SurfaceId::WEB,
+                "{declared:?} should fall back to web"
+            );
+        }
+    }
+
+    /// Capabilities are the transport's claim, never the client's: the auth frame
+    /// has no field for them, so a host cannot make a mod draw a pointer affordance
+    /// the socket will never carry.
+    #[test]
+    fn a_served_session_reports_the_daemons_own_capabilities() {
+        let surface = resolve_surface(Some("desktop"));
+        assert!(
+            surface.capabilities.interactive,
+            "a press crosses the socket"
+        );
+        assert!(
+            !surface.capabilities.mouse,
+            "no pointer event crosses the socket: {:?}",
+            surface.capabilities
+        );
+        assert!(!surface.capabilities.images, "no image crosses the socket");
+    }
+
+    /// The engine request carries the surface into the mod runtime at build time.
+    #[test]
+    fn an_unbuilt_request_defaults_to_the_served_surface() {
+        let request = codape_session::engine_factory::EngineRequest::default();
+        assert_eq!(
+            request.surface.id.as_str(),
+            codape_core::surface::SurfaceId::WEB
+        );
+        assert!(request.surface.capabilities.interactive);
+        assert!(!request.surface.capabilities.mouse);
+    }
+
+    /// Detaching a session that is already gone is not an error: the idle
+    /// sweep can win the race against a connection closing.
+    #[test]
+    fn detaching_a_gone_session_is_harmless() {
+        let server = server_with_keys();
+        server.shared.lock().detach("sess_gone");
     }
 }

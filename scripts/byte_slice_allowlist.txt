@@ -1,5 +1,5 @@
 # Constant-bound byte slices allowed in production code (see check-byte-slices.py).
-crates/plugins/src/wasm_runtime.rs `entry` is a `&[u8]` cache blob (MAC header arithmetic), not a `str`
+crates/plugins/src/wasm_runtime/cache.rs `entry` is a `&[u8]` cache blob (MAC header arithmetic), not a `str`
 crates/telemetry/src/scrubber.rs `cleaned` is validated ASCII alphanumeric (IBAN) two lines above the slice
 crates/workflow/src/runtime.rs `uuid` is the ASCII hyphenless form of a v4 UUID
 crates/core/src/eventstream.rs frame parsing slices binary bytes at fixed protocol offsets (prelude is 8 bytes); no text is ever involved

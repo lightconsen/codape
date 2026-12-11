@@ -8,8 +8,55 @@ runs:
   steps:
     - shell: bash
       run: |
-        sudo apt-get update
-        sudo apt-get install -y lld libdbus-1-dev pkg-config
+        # shellcheck shell=bash
+        set -euo pipefail
+
+        # Some `ubuntu-latest` images — seen on the Ubuntu 26.04 ("resolute")
+        # runners — come up with the Ubuntu archive missing from apt's sources:
+        # `apt-get update` then fetches only packages.microsoft.com, and every
+        # later install dies with `E: Unable to locate package lld`. That is a
+        # runner-image defect, not a change this repo made, and it hits jobs
+        # randomly depending which image a runner was built from. Restore the
+        # archive when it is absent rather than failing on a coin flip.
+        #
+        # The mirror depends on the architecture: arm64 images serve
+        # `ports.ubuntu.com/ubuntu-ports`, and pointing them at the amd64
+        # archive finds no Packages index for the arch and fails the same way.
+        have_archive() {
+          sudo grep -qsE 'archive\.ubuntu\.com|ports\.ubuntu\.com' \
+            /etc/apt/sources.list /etc/apt/sources.list.d/* 2>/dev/null
+        }
+
+        if ! have_archive; then
+          echo "::notice::apt had no Ubuntu archive source; restoring it"
+          . /etc/os-release
+          case "$(dpkg --print-architecture)" in
+            arm64 | armhf) uri='http://ports.ubuntu.com/ubuntu-ports/' ;;
+            *) uri='http://archive.ubuntu.com/ubuntu/' ;;
+          esac
+          printf 'Types: deb\nURIs: %s\nSuites: %s\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' \
+            "$uri" "$VERSION_CODENAME" |
+            sudo tee /etc/apt/sources.list.d/codape-ubuntu.sources >/dev/null
+        fi
+
+        # apt and its mirrors are the flakiest part of this step; three attempts
+        # with a pause between is what the hosted runners need in practice.
+        for attempt in 1 2 3; do
+          if sudo apt-get update; then break; fi
+          if [ "$attempt" = 3 ]; then echo "::error::apt-get update failed"; exit 1; fi
+          sleep 5
+        done
+
+        for attempt in 1 2 3; do
+          if sudo apt-get install -y lld libdbus-1-dev pkg-config; then break; fi
+          if [ "$attempt" = 3 ]; then echo "::error::apt-get install failed"; exit 1; fi
+          sleep 5
+        done
+
+        # Fail here with a named reason instead of three minutes later inside
+        # cargo, where the cause looks like a build problem.
+        command -v ld.lld >/dev/null || { echo "::error::lld installed but ld.lld is not on PATH"; exit 1; }
+        ls /usr/include/dbus-1.0/dbus/dbus.h >/dev/null || { echo "::error::libdbus-1-dev installed without its headers"; exit 1; }
     - name: Free disk space
       shell: bash
       run: |

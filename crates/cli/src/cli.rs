@@ -3,6 +3,13 @@
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
+/// Reject a surface id that this project's own validator would not accept.
+fn validate_surface_id(value: &str) -> Result<String, String> {
+    codape_core::surface::SurfaceId::new(value)
+        .map(|id| id.as_str().to_string())
+        .map_err(|error| format!("{value:?} is not a usable surface id: {error}"))
+}
+
 #[derive(Parser, Debug)]
 #[command(
     name = "codape",
@@ -138,6 +145,18 @@ pub struct Cli {
     )]
     pub require_artifact: Vec<std::path::PathBuf>,
 
+    /// Also treat a deliverable that exists but hedges as unfinished.
+    ///
+    /// A required output whose field reads `unknown`, `not-applicable`, `TBD`, `n/a`
+    /// or similar — whole value, or one `;`-separated part of it — is reported as a
+    /// gap rather than accepted, and the run is continued to fill it in. The check is
+    /// opt-in because required paths may be inferred from the request text, and a
+    /// false positive costs a turn: the same reason `--no-required-artifacts` exists.
+    /// Applies to the paths `--require-artifact` (or the inferred set) names, and only
+    /// to files: a required directory is checked for contents, not for wording.
+    #[arg(long, env = "CODAPE_REQUIRE_VALUES")]
+    pub require_values: bool,
+
     /// Do not read the request text for required output paths. Explicit
     /// `--require-artifact` paths still apply. Use when the deliverable is the
     /// working tree (a code change) or when the request quotes build logs,
@@ -164,6 +183,19 @@ pub struct Cli {
     /// verbatim. Meant for audits and benchmark runs; the frames get larger.
     #[arg(long)]
     pub verbose_tool_input: bool,
+    /// Tell mods which surface this session is being presented in.
+    ///
+    /// A headless run draws nothing, so the terminal answer for `interactive`,
+    /// `mouse` and `images` is not its answer: mods read `e.surface` to decide
+    /// whether to draw something at all, and a host embedding codape as an editor
+    /// panel or a web backend was indistinguishable from a terminal either way.
+    ///
+    /// Applies to headless runs; in the interactive loop the surface really is the
+    /// terminal, so the value is ignored with a note. An id outside `[a-z0-9_-]` is
+    /// rejected at parse time, because a typo here silently changes what every mod
+    /// renders.
+    #[arg(long, env = "CODAPE_SURFACE", value_name = "ID", value_parser = validate_surface_id)]
+    pub surface: Option<String>,
 
     /// API key (overrides environment and config).
     #[arg(long, value_name = "KEY")]
@@ -271,6 +303,18 @@ pub enum Command {
         /// Port to listen on.
         #[arg(short, long, default_value = "8080")]
         port: u16,
+        /// Permission mode every served session runs under (default, accept-edits,
+        /// plan, dont-ask, auto, bypass-permissions).
+        ///
+        /// Without it the daemon serves under the mode its settings resolve, which
+        /// for a workspace under a home directory includes that user's
+        /// `~/.codape/settings.json` — and a mode like `plan` means a refused tool is
+        /// denied *without asking*, so a remote surface gets no `permission_request`
+        /// at all. The effective mode is reported to each client in
+        /// `session_ready`, and an unrecognized value stops the daemon rather than
+        /// falling back to `default`.
+        #[arg(long, value_name = "MODE")]
+        permissions: Option<String>,
     },
     /// Stop a running daemon server.
     ServeStop,

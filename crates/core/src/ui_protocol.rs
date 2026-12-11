@@ -60,7 +60,7 @@ pub struct ModUiActivation {
 /// Updates travel as a list, in call order, rather than as a whole new set of
 /// panels: a hook that only knows about its own slot must not be able to erase
 /// the panels another hook drew.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum ModPanelUpdate {
     /// Draw `elements` in `slot`, replacing whatever that slot held.
@@ -81,7 +81,7 @@ pub enum ModPanelUpdate {
 ///
 /// The variant is tagged by `type` in JSON (`text`, `box`, `button`) so the
 /// representation matches what a mod sees from `$.ui`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum UiElement {
     /// A run of text with an optional emphasis style.
@@ -116,7 +116,9 @@ pub enum UiElement {
 /// The variants map onto the terminal UI's existing style vocabulary: bold and
 /// dim modifiers, and the warning/error colors. `Plain` adds nothing, and
 /// `Notice` uses the cyan reserved for short informational notices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default, schemars::JsonSchema,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum UiStyle {
     /// Ordinary text.

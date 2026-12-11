@@ -20,6 +20,8 @@ codape teleport-service --port 8787 --ttl-secs 3600
 
 # On each machine:
 export CODAPE_TELEPORT_URL=http://teleport.internal:8787
+# The service was started with CODAPE_API_KEYS, so clients need a token:
+export CODAPE_TELEPORT_TOKEN=<one of the service's keys>   # or set CODAPE_API_KEYS here
 ```
 
 Then in one session `/teleport --share` prints a token, and on the other
@@ -41,10 +43,35 @@ its time to live runs out (one week by default), and keeps no history.
 
 ### Security
 
-The token is a capability: anyone who has it can read the session, which
-contains the conversation. The service speaks plain HTTP and has no accounts of
-its own — run it behind the deployment's TLS and authentication (a reverse
-proxy on a private network), and revoke a share when the other side has joined.
+Two credentials are in play and they do different jobs.
+
+**The service token** is what keeps the rendezvous from being an open mailbox.
+`codape teleport-service` reads `CODAPE_API_KEYS` (the same variable every other
+service reads) and authenticates **before dispatch**, so no endpoint can be added
+later that forgets to: a missing `Authorization: Bearer` is `401`, a wrong one is
+`403`, and a bind to anything but loopback with no token configured is refused at
+startup rather than served open.
+
+Clients present it in this order:
+
+1. `CODAPE_TELEPORT_TOKEN`, if set;
+2. otherwise the first non-empty entry of `CODAPE_API_KEYS`, which is what makes a
+   host that already shares the deployment's key list work with no extra setting.
+
+That fallback exists because the service *used to* authenticate every request
+while the client never sent a header at all — a token-configured rendezvous was
+simply unreachable from `/teleport --share`, and the failure said only
+`sharing failed (401 Unauthorized)`. Both halves are covered by tests now
+(`crates/bridge/tests/teleport_rendezvous.rs`), including the requirement that the
+service's own instruction reaches the caller rather than being flattened into a
+status code.
+
+**The share token** is a capability, not an identity: anyone who has it can read
+the session it names, which contains the conversation. That is why `list` is
+behind the service token (the listing hands out every share token) and why a share
+should be revoked once the other side has joined. The service speaks plain HTTP —
+run it behind the deployment's TLS, and revoke a share when it is done with.
+
 `/teleport` never sends the provider credential; the snapshot holds messages,
 usage, cost, the title, the working directory and a revision hash.
 

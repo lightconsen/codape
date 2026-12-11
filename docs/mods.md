@@ -684,6 +684,12 @@ Returns a labelled button. `label` and `id` must be non-empty strings. The id
 is what a focused activation sends to the handler registered with
 `$.ui.onActivate(id, handler)`.
 
+The id is also the whole out-of-process contract. A surface that is not this
+terminal receives the tree as a `system`/`mod_ui` frame and reports the press as
+`{"type":"mod_action","id":"…"}` on the run's stdin; the handler's return value
+goes back to it as another `mod_ui` frame. See
+[agent-protocol.md](agent-protocol.md#mod-ui-mod_ui-mod_action).
+
 ### `$.ui.onActivate(id, handler)`
 
 Registers the handler for a button id. `handler($, event)` runs on the mod's

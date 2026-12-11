@@ -710,6 +710,20 @@ class CodapeHarborAgent(BaseInstalledAgent):
         local.write_text(rendered, encoding="utf-8")
         await environment.upload_file(str(local), INSTRUCTION_PATH)
 
+        # `configure` wrote the price table before Harbor had set
+        # `environment.default_user`, so its chown was a no-op for a task
+        # image that declares `USER agent` — the file stayed root-only, Codape
+        # runs as the task user, could not read it, and cost tracking silently
+        # fell back to the unknown-price estimate ($3/M tokens, 40-75x this
+        # model's real rate): a healthy seven-hour run died to a $250 budget
+        # it was nowhere near. Here the user is known; hand the file over.
+        agent_user = getattr(environment, "default_user", None)
+        if self._pricing and agent_user is not None and str(agent_user) != "0":
+            await self.exec_as_root(
+                environment,
+                command=f"chown {shlex.quote(str(agent_user))} {PRICING_PATH}",
+            )
+
         # The exit status is recorded even when the command fails, so a run
         # that died is distinguishable from one that never started. `|| true`
         # keeps the shell returning 0; `exec_as_agent` raises on non-zero.

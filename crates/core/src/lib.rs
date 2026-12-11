@@ -18,6 +18,7 @@ pub mod context_overflow;
 pub mod coordinator;
 pub mod cost;
 pub mod elicitation;
+pub mod elicitation_bus;
 pub mod engine;
 pub mod eventstream;
 pub mod file_traversal;

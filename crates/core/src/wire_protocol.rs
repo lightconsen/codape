@@ -202,10 +202,25 @@ pub enum WireRequest {
     },
     /// Interrupt the current turn.
     Interrupt,
+    /// Press a button a mod drew.
+    ///
+    /// The counterpart of [`WireEvent::ModUi`]: that event carries the element
+    /// tree including each button's `id`, and this is how the id comes back. The
+    /// pairing matters because the wire protocol is what an out-of-process host
+    /// builds against — carrying a tree with no way to answer it left the
+    /// activation half of the surface contract implemented only for the terminal.
+    ///
+    /// Nothing answers a press. The mod's handler result arrives as further
+    /// [`WireEvent::ModUi`] / [`WireEvent::ModPanel`] events, which is also why
+    /// this is a request with no correlation id.
+    ModActivate {
+        /// The button id, as the element tree named it.
+        id: String,
+    },
 }
 
 /// Serializable tool result for the wire protocol.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct WireToolResult {
     /// The tool call this result corresponds to.
     pub tool_call_id: String,
@@ -322,6 +337,29 @@ mod tests {
         let json = encode_event(&event);
         let decoded = decode_event(&json).unwrap().unwrap();
         assert_eq!(decoded, event);
+    }
+
+    /// A press is the request half of the mod-UI contract, and its wire shape is
+    /// what a host writes — pinned here because `WireEvent::ModUi` already shipped
+    /// and an asymmetric API would leave a surface able to draw a button it cannot
+    /// answer.
+    #[test]
+    fn roundtrip_mod_activate_request() {
+        let req = WireRequest::ModActivate {
+            id: "show-details".to_string(),
+        };
+        let line = encode_request(&req);
+        assert_eq!(
+            line.trim(),
+            r#"{"type":"mod_activate","id":"show-details"}"#
+        );
+        match decode_request(&line)
+            .expect("a line")
+            .expect("valid request")
+        {
+            WireRequest::ModActivate { id } => assert_eq!(id, "show-details"),
+            other => panic!("expected a mod press, got {other:?}"),
+        }
     }
 
     #[test]

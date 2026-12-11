@@ -33,6 +33,17 @@ pub struct DaemonState {
     /// turn a running daemon into "no daemon".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub token: Option<String>,
+    /// The daemon WS protocol version this daemon speaks.
+    ///
+    /// Recorded so a client can choose its framing before it connects, and so
+    /// `serve-status` can say what a running daemon is. `None` means the file
+    /// predates versioning: the daemon is speaking whatever the build that
+    /// wrote it spoke, which a client should treat as unversioned rather than
+    /// as version one — a daemon from before this field has no
+    /// `list_sessions`, and a client that assumed would wait for a reply that
+    /// never comes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
 }
 
 impl DaemonState {
@@ -111,6 +122,7 @@ fn write_daemon_state_at(
         pid: std::process::id(),
         address: address.to_string(),
         token: token.map(str::to_string),
+        version: Some(codape_server::DAEMON_PROTOCOL_VERSION),
     };
     let json = serde_json::to_string(&state)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
@@ -164,6 +176,7 @@ fn read_daemon_state_at(path: &std::path::Path) -> Option<DaemonState> {
         pid,
         address: String::new(),
         token: None,
+        version: None,
     })
 }
 
@@ -250,6 +263,14 @@ pub fn serve_status() -> String {
         // is better than printing a URL that is a guess.
         if state.address.is_empty() {
             format!("Daemon is running (PID: {pid}); its file records no address.")
+        } else if state.version.is_none() {
+            // A pre-versioning daemon: reachable, but a client cannot know
+            // which frames it answers, so say that instead of implying v1.
+            format!(
+                "Daemon is running (PID: {pid}) at {} — it predates protocol versioning, \
+                 so its wire contract is unadvertised.",
+                state.websocket_url()
+            )
         } else if state.token.is_some() {
             format!(
                 "Daemon is running (PID: {pid}) at {} — an editor can reach it with `codape ide`.",
@@ -306,6 +327,25 @@ mod tests {
         assert_eq!(state.token.as_deref(), Some("s3cret"));
     }
 
+    /// The protocol version is recorded, so a client learns it from the file.
+    #[test]
+    fn the_daemon_records_the_protocol_it_speaks() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.pid");
+        let address: std::net::SocketAddr = "127.0.0.1:9129".parse().unwrap();
+        write_daemon_state_at(&path, &address, Some("t")).unwrap();
+
+        let raw = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            raw.contains(r#""version":1"#),
+            "the version should be recorded: {raw}"
+        );
+        assert_eq!(
+            read_daemon_state_at(&path).unwrap().version,
+            Some(codape_server::DAEMON_PROTOCOL_VERSION)
+        );
+    }
+
     /// A daemon handed an explicit key list records no token: that list is the
     /// user's secret, not this file's to hold.
     #[test]
@@ -345,6 +385,18 @@ mod tests {
         assert_eq!(state.pid, 4242);
         assert!(state.address.is_empty());
         assert!(state.token.is_none());
+    }
+
+    /// A file written before the version field existed still names a live
+    /// daemon, and is reported as unversioned rather than as version one.
+    #[test]
+    fn a_state_file_without_a_version_reads_as_unversioned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("daemon.pid");
+        std::fs::write(&path, r#"{"pid":4242,"address":"127.0.0.1:9000"}"#).unwrap();
+
+        let state = read_daemon_state_at(&path).expect("the old shape still parses");
+        assert_eq!(state.version, None);
     }
 
     #[test]

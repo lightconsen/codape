@@ -1,0 +1,217 @@
+{
+  "name": "stream-json-v1",
+  "protocol_version": 1,
+  "description": "Conformance vectors for a codape host reading the stream-json transport. `outbound` is what the agent writes, in order, one entry per line \u2014 including the junk a tolerant reader must survive and the duplicate `result` a writer must never emit but a reader must absorb. `host_writes` is what a correct host sends back, in order, as a consequence of those frames. `expect` states what the host's reader yields. An entry with `when: \"after-writes\"` is replayed only once the host has sent every `host_writes` line, which is when a real agent would have finished its turn. The same file drives both SDK suites, and a host implementation can run against it without codape, a provider or a network: the fake agent at sdks/*/test/fake_agent* replays these vectors and echoes whatever the host writes.",
+  "outbound": [
+    {
+      "type": "system",
+      "subtype": "init",
+      "session_id": "sess_conformance",
+      "protocol_version": 1,
+      "model": "scripted",
+      "capabilities": {
+        "stream_events": true,
+        "can_use_tool": true,
+        "elicitation": true,
+        "mod_ui": true,
+        "tool_input_in_stream": false
+      }
+    },
+    {
+      "raw": "this line is not json at all"
+    },
+    {
+      "raw": "[1,2,3]"
+    },
+    {
+      "raw": "{\"unparseable_object_without_type\":true}"
+    },
+    {
+      "raw": "{\"type\":\"from_a_future_version\",\"note\":\"unknown kinds are skipped\"}"
+    },
+    {
+      "type": "assistant",
+      "session_id": "sess_conformance",
+      "message": {
+        "role": "assistant",
+        "content": [
+          {
+            "type": "text",
+            "text": "working"
+          }
+        ]
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "r1",
+      "request": {
+        "subtype": "can_use_tool",
+        "tool_name": "bash",
+        "input": {
+          "command": "ls"
+        },
+        "reason": "needs approval",
+        "allow_session": true
+      }
+    },
+    {
+      "type": "control_request",
+      "request_id": "e1",
+      "request": {
+        "subtype": "elicitation",
+        "questions": [
+          {
+            "question": "Which?",
+            "header": "q",
+            "options": [
+              {
+                "label": "A",
+                "description": ""
+              }
+            ],
+            "multi_select": false
+          }
+        ]
+      }
+    },
+    {
+      "type": "system",
+      "subtype": "mod_ui",
+      "session_id": "sess_conformance",
+      "elements": [
+        {
+          "type": "box",
+          "title": "Report",
+          "children": [
+            {
+              "type": "text",
+              "text": "before the press",
+              "style": "dim"
+            },
+            {
+              "type": "button",
+              "label": "Go",
+              "id": "go"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "system",
+      "subtype": "mod_panel",
+      "session_id": "sess_conformance",
+      "updates": [
+        {
+          "op": "set",
+          "slot": "status",
+          "elements": [
+            {
+              "type": "text",
+              "text": "3 open",
+              "style": "plain"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "duration_ms": 1,
+      "num_turns": 1,
+      "session_id": "sess_conformance",
+      "result": "done",
+      "when": "after-writes"
+    },
+    {
+      "type": "result",
+      "subtype": "success",
+      "is_error": false,
+      "duration_ms": 1,
+      "num_turns": 1,
+      "session_id": "sess_conformance",
+      "result": "again",
+      "when": "after-writes"
+    }
+  ],
+  "host_writes": [
+    {
+      "type": "control_response",
+      "response": {
+        "subtype": "success",
+        "request_id": "r1",
+        "response": {
+          "behavior": "deny"
+        }
+      }
+    },
+    {
+      "type": "control_response",
+      "response": {
+        "subtype": "success",
+        "request_id": "e1",
+        "response": {
+          "behavior": "respond",
+          "elicitation": {
+            "answers": [
+              {
+                "header": "q",
+                "selected": [
+                  "A"
+                ]
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "type": "mod_action",
+      "id": "go"
+    }
+  ],
+  "expect": {
+    "yielded_types": [
+      "system",
+      "assistant",
+      "control_request",
+      "control_request",
+      "system",
+      "system",
+      "result"
+    ],
+    "yielded_subtypes": [
+      "init",
+      "mod_ui",
+      "mod_panel"
+    ],
+    "first_frame": {
+      "type": "system",
+      "subtype": "init"
+    },
+    "result_count": 1,
+    "close_stdin_after_result": true,
+    "skipped_because_unmodelled": [
+      "from_a_future_version"
+    ],
+    "notes": "yielded_types lists protocol frames only; the fixture echoes each host write back as a system/host_line frame so a test can assert what was sent, and those echoes are filtered out before comparing. The four junk lines and the unknown kind disappear, and the duplicate result is absorbed so a turn ends once.",
+    "host_writes_are_subsets": "Each host_writes entry lists the fields that must appear with those values; a host may add others (an empty message, an explicit other_text: null), because those are wording, not protocol."
+  },
+  "outbound_init": {
+    "type": "system",
+    "subtype": "init",
+    "session_id": "sess_conformance",
+    "protocol_version": 1,
+    "model": "scripted",
+    "capabilities": {
+      "stream_events": true,
+      "can_use_tool": true,
+      "elicitation": true,
+      "mod_ui": true,
+      "tool_input_in_stream": false
+    }
+  }
+}

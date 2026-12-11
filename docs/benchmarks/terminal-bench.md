@@ -1,7 +1,7 @@
 # Terminal-Bench: what runs, and what it has found
 
 Terminal-Bench is the external agent benchmark Codape is measured against. The
-runner lives in [`scripts/external-benchmarks/terminal-bench/`](../scripts/external-benchmarks/terminal-bench/)
+runner lives in [`scripts/external-benchmarks/terminal-bench/`](../../scripts/external-benchmarks/terminal-bench/)
 and is described there; this file is the **record of results**, and it is the
 place to look before blaming a model for a result Codape caused, or vice
 versa.
@@ -2840,7 +2840,7 @@ All nineteen were real, and all are fixed:
    `a_compact_level_pass_is_rechecked`, `unknown_window_never_blocks`,
    `window_source_is_reported`, `a_prompt_too_long_error_teaches_the_real_window`,
    `a_learned_window_survives_the_next_turn`). The behaviour is documented in
-   [`docs/compact.md`](compact.md).
+   [`docs/compact.md`](../compact.md).
 
 10. **The compaction line was measured with the wrong ruler.** `chars / 4` is
     roughly right for English prose and wrong by 2–3× on CJK and JSON tool

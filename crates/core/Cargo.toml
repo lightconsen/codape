@@ -1,6 +1,6 @@
 [package]
 name = "codape-core"
-version = "0.2.6"
+version = "0.2.7"
 publish = false
 edition.workspace = true
 rust-version.workspace = true
@@ -24,6 +24,9 @@ test-utils = ["dep:wiremock"]
 libc.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+# Not for runtime use: the wire types below describe themselves so the committed
+# JSON Schemas can carry their real shape instead of `serde_json::Value`.
+schemars.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

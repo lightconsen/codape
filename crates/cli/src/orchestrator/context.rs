@@ -125,6 +125,10 @@ pub struct OutputOptions {
     /// Whether stream-json frames carry each tool call's own input
     /// (`--verbose-tool-input`).
     pub verbose_tool_input: bool,
+    /// The surface a headless run presents itself as (`--surface` /
+    /// `CODAPE_SURFACE`), validated at parse time. `None` means the run says what
+    /// it is: the terminal, in the interactive loop.
+    pub surface: Option<String>,
     /// Replay user messages.
     pub replay_user_messages: bool,
     /// Include partial messages.
@@ -155,6 +159,9 @@ pub struct RunLimits {
     /// Paths the request requires as output; a headless turn that ends
     /// without them is continued.
     pub require_artifacts: Vec<std::path::PathBuf>,
+    /// Whether an existing deliverable that answers with a placeholder counts as
+    /// unfinished (--require-values).
+    pub require_values: bool,
     /// Whether the request text is read for required output paths. Off for
     /// tasks whose deliverable is the working tree, and for requests that
     /// quote build logs: a path mentioned near an output verb in pasted log
