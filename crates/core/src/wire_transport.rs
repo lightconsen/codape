@@ -2,6 +2,13 @@
 //!
 //! Defines the [`WireTransport`] trait and concrete implementations for
 //! in-memory testing and stdio-based subprocess communication.
+//!
+//! **Dormant by decision.** Nothing outside tests and test support constructs
+//! any of these; the two live host protocols are stream-json (`codape-events`
+//! frames over a subprocess pipe) and the daemon WebSocket (`codape-server`).
+//! This module is the reserved starting point for a third, out-of-process
+//! *request* channel — see the Status section of
+//! [`wire_protocol`](crate::wire_protocol) for what is and is not live.
 
 use crate::wire_protocol::{WireEvent, WireRequest, decode_request, encode_event};
 use async_trait::async_trait;

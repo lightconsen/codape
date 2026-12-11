@@ -14,6 +14,28 @@
 //! {"type":"tool_call_end","id":"tc_1","result":{"tool_call_id":"tc_1","output":"...","is_error":false}}
 //! {"type":"session_end"}
 //! ```
+//!
+//! ## Status
+//!
+//! The two halves of this vocabulary have different lives, and the difference
+//! is the whole point of writing it down here.
+//!
+//! **Events are live — as the agent log format.** `run_agent_task` serializes
+//! every engine event through [`engine_event_to_wire`](crate::wire_adapter)
+//! into `~/.codape/agent_logs/<id>.jsonl`, and `read_agent_log` (the agents
+//! crate) reads it back for `/agents logs`. That is a file, not a live
+//! channel: the producer and consumer both exist, in the same process.
+//! [`WireToolResult`] additionally rides the daemon WebSocket's own
+//! `tool_call_end` frame, so part of this module is load-bearing for a
+//! shipped transport.
+//!
+//! **Requests are dormant.** [`WireRequest`], its codec, and with them
+//! [`WireTransport`](crate::wire_transport::WireTransport) and its
+//! stdio/in-memory backends have no constructor outside tests and test
+//! support. This is a decision, not an oversight to work around: the half is
+//! *reserved* — the starting point for a future out-of-process request
+//! channel other than stream-json or the daemon — and until a binary writes
+//! the other end, no host may be pointed at it.
 
 use crate::types::{ImageBlock, ToolResult, UsageSummary};
 use crate::ui_protocol::UiElement;
@@ -164,6 +186,11 @@ pub enum WireEvent {
 }
 
 /// Requests sent by the client over the wire.
+///
+/// **Dormant**: no shipped binary constructs these, and
+/// [`WireTransport`](crate::wire_transport::WireTransport) — the only thing
+/// that would read them — is test-only. Reserved vocabulary, see the module
+/// docs; hosts must build on stream-json or the daemon protocol instead.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[non_exhaustive]
@@ -279,6 +306,8 @@ pub fn encode_event(event: &WireEvent) -> String {
 }
 
 /// Encode a wire request as an NDJSON line.
+///
+/// Dormant half of the module: kept so the reserved vocabulary round-trips.
 #[must_use]
 pub fn encode_request(req: &WireRequest) -> String {
     match serde_json::to_string(req) {
@@ -303,7 +332,8 @@ pub fn decode_event(line: &str) -> Option<Result<WireEvent, serde_json::Error>> 
 
 /// Decode an NDJSON line into a `WireRequest`.
 ///
-/// Returns `None` for empty lines.
+/// Returns `None` for empty lines. Dormant half of the module, like
+/// [`encode_request`].
 pub fn decode_request(line: &str) -> Option<Result<WireRequest, serde_json::Error>> {
     let trimmed = line.trim();
     if trimmed.is_empty() {

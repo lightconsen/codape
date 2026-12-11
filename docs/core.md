@@ -29,7 +29,7 @@ The foundational engine of Codape. Manages LLM API communication, conversation t
 - **`TaskManager`** (`task.rs`) — Background task lifecycle management (`TaskKind`, `TaskState`, `TaskHandle`).
 - **`HookExecutor`** / `HookSecurity` — Hook execution with SSRF guard, URL validation, and environment interpolation.
 - **`ShellSecurity`** (`shell_security.rs`) — Bash AST parsing and destructive command detection.
-- **`WireProtocol` / `WireTransport`** (`wire_protocol.rs`, `wire_transport.rs`) — JSON-RPC wire encoding/decoding with stdio and in-memory transports.
+- **`WireProtocol` / `WireTransport`** (`wire_protocol.rs`, `wire_transport.rs`) — NDJSON event vocabulary, live as the agent-log format (written by `run_agent_task`, read by `read_agent_log`); the `WireRequest` half and the stdio/in-memory transports are dormant by decision — reserved, no production constructor, not a host path.
 - **`LoopDetector`** (`loop_detector.rs`) — Detects repetitive agent loops and triggers intervention. The engine records each turn with what its calls returned, so the same call with a changing answer (polling a build) is progress, not a loop; only a repeated call that keeps returning the same thing counts.
 - **`StopHook`** (`stop_hook.rs`) — Pre/post-turn hooks for cleanup and state synchronization.
 - **`WorktreeManager`** / `TeamManager` / `Coordinator` — Multi-session orchestration, team memory sharing, and coordinator state machine.
@@ -43,7 +43,7 @@ The foundational engine of Codape. Manages LLM API communication, conversation t
 - **Retry with exponential backoff** for API calls (3 retries, 1s base backoff).
 - **Dual-path execution**: `submit()` (blocking) and `submit_streaming()` (streaming with early tool execution).
 - **Multi-provider routing** — `ModelRouter` + `ProviderConfig` with fallback across providers.
-- **Wire protocol** — JSON-RPC over stdio or in-memory channels for bridge/remote communication.
+- **Wire protocol** — NDJSON vocabulary for the agent event log; `WireToolResult` also rides the daemon's `tool_call_end` frame. The transport backends are dormant (see `docs/surfaces.md`).
 - **Security layers** — `PermissionEngine` with hooks, `HookSecurity` with SSRF guard, `ShellSecurity` with Bash AST parsing, `LoopDetector` for repetitive behavior.
 - **Hook lifecycle** — `HookExecutor` runs UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFail, PreCompact, PostCompact, TurnEnd hooks with security validation.
 - **Task management** — `TaskManager` tracks background task state, handles, and cancellation.
@@ -107,7 +107,7 @@ non-zero read, so a session can be checked.
 - Hook integration (UserPromptSubmit, PreToolUse, PostToolUse, PostToolUseFail, PreCompact, PostCompact, TurnEnd) with SSRF guard and URL validation.
 - Elicitation handling with `ReplElicitationHandler` (stdin options) and `SdkElicitationHandler` (event emission).
 - Multi-provider routing via `ModelRouter` with `ProviderConfig` endpoint definitions.
-- Wire protocol (JSON-RPC) with stdio and in-memory transports for bridge communication.
+- Wire protocol events as the agent-log format; the request channel and transports are reserved dormant, not wired to any binary.
 - Bash AST parsing and destructive command detection (`ShellSecurity`).
 - Loop detection for repetitive agent behavior.
 - Task management with `TaskManager` for background task lifecycle.
