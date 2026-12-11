@@ -695,6 +695,84 @@ retired for the remainder of Track-1; the three tasks are in the retry batch
 recheck. Both lessons generalize to the host tooling, not codape: a monitor
 or guard must be proven against a known-answer case, and unreadable ≠ absent.
 
+## After batch A: a retry sweep, a billing wall, a second channel, and the verification runs (2026-12-11/12)
+
+### The janitor-victim retries came back as real measurements
+
+Job `2026-12-11__18-56-03` (same binary as batch A): `freecad-platform-drawing`
+**0/3**, `heat-pump-warranty` **1/21**, `retro-console-soc` **0/8** — the three
+`unmeasured` are now graded runs, confirming the janitor diagnosis: without
+the mid-pull prune, the environments build fine. But all three land *below* their
+November figures (1/3, 14/21, 6/8) measured on a machine with double the cores.
+One trial per cell cannot separate regression from host size and sampling —
+a second sample of each is running as this section is written; its verdict
+appends below when scored.
+
+### photonic's recheck died on the wallet, not the engine — recorded so the score is not misread
+
+The same job's photonic run ended `error_during_execution` with **22 output
+tokens total** and a decisive API frame: HTTP 402 `billing_error — "you
+requested up to 65536 tokens, but can only afford 11115"`
+(`limit_source: openrouter_credits`). Its `12/14` is the floor an **empty
+submission** earns (1 tool call, 4 reasoning-only steps, no solver written) —
+the same 12/14 every historical photonic run has shown, from the wrong cause.
+**This trial verifies nothing about #191 and must not be cited as a photonic
+score.** The campaign's OpenRouter balance was exhausted at this point.
+
+### Second channel: the host's own kiwano gateway
+
+The benchmark host runs `kiwanod` (loopback-internal `10.3.4.3:8317`) — an
+Anthropic-compatible `/v1/messages` gateway whose upstream (CommandCode,
+**plan-billed**) serves the identically named `z-ai/glm-5.3-flash`, 115-model
+catalog verified through the client key the host already had. Before routing any
+trial through it, each property this campaign depends on was measured on the
+gateway: streaming deltas, `thinking.budget_tokens` acceptance (the #179 path),
+usage accounting in the response frame, reachability of the bound interface
+**from inside a harbor task container** (TCP connect probe — kiwanod binds the
+LAN address, not `0.0.0.0`, and not the docker bridge either), and an
+end-to-end `codape -p` smoke with the fixed binary. Integration is zero-repo
+change: a host-side env file (`~/codape-env-kiwano.json`, mode 0600) passed
+through `run-harbor.sh`'s own `RUN_HARBOR_KEY_FILE` switch; the model name was
+already in `ALLOWED_MODELS`.
+
+Cost accounting changes meaning under plan billing: `pricing-glm.json` still
+prices tokens at OpenRouter's rates, so `total_cost_usd` becomes **nominal**.
+From the kiwano batches on, **token counts are the ledger's cost metric and
+USD figures from this gateway are not comparable to the campaign's earlier
+dollars**. Recorded here once so nobody re-derives it from a $0.0004-looking
+result frame later.
+
+### The verification batch: what #220 and #191 actually bought (job `2026-12-11__21-58-43`)
+
+Binary: 0.3.0 + #220 (built 2026-12-11 20:18), gateway: kiwano, host/gateway
+model name unchanged.
+
+- **`sound-change-cascade`: 6/7** — against 0/7 for the pathological batch-A run
+  and 5/7 in November. 72 steps, **zero** `sleep 300` calls, **zero**
+  auto-background receipts: the pathology did not reappear at all. The single
+  failure is `test_hidden_exact_match` — generalization to the held-out data,
+  model-level. **Attribution discipline:** the improvement cannot be credited
+  to #220 — with no receipts in the run, the collapse code never ran. The
+  fix's evidence remains the unit test (`detector_fires_on_receipt_only_polling`
+  fires at the 3-lap threshold) plus CI; the live-fire confirmation
+  ("intervention at ~3 laps inside a graded run") is **still uncollected**. The
+  740-lap instance was itself a sampling event, so the honest position is:
+  detector repaired where it provably failed, pathology recurrence tracked
+  across the remaining tiers instead of assumed.
+- **`photonic-waveguide-routing`: 12/14 — the task's first genuinely-attempted
+  run.** Every prior photonic (both arms, four batches) ended at a thinking
+  wall, `error_no_output`, or the 402 above. This one: 334 steps, 310 Bash
+  calls driving a real solver, both cores pegged mid-run, and a complete
+  `routing_result_1.json` — all 9 nets with waypoint chains. The 12 passes are
+  the structural ones; the 2 failures are
+  `test_all_checks_pass` + `test_score_meets_optimality_threshold` — **exactly
+  the two November's v0.2.2 and the Claude Code pair also failed.** #191's
+  recheck completes in the sense the fix promised: the run reaches a real
+  attempt and a real score instead of dying upstream. The residual gap is
+  optimizer quality, the model's share, the same share Claude paid — photonic
+  is now firmly in the *model-level* column with a concrete target (route
+  total-length to threshold), not in the harness column.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
