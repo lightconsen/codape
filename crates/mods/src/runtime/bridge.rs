@@ -205,7 +205,12 @@ pub(super) fn drive_promise(
     budget_message: &str,
 ) -> Result<String, String> {
     loop {
-        while ctx.execute_pending_job() {}
+        // rquickjs 0.15 replaced the per-job `execute_pending_job` bool with
+        // `drain_jobs`, which stops at the first failed job. Calling it again
+        // continues with the rest of the queue, so looping on `Err` pumps the
+        // way this loop did before: a failing job must not strand the queue,
+        // and the promise check below is what decides the hook's fate.
+        while ctx.drain_jobs().is_err() {}
         if let Some(result) = promise.result::<String>() {
             return result.map_err(|error| js_error(ctx, error));
         }
