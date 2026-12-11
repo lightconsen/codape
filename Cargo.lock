@@ -956,7 +956,7 @@ dependencies = [
 
 [[package]]
 name = "codape-agents"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "codape-core",
@@ -973,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "codape-artifacts"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -992,7 +992,7 @@ dependencies = [
 
 [[package]]
 name = "codape-bridge"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1021,7 +1021,7 @@ dependencies = [
 
 [[package]]
 name = "codape-cli"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -1080,7 +1080,7 @@ dependencies = [
 
 [[package]]
 name = "codape-commands"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "codape-config",
  "codape-core",
@@ -1097,7 +1097,7 @@ dependencies = [
 
 [[package]]
 name = "codape-config"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "bitflags 2.13.2",
@@ -1125,7 +1125,7 @@ dependencies = [
 
 [[package]]
 name = "codape-core"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -1167,7 +1167,7 @@ dependencies = [
 
 [[package]]
 name = "codape-evals"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "codape-core",
@@ -1185,7 +1185,7 @@ dependencies = [
 
 [[package]]
 name = "codape-events"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "codape-config",
@@ -1200,7 +1200,7 @@ dependencies = [
 
 [[package]]
 name = "codape-hooks"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "codape-core",
@@ -1218,7 +1218,7 @@ dependencies = [
 
 [[package]]
 name = "codape-insights"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "codape-core",
@@ -1232,7 +1232,7 @@ dependencies = [
 
 [[package]]
 name = "codape-mcp"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1257,7 +1257,7 @@ dependencies = [
 
 [[package]]
 name = "codape-memory"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "aes-gcm",
  "async-trait",
@@ -1290,7 +1290,7 @@ dependencies = [
 
 [[package]]
 name = "codape-mods"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "codape-config",
@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "codape-plugins"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1347,7 +1347,7 @@ dependencies = [
 
 [[package]]
 name = "codape-server"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -1374,7 +1374,7 @@ dependencies = [
 
 [[package]]
 name = "codape-session"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -1410,7 +1410,7 @@ dependencies = [
 
 [[package]]
 name = "codape-telemetry"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "chrono",
  "flate2",
@@ -1430,7 +1430,7 @@ dependencies = [
 
 [[package]]
 name = "codape-test-utils"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "codape-core",
@@ -1449,7 +1449,7 @@ dependencies = [
 
 [[package]]
 name = "codape-tools"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -1492,7 +1492,7 @@ dependencies = [
 
 [[package]]
 name = "codape-ui"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "base64 0.23.1",
  "chrono",
@@ -1515,7 +1515,7 @@ dependencies = [
 
 [[package]]
 name = "codape-workflow"
-version = "0.2.7"
+version = "0.3.0"
 dependencies = [
  "async-trait",
  "boa_engine",
