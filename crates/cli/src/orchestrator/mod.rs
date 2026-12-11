@@ -103,6 +103,7 @@ impl StartupOrchestrator {
                 },
                 limits: RunLimits {
                     require_artifacts: Vec::new(),
+                    require_values: false,
                     infer_artifacts: true,
                     ..Default::default()
                 },
@@ -196,6 +197,7 @@ impl StartupOrchestrator {
             .limits
             .require_artifacts
             .clone_from(&args.require_artifact);
+        self.ctx.limits.require_values = args.require_values;
         self.ctx.limits.infer_artifacts = !args.no_required_artifacts;
         self.ctx.limits.verify_on_finish = args.verify_on_finish;
         self.ctx.io.verbose_tool_input = args.verbose_tool_input;

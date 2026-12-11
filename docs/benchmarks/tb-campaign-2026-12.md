@@ -434,6 +434,17 @@ already continue a headless run that ends without a required artifact
 required field. A run that writes `not-applicable` into the answer it was asked to
 derive has not finished, whatever the file on disk says.
 
+**Implemented as `--require-values`.** A required deliverable that exists but answers a
+field with a hedge is now an unfinished turn: the run is continued (twice at most, versus
+three for a missing file) with a nudge that names the field and quotes the value back, and
+asks it to be *derived* rather than guessed — "write your best version" is the wrong advice
+for a hedged field, since that is how a placeholder becomes a fabricated number. Off by
+default, because required paths may be inferred from the request text, and the module's own
+rule is that a false positive costs a turn. `JSON` is scanned per field, text per line, a
+whole `;`-separated segment counts, and a sentence that merely contains the word does not.
+Verified against the graded case rather than a fixture shape: an E2E whose *control* arm
+(without the flag) leaves `not-applicable` on disk and proves the flag is what moved it.
+
 **`vpp-loss-divergence` (4/5) — numeric determinism, not reasoning.**
 `test_losses_match_reference` compares six loss values element-wise against a private
 reference trace at `atol=rtol=1e-5`, with an anti-monkey-patch check on

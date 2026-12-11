@@ -145,6 +145,18 @@ pub struct Cli {
     )]
     pub require_artifact: Vec<std::path::PathBuf>,
 
+    /// Also treat a deliverable that exists but hedges as unfinished.
+    ///
+    /// A required output whose field reads `unknown`, `not-applicable`, `TBD`, `n/a`
+    /// or similar — whole value, or one `;`-separated part of it — is reported as a
+    /// gap rather than accepted, and the run is continued to fill it in. The check is
+    /// opt-in because required paths may be inferred from the request text, and a
+    /// false positive costs a turn: the same reason `--no-required-artifacts` exists.
+    /// Applies to the paths `--require-artifact` (or the inferred set) names, and only
+    /// to files: a required directory is checked for contents, not for wording.
+    #[arg(long, env = "CODAPE_REQUIRE_VALUES")]
+    pub require_values: bool,
+
     /// Do not read the request text for required output paths. Explicit
     /// `--require-artifact` paths still apply. Use when the deliverable is the
     /// working tree (a code change) or when the request quotes build logs,

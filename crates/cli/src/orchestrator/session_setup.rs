@@ -578,6 +578,7 @@ impl StartupOrchestrator {
         }
         required.retain(|path| std::fs::metadata(path).is_err());
         repl.with_required_artifacts(required);
+        repl.with_require_values(self.ctx.limits.require_values);
         repl.with_verify_on_finish(self.ctx.limits.verify_on_finish);
         repl.with_verbose_tool_input(self.ctx.io.verbose_tool_input);
 

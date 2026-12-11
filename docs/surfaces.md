@@ -42,9 +42,10 @@ HookFireResult.ui ──► EngineEvent::ModUi(Vec<UiElement>)
         │     terminal: ratatui block + hit regions (TUI), or render_text (headless)
         │
         └─ out-of-process host:
-              core::wire_protocol  → WireEvent::ModUi { elements }
               stream-json          → {"type":"system","subtype":"mod_ui","elements":[...]}
                        {"type":"mod_action","id":"…"}  ← the host's press, on stdin
+              daemon WebSocket     → {"type":"mod_ui","elements":[...]}
+                       {"type":"mod_activate","pressed":"…"}  ← the same press, framed
 ```
 
 Activation is surface-agnostic: a surface delivers the button `id` to
@@ -66,8 +67,8 @@ HookFireResult.panel_updates ──► EngineEvent::ModPanel(Vec<ModPanelUpdate>
         │     terminal: codape_ui::panel::PanelStore, drawn in its own band
         │
         └─ out-of-process host:
-              core::wire_protocol  → WireEvent::ModPanel { updates }
               stream-json          → {"type":"system","subtype":"mod_panel","updates":[...]}
+              daemon WebSocket     → {"type":"mod_panel","updates":[...]}
 ```
 
 The operations (`set` / `clear`, each naming its slot) are what cross the
@@ -95,13 +96,20 @@ terminal.
   already knows.
 - The CLI registers exactly that surface when it builds the mod session, and
   passes `active_descriptor()` into `ModSession`.
-- Every machine-readable transport carries the tree **and** the activation:
-  `WireEvent::ModUi` with `WireRequest::ModActivate`, the stream-json
-  `system`/`mod_ui` frame with a `mod_action` line on stdin, and the daemon's
-  `mod_ui` frame with `mod_activate`. A host can render a mod's UI and click its
-  buttons without this repository's code in its process.
-- Mod panels carry the same way: `WireEvent::ModPanel` and the `mod_panel` frame
-  (or the daemon's `mod_panel`). The terminal draws them from
+- Two transports carry the tree **and** the activation, and both are described by a
+  committed schema: stream-json's `system`/`mod_ui` frame with a `mod_action` line on
+  stdin, and the daemon's `mod_ui` frame with `mod_activate`. A host can render a mod's
+  UI and click its buttons without this repository's code in its process.
+- A third vocabulary exists in the code and is **not one of them**:
+  `codape_core::wire_protocol`'s `WireEvent::ModUi` / `WireRequest::ModActivate` are
+  defined and unit-tested (`crates/core/tests/wire_contract.rs`, and
+  `read_agent_log` parses NDJSON logs into `WireEvent`s), but no shipped binary emits
+  them — nothing outside tests constructs a `WireTransport`. Stated as a fact about
+  today, not a verdict on the type: a host must not be pointed at a path no binary
+  writes. Whether `WireRequest`/`WireTransport` gains a producer or is marked dormant
+  is an open decision, and this document does not make it.
+- Mod panels carry the same two ways: the stream `mod_panel` frame and the daemon's
+  `mod_panel`. The terminal draws them from
   `codape_ui::panel::PanelStore` in a band between the transcript and the prompt.
   A headless run draws none — it has no slot to hold — but it still *emits* them,
   because those frames are the host's contract rather than this process's
@@ -116,6 +124,39 @@ running session over the daemon (see
 load mods on the same `CODAPE_MODS` opt-in the CLI uses, so the path an
 element-rendering host needs exists end to end. What remains unbuilt is the host:
 an editor-side renderer for `UiElement`.
+
+## What the handshake tells a surface
+
+Two facts a host needs are answered before it can render anything, and both are in the
+committed schemas rather than only in prose:
+
+- **The daemon's pre-session replies are frames.** The auth ack
+  (`{session_id, protocol_version}`) and the auth refusal (`{error, code}`) used to be
+  assembled with `format!`, which left them out of `schemas/daemon-ws-v1.json` — so a
+  host doing the thing the schema exists for, validating every frame, failed on the
+  first frame of every connection: the one that announces the protocol version. They
+  are `WsAck` / `WsAuthRejected` now, arms of the same union as everything else.
+- **A refusal names itself.** `code` is one of `session_busy`, `unauthorized`,
+  `empty_api_key`, `max_sessions`, `unconfigured`. `session_busy` is the one a host has
+  to be able to tell apart: it means the session is real and someone else holds it, so
+  reconnecting is the right move, whereas `unauthorized` never becomes right on retry.
+  Before the field, both arrived as undifferentiated prose and an SDK could only label
+  the whole set `auth`.
+- **The permission mode travels with the session.** `session_ready` carries
+  `permission_mode` on the daemon; the stream-json handshake carries it beside the
+  capability map. It is not a capability — `can_use_tool: true` says the approval
+  channel is wired, and in `plan` or `dont-ask` a gated tool is denied **without
+  asking** over that same wired channel. A surface that builds an approval UI needs the
+  mode to know that waiting is not the same as broken. `codape serve --permissions
+  <MODE>` pins it; a mode nobody can parse stops the daemon rather than quietly becoming
+  `default`.
+
+The element tree itself is described too: `UiElement` (`text` / `box` / `button`, with
+`box.children` recursing to `$ref: #/$defs/UiElement`) and `ModPanelUpdate`
+(`set` / `clear`) are generated from the Rust types `codape-core` now declares, so a
+host's renderer types come from the contract rather than from guessing at JSON. The
+stream transport's copy of the tree still arrives inside an open `system` frame, which
+[`building-surfaces.md`](building-surfaces.md) spells out.
 
 ## Identity over the protocol
 
@@ -183,9 +224,13 @@ silently change what every mod renders — whereas the daemon's field falls back
    host already answers on: the stream-json run reads `{"type":"mod_action",
    "id":"…"}` lines from stdin and replies with fresh `mod_ui`/`mod_panel`
    frames, advertised by the handshake's `mod_ui` capability and implemented in
-   `ReplLoop::emit_mod_activation`. The daemon's WebSocket carries the same pair — `mod_ui` / `mod_panel` out
-   during the query, `mod_activate` in — and `serve_engine_factory` loads mods
-   on the CLI's own opt-in, reporting the surface as `web`.
+   `ReplLoop::emit_mod_activation`. The daemon's WebSocket carries the same pair —
+   `mod_ui` / `mod_panel` out during the query, `mod_activate` in — and
+   `serve_engine_factory` loads mods on the CLI's own opt-in. The surface a served
+   mod sees is the one the client declared on its auth frame (`surface`), falling back
+   to `web` only when the declaration is absent or not a valid id — **not** `web`
+   because it is served, which is what this line claimed before the `surface` field
+   existed.
 6. If the host has somewhere to keep a panel, consume `WireEvent::ModPanel`
    (the `system`/`mod_panel` frame) and apply each `set`/`clear` to a slot of
    its own. Skipping this step is fine — panels are the one contribution a host

@@ -186,8 +186,45 @@ impl super::ReplLoop {
         self.host.options.verify_on_finish = verify;
     }
 
+    /// Opt in to treating a hedged deliverable as unfinished (--require-values).
+    pub const fn with_require_values(&mut self, require: bool) {
+        self.host.options.require_values = require;
+    }
+
     pub const fn with_verbose_tool_input(&mut self, verbose: bool) {
         self.host.options.verbose_tool_input = verbose;
+    }
+
+    /// The required deliverables that exist but answer with a placeholder.
+    ///
+    /// Reported in the same shape as [`missing_required_artifacts`](Self::missing_required_artifacts)
+    /// so one nudge can name both kinds of gap, and empty unless `--require-values`
+    /// asked for the check.
+    pub fn hedged_required_artifacts(&self) -> Vec<String> {
+        if !self.host.options.require_values {
+            return Vec::new();
+        }
+        codape_session::artifacts::hedged_values(&self.host.options.require_artifacts)
+            .into_iter()
+            .map(|hit| {
+                format!(
+                    "{} ({} reads {:?})",
+                    hit.path.display(),
+                    hit.location,
+                    hit.value
+                )
+            })
+            .collect()
+    }
+
+    /// Every required deliverable that is not yet an answer: absent, empty, or
+    /// hedged. The headless checkpoints ask this one question, so the two categories
+    /// cannot drift apart into two guards with two rules.
+    pub fn unfinished_required_artifacts(&self) -> (Vec<String>, Vec<String>) {
+        (
+            self.missing_required_artifacts(),
+            self.hedged_required_artifacts(),
+        )
     }
 
     pub fn missing_required_artifacts(&self) -> Vec<String> {

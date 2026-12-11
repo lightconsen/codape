@@ -14,7 +14,7 @@ import { readFileSync } from 'node:fs';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { CodapeRun } from '../src/index.ts';
+import { CodapeRun, kindOf } from '../src/index.ts';
 import type {
   ControlRequestFrame,
   RunOptions,
@@ -240,4 +240,14 @@ test('the raw observer reports what the tolerant reader discards', async () => {
   // handshake precedes anything the client writes.
   assert.equal(seen[0]?.[0], 'in');
   assert.ok(inbound[0]?.includes('"subtype":"init"'), 'the handshake is the first line');
+});
+
+test('kindOf names the field a host switches on, identically to Python', () => {
+  assert.equal(kindOf({ type: 'query_done' } as never), 'query_done', 'a reply is tagged by type');
+  assert.equal(kindOf({ event: 'session_ready' } as never), 'session_ready', 'a push is tagged by event');
+  assert.equal(kindOf({} as never), 'frame', 'anything else is named, not crashed on');
+  // Truthiness rather than `??`: an empty tag falls through. The Python client reads
+  // `frame.get("type") or frame.get("event") or "frame"`, and two SDKs that disagree
+  // here would give a host two different answers for one frame.
+  assert.equal(kindOf({ type: '', event: 'idle_warning' } as never), 'idle_warning');
 });

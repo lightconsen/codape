@@ -309,6 +309,24 @@ testable without a provider:
   No network, no credentials. `CODAPE_SDK_REQUIRE_E2E=1` makes a missing binary a
   failure instead of a skip — write your CI that way, or the suite goes green by
   not running.
+
+  Driving the fixture yourself, if you want a provider of your own to behave the
+  same way: `--port 0` picks a port and prints `listening on <addr>`; `--responses
+  <file>` is a keyword→text map and it **refuses to start** if that file cannot be
+  read or parsed (a silent fallback to built-in answers is how a suite passes while
+  testing nothing); `--record <path>` appends each request body so you can see what
+  the binary actually sent. Sync on the `responses: N scripted answers from …` line,
+  which prints *before* the bind announcement, so it is already in the log by the
+  moment you have a port.
+
+  The prompt keywords that produce control frames are matched in one ordered chain in
+  `crates/cli/src/bin/static_anthropic_server.rs` — read it with
+  `grep -n 'p.contains("' crates/cli/src/bin/static_anthropic_server.rs`. It is
+  deliberately not transcribed here: a copied table is a second source that goes stale
+  the first time a trigger is added, and a stale table about a test fixture is worse
+  than none. What is verified by experiment: `run a command with sudo` answers with a
+  `Bash` `tool_use` (so the agent emits `can_use_tool`), `elicit a choice` answers with
+  a short question (so the agent elicits), and `simulate error please` returns HTTP 500.
 - **The daemon path end-to-end.** Start `codape serve --port 0`, read the address
   and token out of the state file (this also tests discovery), then assert the
   ack's version, a served query, a permission answer recorded, a reattach, a
