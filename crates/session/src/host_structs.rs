@@ -141,6 +141,14 @@ pub struct SessionOptions {
     /// Paths the request requires as output (--require-artifact). A headless
     /// turn that ends without them is continued.
     pub require_artifacts: Vec<std::path::PathBuf>,
+    /// Whether a deliverable that exists but answers a field with a placeholder
+    /// counts as unfinished (--require-values).
+    ///
+    /// Off by default: `require_artifacts` may name a path inferred from the
+    /// request text, and the same conservatism that keeps an ambiguous path from
+    /// becoming a deliverable has to keep an ambiguous *value* from sending a
+    /// finished run back to work.
+    pub require_values: bool,
     /// Whether a headless run reviews its own working-tree diff before it
     /// reports (--verify-on-finish).
     pub verify_on_finish: bool,

@@ -860,6 +860,7 @@ fn test_cli_args() -> Cli {
         max_turns: None,
         time_budget: None,
         require_artifact: Vec::new(),
+        require_values: false,
         no_required_artifacts: false,
         verify_on_finish: false,
         verbose_tool_input: false,

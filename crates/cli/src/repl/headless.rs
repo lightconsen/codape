@@ -5,6 +5,8 @@
 //! Split out of the REPL monolith (6.5).
 
 use anyhow::Result;
+// Brings `write!` into scope for the checkpoint nudge below; unused as a method here.
+use std::fmt::Write as _;
 
 use codape_core::engine::TerminalReason;
 use codape_core::types::{Message, MessageContent};
@@ -303,8 +305,8 @@ impl super::ReplLoop {
         let Ok(_) = &result else {
             return result;
         };
-        let missing = self.missing_required_artifacts();
-        if missing.is_empty() {
+        let (missing, hedged) = self.unfinished_required_artifacts();
+        if missing.is_empty() && hedged.is_empty() {
             return result;
         }
         if !self.session_did_real_work() {
@@ -312,15 +314,29 @@ impl super::ReplLoop {
         }
         tracing::info!(
             missing = ?missing,
-            "deliverable checkpoint: first turn ended with required artifacts missing"
+            hedged = ?hedged,
+            "deliverable checkpoint: first turn ended with required artifacts unfinished"
         );
-        let nudge = format!(
+        let mut nudge = format!(
             "Checkpoint: the request's deliverable is still missing: {}. Write a first working \
              version to those paths now — a partial but correct deliverable is worth points, an \
              empty path is worth zero. Keep the same paths current from here on: update the \
              files as the work improves, and never leave them empty at the end.",
             missing.join("; ")
         );
+        if !hedged.is_empty() {
+            if !missing.is_empty() {
+                nudge.push_str(" Also: ");
+            }
+            // `write!` into the same buffer rather than `push_str(&format!(..))`.
+            let _ = write!(
+                nudge,
+                "these deliverables already hedge in a field — {} — and a field left as \
+                 `unknown` or `not-applicable` scores as no answer at all. Derive the real value \
+                 from the data on disk and rewrite the file with it.",
+                hedged.join("; ")
+            );
+        }
         self.run_headless_turn(&nudge).await
     }
 
@@ -346,15 +362,21 @@ impl super::ReplLoop {
     ) -> Result<String> {
         /// How many times a finished run is sent back for a missing artifact.
         const MAX_ARTIFACT_CONTINUATIONS: usize = 3;
+        /// How many times it is sent back to fill in a hedged field. Smaller than the
+        /// missing-artifact budget on purpose: a deliverable is already on disk, and a
+        /// model that wrote `not-applicable` once often will not derive it on a second
+        /// ask either — every round past that is cost without a change in answer.
+        const MAX_HEDGE_CONTINUATIONS: usize = 2;
 
         if prompt.starts_with('/') {
             return result;
         }
         let mut continuations = 0;
+        let mut hedge_rounds = 0;
         let mut error_rescued = false;
         loop {
-            let missing = self.missing_required_artifacts();
-            if missing.is_empty() {
+            let (missing, hedged) = self.unfinished_required_artifacts();
+            if missing.is_empty() && hedged.is_empty() {
                 return result;
             }
             if result.is_err() {
@@ -365,22 +387,24 @@ impl super::ReplLoop {
                     return result;
                 }
                 error_rescued = true;
-            } else if continuations >= MAX_ARTIFACT_CONTINUATIONS {
-                return result;
-            } else {
+            } else if !missing.is_empty() {
+                if continuations >= MAX_ARTIFACT_CONTINUATIONS {
+                    return result;
+                }
                 continuations += 1;
+            } else {
+                if hedge_rounds >= MAX_HEDGE_CONTINUATIONS {
+                    return result;
+                }
+                hedge_rounds += 1;
             }
-            let reminder = format!(
-                "The turn ended, but the request's deliverable is still missing: {}. Produce it \
-                 now from what you already have: write the best version that meets the stated \
-                 format to that path, then confirm it exists and is not empty. Do not start a new \
-                 search or change approach.",
-                missing.join("; ")
-            );
+            let reminder = unfinished_artifact_reminder(&missing, &hedged);
             tracing::info!(
                 missing = ?missing,
+                hedged = ?hedged,
                 attempt = continuations,
-                "headless turn ended without the required artifact"
+                hedge_attempt = hedge_rounds,
+                "headless turn ended with the required artifact unfinished"
             );
             eprintln!("{reminder}");
             result = self.run_headless_turn(&reminder).await;
@@ -1129,4 +1153,72 @@ pub fn mod_ui_key_action(
     }
 }
 
+/// The nudge for a run that stopped with a required deliverable unfinished.
+///
+/// The two kinds are named separately because they need different answers. A missing
+/// file is a delivery failure and wants "write your best version now"; a field that
+/// reads `unknown` is a reasoning failure, and telling that model to write its best
+/// guess is precisely the wrong instruction — it produces a second placeholder, or
+/// worse an invented number.
+fn unfinished_artifact_reminder(missing: &[String], hedged: &[String]) -> String {
+    let mut parts = Vec::new();
+    if !missing.is_empty() {
+        parts.push(format!(
+            "missing: {}. Produce it now from what you already have: write the best version that \
+             meets the stated format to that path, then confirm it exists and is not empty",
+            missing.join("; ")
+        ));
+    }
+    if !hedged.is_empty() {
+        parts.push(format!(
+            "answered with a placeholder instead of a value: {}. Replace each one with what the \
+             data you already have supports — derive it, and if the request needs a computation \
+             you have not run, run it now. Do not answer with another hedge, and do not invent a \
+             number you cannot support",
+            hedged.join("; ")
+        ));
+    }
+    format!(
+        "The turn ended, but the request's deliverable is not yet an answer — {}. Do not start a \
+         new search or change approach.",
+        parts.join("; and ")
+    )
+}
+
 impl ReplLoop {}
+
+#[cfg(test)]
+mod reminder_tests {
+    use super::unfinished_artifact_reminder;
+
+    #[test]
+    fn a_missing_file_is_asked_for_a_delivery_not_a_guess() {
+        let text = unfinished_artifact_reminder(&["/app/out.json".to_string()], &[]);
+        assert!(text.contains("missing: /app/out.json"), "{text}");
+        assert!(text.contains("write the best version"), "{text}");
+        assert!(!text.contains("placeholder"), "no hedge was found: {text}");
+    }
+
+    #[test]
+    fn a_hedged_field_is_asked_to_derive_and_not_to_guess() {
+        let hedged = vec!["/app/out.json (glycan_name reads \"not-applicable\")".to_string()];
+        let text = unfinished_artifact_reminder(&[], &hedged);
+        assert!(text.contains("answered with a placeholder"), "{text}");
+        assert!(text.contains("derive"), "{text}");
+        // The wording that would make it worse: telling a model to guess when it
+        // should compute.
+        assert!(!text.contains("write the best version"), "{text}");
+    }
+
+    #[test]
+    fn both_kinds_are_named_in_one_nudge() {
+        let text = unfinished_artifact_reminder(
+            &["/a".to_string()],
+            &["/b (x reads \"unknown\")".to_string()],
+        );
+        assert!(
+            text.contains("missing: /a") && text.contains("/b"),
+            "{text}"
+        );
+    }
+}
