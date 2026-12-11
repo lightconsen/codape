@@ -100,14 +100,19 @@ terminal.
   committed schema: stream-json's `system`/`mod_ui` frame with a `mod_action` line on
   stdin, and the daemon's `mod_ui` frame with `mod_activate`. A host can render a mod's
   UI and click its buttons without this repository's code in its process.
-- A third vocabulary exists in the code and is **not one of them**:
-  `codape_core::wire_protocol`'s `WireEvent::ModUi` / `WireRequest::ModActivate` are
-  defined and unit-tested (`crates/core/tests/wire_contract.rs`, and
-  `read_agent_log` parses NDJSON logs into `WireEvent`s), but no shipped binary emits
-  them — nothing outside tests constructs a `WireTransport`. Stated as a fact about
-  today, not a verdict on the type: a host must not be pointed at a path no binary
-  writes. Whether `WireRequest`/`WireTransport` gains a producer or is marked dormant
-  is an open decision, and this document does not make it.
+- A third vocabulary exists in the code and is **not one of them**, and its halves
+  are not equally alive. `codape_core::wire_protocol`'s `WireEvent` is the
+  **agent-log format**: `run_agent_task` serializes every event through
+  `engine_event_to_wire` into `~/.codape/agent_logs/<id>.jsonl`, and
+  `read_agent_log` parses it back — a real producer and consumer, but a *file*,
+  not a live channel; `WireToolResult` separately rides the daemon's own
+  `tool_call_end` frame. The client→server half — `WireRequest`, its codec, and
+  the `WireTransport` trait with its stdio/in-memory backends — has no
+  constructor outside tests and test support, and **is marked dormant by
+  decision**: reserved as the starting point for a future out-of-process request
+  channel, not deprecated, and not a path any host may be pointed at while no
+  binary writes the other end. The code carries the same verdict in its docs
+  (`wire_protocol.rs`, `wire_transport.rs`).
 - Mod panels carry the same two ways: the stream `mod_panel` frame and the daemon's
   `mod_panel`. The terminal draws them from
   `codape_ui::panel::PanelStore` in a band between the transcript and the prompt.
