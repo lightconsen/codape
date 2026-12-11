@@ -4067,7 +4067,13 @@ fn the_pane_keeps_opened_files_as_tabs() {
 fn the_welcome_page_names_the_configured_provider_and_directory() {
     let dir = setup_project_dir();
     let (server, session) = session_with_static_server(dir.path());
-    let screen = session.wait_for_text(WELCOME_READY, SCREEN_TIMEOUT);
+    // Same rule as `startup_renders_prompt_and_default_regions`: the banner
+    // paints before the card's session rows — `unknown_session_facts_are_left
+    // _out_of_the_card` in `codape-ui` pins the banner-only frame as a real
+    // state — so waiting on the wordmark can capture a screen where the
+    // provider was not yet known. Wait for the row this test checks last
+    // (`Directory` is the card's final line), then assert all of them.
+    let screen = session.wait_for_text("Directory", SCREEN_TIMEOUT);
     drop(session);
     drop(server);
 
