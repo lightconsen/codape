@@ -31,12 +31,58 @@ pub struct ToolCallFingerprint {
     pub input_hash: String,
 }
 
+/// Collapse the variance our own tooling generates before it reaches the
+/// fingerprint.
+///
+/// A `Bash` call that outlives its foreground window is auto-backgrounded
+/// (`bash_tool`'s `as_output`), and the recorded result is the receipt:
+/// `{"job_id":…,"pid":…,"output_file":…,"note":…}` — fresh ids every time.
+/// A stuck poller re-issuing the identical command therefore produces a
+/// stream of *different* outputs, and the "same call, changing answer =
+/// progress" rule (added for build-log polling) reads the loop as progress
+/// forever. That was measured, not imagined: one Terminal-Bench run repeated
+/// `sleep 300; cat <job>.out` 740 times at zero intervention.
+///
+/// Only the exact four-key receipt shape is collapsed, to its `note` — the
+/// single field carrying meaning the model could act on. Genuine world
+/// variance (a log that grew, a checksum that changed) is not this shape and
+/// still breaks the fingerprint exactly as before.
+fn normalize_receipt_output(output: &str) -> std::borrow::Cow<'_, str> {
+    // Cheap rejects first: receipts are compact JSON from one serializer, and
+    // every real-world variance case pays zero parse cost it did not pay before.
+    if !output.starts_with("{\"job_id\":") {
+        return std::borrow::Cow::Borrowed(output);
+    }
+    let Ok(serde_json::Value::Object(map)) = serde_json::from_str::<serde_json::Value>(output)
+    else {
+        return std::borrow::Cow::Borrowed(output);
+    };
+    // `pid` serializes as a number, the other three as strings; the shape is
+    // exactly these four keys, which is what separates a receipt from a
+    // `JobOutput` answer (that one carries state/exit code and must NOT be
+    // collapsed — its whole point is the world's answer).
+    if map.len() != 4
+        || !["job_id", "pid", "output_file", "note"]
+            .iter()
+            .all(|key| map.contains_key(*key))
+    {
+        return std::borrow::Cow::Borrowed(output);
+    }
+    let Some(note) = map["note"].as_str() else {
+        return std::borrow::Cow::Borrowed(output);
+    };
+    std::borrow::Cow::Owned(serde_json::json!({ "backgrounded": note }).to_string())
+}
+
 impl ToolCallFingerprint {
     /// Create a fingerprint from a tool call and what it returned.
     ///
     /// A call whose result is missing hashes as if the result were empty: the
     /// point is that two turns with the same calls and different answers are
-    /// different, and a missing answer is a difference too.
+    /// different, and a missing answer is a difference too — provided the
+    /// difference is the world's. Auto-background receipts are collapsed to
+    /// their stable `note` before hashing (see `normalize_receipt_output`
+    /// above), so our own ids cannot fake progress.
     #[must_use]
     pub fn from_tool_call_and_result(call: &ToolCall, results: &[ToolResult]) -> Self {
         let canonical = canonicalize_json(&call.input);
@@ -45,7 +91,8 @@ impl ToolCallFingerprint {
         hasher.update(canonical.as_bytes());
         hasher.update([0]);
         if let Some(result) = result {
-            hasher.update(result.output.as_bytes());
+            let output = normalize_receipt_output(&result.output);
+            hasher.update(output.as_bytes());
             hasher.update([u8::from(result.is_error)]);
         }
         let hash = format!("{:x}", hasher.finalize());
@@ -325,7 +372,10 @@ impl LoopDetector {
     /// a build every eight minutes repeats one `Bash` call three times with
     /// three different answers. Folding the result into the call's fingerprint
     /// keeps that out of the detector while leaving a loop — the same call
-    /// returning the same thing — exactly as it was.
+    /// returning the same thing — exactly as it was. Answers that vary only
+    /// because our own tooling stamped them (auto-background receipts) are
+    /// normalized first, so the rule applies to the world's variance, not
+    /// ours.
     pub fn record_turn_with_results(&mut self, calls: &[ToolCall], results: &[ToolResult]) {
         self.record_drift_candidates(calls);
         let fingerprint: TurnFingerprint = calls
@@ -551,6 +601,155 @@ mod tests {
         let fp1 = ToolCallFingerprint::from_tool_call(&call1);
         let fp2 = ToolCallFingerprint::from_tool_call(&call2);
         assert_ne!(fp1.input_hash, fp2.input_hash);
+    }
+
+    fn receipt(id: &str, pid: u32, note: &str) -> String {
+        format!(
+            "{{\"job_id\":\"{id}\",\"pid\":{pid},\"output_file\":\"/app/.codape/jobs/{id}.out\",\"note\":\"{note}\"}}"
+        )
+    }
+
+    /// The graded failure this exists for: a stuck poller re-issuing one
+    /// command, each answer an auto-background receipt with fresh ids, must
+    /// fingerprint identically — 740 laps measured before this normalization.
+    #[test]
+    fn auto_background_receipts_collapse_across_fresh_ids() {
+        let call = make_call(
+            "bash",
+            serde_json::json!({"command": "sleep 300; cat /app/.codape/jobs/j.out; ls -la /app/work"}),
+        );
+        let results = [
+            ToolResult {
+                tool_call_id: call.id.clone(),
+                output: receipt(
+                    "shell-1796960822237-60-82",
+                    412,
+                    "command running in background",
+                ),
+                is_error: false,
+                images: Vec::new(),
+            },
+            ToolResult {
+                tool_call_id: call.id.clone(),
+                output: receipt(
+                    "shell-1796968630723-60-2035",
+                    12172,
+                    "command running in background",
+                ),
+                is_error: false,
+                images: Vec::new(),
+            },
+        ];
+        let fp_a = ToolCallFingerprint::from_tool_call_and_result(
+            &call,
+            std::slice::from_ref(&results[0]),
+        );
+        let fp_b = ToolCallFingerprint::from_tool_call_and_result(
+            &call,
+            std::slice::from_ref(&results[1]),
+        );
+        assert_eq!(fp_a.input_hash, fp_b.input_hash);
+    }
+
+    /// The collapse is a receipt-shape rule, not a general "any output that
+    /// mentions job_id" rule: a `JobOutput` answer (more keys) or a log that
+    /// genuinely changed must still fingerprint apart, or build-polling
+    /// regresses into a false loop.
+    #[test]
+    fn receipts_do_not_swallow_world_variance() {
+        let call = make_call(
+            "bash",
+            serde_json::json!({"command": "tail -n 5 build.log"}),
+        );
+        let results = [
+            ToolResult {
+                tool_call_id: call.id.clone(),
+                output: "Compiling a\nCompiling b".into(),
+                is_error: false,
+                images: Vec::new(),
+            },
+            ToolResult {
+                tool_call_id: call.id.clone(),
+                output: "Compiling b\nFinished".into(),
+                is_error: false,
+                images: Vec::new(),
+            },
+            // Same volatile ids, but a 5-key shape: NOT a receipt.
+            ToolResult {
+                tool_call_id: call.id.clone(),
+                output: "{\"job_id\":\"j\",\"pid\":1,\"output_file\":\"o\",\"note\":\"n\",\"state\":\"done\"}".into(),
+                is_error: false,
+                images: Vec::new(),
+            },
+        ];
+        let hashes: Vec<String> = results
+            .iter()
+            .map(|r| {
+                ToolCallFingerprint::from_tool_call_and_result(&call, std::slice::from_ref(r))
+                    .input_hash
+            })
+            .collect();
+        assert_ne!(
+            hashes[0], hashes[1],
+            "genuinely different logs stay different"
+        );
+        assert_ne!(hashes[0], hashes[2]);
+        assert_ne!(hashes[1], hashes[2]);
+    }
+
+    /// The `note` is the one receipt field with meaning; two different notes
+    /// are different observations.
+    #[test]
+    fn receipt_notes_still_distinguish() {
+        let call = make_call("bash", serde_json::json!({"command": "x"}));
+        let a = ToolResult {
+            tool_call_id: call.id.clone(),
+            output: receipt("j1", 1, "command running in background"),
+            is_error: false,
+            images: Vec::new(),
+        };
+        let b = ToolResult {
+            tool_call_id: call.id.clone(),
+            output: receipt("j2", 2, "job finished"),
+            is_error: false,
+            images: Vec::new(),
+        };
+        assert_ne!(
+            ToolCallFingerprint::from_tool_call_and_result(&call, &[a]).input_hash,
+            ToolCallFingerprint::from_tool_call_and_result(&call, &[b]).input_hash,
+        );
+    }
+
+    /// End-to-end through the detector: the sound-change shape — one command,
+    /// receipts forever — reaches the threshold instead of running unbounded.
+    #[test]
+    fn detector_fires_on_receipt_only_polling() {
+        let mut detector = LoopDetector::with_thresholds(10, 3);
+        let call = make_call(
+            "bash",
+            serde_json::json!({"command": "sleep 300; cat /app/.codape/jobs/j.out"}),
+        );
+        for i in 0..3 {
+            let result = ToolResult {
+                tool_call_id: call.id.clone(),
+                output: receipt(
+                    &format!("shell-{i}"),
+                    100 + i,
+                    "command running in background",
+                ),
+                is_error: false,
+                images: Vec::new(),
+            };
+            detector.record_turn_with_results(std::slice::from_ref(&call), &[result]);
+        }
+        assert!(matches!(
+            detector.check(),
+            LoopDetection::LoopDetected {
+                period: 1,
+                repetitions: 3,
+                ..
+            }
+        ));
     }
 
     #[test]
