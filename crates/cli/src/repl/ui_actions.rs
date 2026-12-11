@@ -8,13 +8,14 @@
 //! Split out of the REPL monolith (§6.5).
 
 use anyhow::Result;
-use codape_core::types::{AgentLifecycleEvent, EngineEvent, ToolCall};
+use codape_core::types::{AgentLifecycleEvent, ToolCall};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
 
-use crate::session_resume;
 use codape_core::confirmation_bus::{ConfirmationBus, ConfirmationRequest, ConfirmationResponse};
+use codape_core::elicitation::{ElicitationResponse, ElicitationResult};
+use codape_core::elicitation_bus::ElicitationBus;
 use codape_core::permissions::PermissionChecker;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InteractivePhase {
@@ -762,149 +763,17 @@ pub fn permission_request_args(arguments: &str) -> serde_json::Value {
     serde_json::from_str(arguments).unwrap_or_else(|_| serde_json::Value::String(arguments.into()))
 }
 
-/// Translate one engine event into a frame of the line-delimited protocol.
-///
-/// `None` for events that are this process's own business — a permission dialog
-/// the host cannot answer, an elevation request — rather than something a
-/// consumer outside the process acts on. The protocol is what a host reads to
-/// follow the conversation, not a mirror of everything the UI does.
-pub fn protocol_frame(
-    event: &EngineEvent,
-    session_id: &str,
-    verbose_tool_input: bool,
-) -> Option<codape_events::ProtocolMessage> {
-    use codape_events::{
-        AssistantFrame, MessageBody, ProtocolMessage, SystemFrame, UserFrame, protocol,
-    };
-
-    Some(match event {
-        // One frame per delta, as the reference streams them.
-        EngineEvent::TextDelta(text) => ProtocolMessage::StreamEvent(protocol::StreamEventFrame {
-            event: serde_json::json!({
-                "type": "content_block_delta",
-                "delta": { "type": "text_delta", "text": text },
-            }),
-            parent_tool_use_id: None,
-            session_id: session_id.to_string(),
-        }),
-        // The same frame shape the provider sends for reasoning, so a host
-        // that already understands an Anthropic stream needs no new case to
-        // tell it apart from the answer.
-        EngineEvent::ThinkingDelta(text) => {
-            ProtocolMessage::StreamEvent(protocol::StreamEventFrame {
-                event: serde_json::json!({
-                    "type": "content_block_delta",
-                    "delta": { "type": "thinking_delta", "thinking": text },
-                }),
-                parent_tool_use_id: None,
-                session_id: session_id.to_string(),
-            })
-        }
-        EngineEvent::ToolCallStart {
-            id,
-            name,
-            summary,
-            input,
-        } => {
-            // The summary is a rendering, not the call: `Bash` becomes
-            // "Running a command", and a transcript built from that cannot
-            // say which command ran. Off by default because the input can be
-            // large; `--verbose-tool-input` sends the model's own arguments
-            // so the stream can be audited at call level.
-            let block_input = if verbose_tool_input {
-                input
-                    .clone()
-                    .unwrap_or_else(|| serde_json::json!({ "summary": summary }))
-            } else {
-                serde_json::json!({ "summary": summary })
-            };
-            ProtocolMessage::Assistant(AssistantFrame {
-                message: MessageBody::assistant(vec![protocol::tool_use_block(
-                    id,
-                    name,
-                    block_input,
-                )]),
-                parent_tool_use_id: None,
-                session_id: session_id.to_string(),
-            })
-        }
-        EngineEvent::ToolCallEnd { id, result } => ProtocolMessage::User(UserFrame {
-            // The tool result is a user-side message in the protocol: it is
-            // what the model is sent back, and the host needs to see it there.
-            // Images travel with it, or a stream-json consumer would see less
-            // than the model did.
-            message: MessageBody::user(vec![protocol::tool_result_block_with_images(
-                id,
-                &result.output,
-                &result
-                    .images
-                    .iter()
-                    .map(|image| (image.media_type.clone(), image.data.clone()))
-                    .collect::<Vec<_>>(),
-            )]),
-            parent_tool_use_id: None,
-            session_id: session_id.to_string(),
-        }),
-        EngineEvent::CompactBoundary => ProtocolMessage::System(SystemFrame {
-            subtype: "compact_boundary".to_string(),
-            session_id: session_id.to_string(),
-            data: serde_json::Map::new(),
-        }),
-        // Compaction outcomes are advisory to a host, and the boundary frame
-        // alone cannot say which rung ran, what it aimed at, or how much it
-        // removed. A stream that only shows the boundary forces the analysis
-        // back to counting frames; the metadata makes the decision legible in
-        // the artifact the run already saves.
-        EngineEvent::Compaction(event) => ProtocolMessage::System(SystemFrame {
-            subtype: "compaction".to_string(),
-            session_id: session_id.to_string(),
-            data: serde_json::to_value(event)
-                .ok()
-                .and_then(|value| value.as_object().cloned())
-                .unwrap_or_default(),
-        }),
-        EngineEvent::Notification { message } => ProtocolMessage::System(SystemFrame {
-            subtype: "informational".to_string(),
-            session_id: session_id.to_string(),
-            data: serde_json::Map::from_iter([(
-                "message".to_string(),
-                serde_json::Value::String(message.clone()),
-            )]),
-        }),
-        // Mod UI belongs to the surface contract, not to this process: a host
-        // following the stream renders the same element tree the terminal
-        // does. It travels as a `system` frame because that is the protocol's
-        // passthrough for subtype-specific payloads.
-        EngineEvent::ModUi(elements) => {
-            let elements = serde_json::to_value(elements).ok()?;
-            ProtocolMessage::System(SystemFrame {
-                subtype: "mod_ui".to_string(),
-                session_id: session_id.to_string(),
-                data: serde_json::Map::from_iter([("elements".to_string(), elements)]),
-            })
-        }
-        // Panels travel as their own subtype because they are not content: a
-        // host that follows the stream applies them to slots it holds rather
-        // than appending them, and one that does not keeps the same
-        // transcript.
-        EngineEvent::ModPanel(updates) => {
-            let updates = serde_json::to_value(updates).ok()?;
-            ProtocolMessage::System(SystemFrame {
-                subtype: "mod_panel".to_string(),
-                session_id: session_id.to_string(),
-                data: serde_json::Map::from_iter([("updates".to_string(), updates)]),
-            })
-        }
-        _ => return None,
-    })
-}
-
 /// Requests whose `allow_session` bit is true, keyed by request id.
 ///
 /// Shared between the turn loop (which emits the request) and the stdin
 /// reader (which decides whether an `allow_session` answer may become
 /// [`ConfirmationResponse::ApproveSession`]).
 pub type PermissionSessionApprovals = std::sync::Arc<std::sync::Mutex<HashMap<String, bool>>>;
+
+/// The request ids that belong to the elicitation bus, so the shared stdin
+/// reader routes an elicitation answer to the elicitation bus and a tool
+/// approval to the confirmation bus.
+pub type ElicitationIds = std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>;
 
 /// Turn one stdin line into a bus response.
 ///
@@ -931,6 +800,31 @@ pub fn control_response_from_line(
         ControlDecision::Deny | ControlDecision::Error(_) => ConfirmationResponse::Denied,
     };
     Some((request_id, response))
+}
+
+/// Map an elicitation `control_response` line to the result the bus expects.
+///
+/// A `cancel` behavior is [`ElicitationResult::Cancelled`]; a `respond` behavior
+/// carries the host's selections/text. The handler trait returns a single
+/// [`ElicitationResponse`], so the first answer is used (the engine's heuristic
+/// elicitation asks one question).
+pub fn elicitation_response_from_line(line: &str) -> Option<(String, ElicitationResult)> {
+    use codape_events::protocol::ControlResponseFrame;
+    let frame = ControlResponseFrame::parse_line(line).ok()?;
+    let request_id = frame.response.request_id.clone();
+    if frame.is_elicitation_cancel() {
+        return Some((request_id, ElicitationResult::Cancelled));
+    }
+    let answers = frame.elicitation_answers()?;
+    let first = answers.answers.first()?;
+    Some((
+        request_id.clone(),
+        ElicitationResult::Responded(ElicitationResponse {
+            request_id,
+            selected: first.selected.clone(),
+            other_text: first.other_text.clone(),
+        }),
+    ))
 }
 
 /// Wait for a SIGTERM. Never resolves where there is no SIGTERM to catch.
@@ -961,12 +855,31 @@ pub async fn wait_for_sigterm(_signal: &mut Option<()>) {
 pub fn spawn_headless_control_reader(
     bus: ConfirmationBus,
     approvals: PermissionSessionApprovals,
+    elicitation: Option<(ElicitationBus, ElicitationIds)>,
+    mod_actions: Option<tokio::sync::mpsc::UnboundedSender<String>>,
 ) -> tokio::task::JoinHandle<()> {
     use tokio::io::AsyncBufReadExt as _;
 
     tokio::spawn(async move {
         let mut lines = tokio::io::BufReader::new(tokio::io::stdin()).lines();
         while let Ok(Some(line)) = lines.next_line().await {
+            // A button press is not an answer to anything, so it is tried
+            // before the control-response parse rather than after: a press that
+            // found no channel is worth a log line, and one that reaches the
+            // control parser would be dropped as "not a control response" —
+            // which reads like a host bug and is a wiring one.
+            if let Some(id) = codape_events::protocol::ModActionFrame::id_from_line(&line) {
+                if let Some(tx) = mod_actions.as_ref() {
+                    if tx.send(id).is_err() {
+                        tracing::debug!("the turn ended before a mod press could be routed");
+                    }
+                } else {
+                    tracing::debug!(
+                        "a mod_action arrived on stdin with no mod UI channel to route it"
+                    );
+                }
+                continue;
+            }
             // Parse the id once to look up whether this request permitted a
             // session-wide answer; the helper re-parses the same line to
             // apply the mapping.
@@ -975,6 +888,19 @@ pub fn spawn_headless_control_reader(
                 continue;
             };
             let request_id = &frame.response.request_id;
+            // An elicitation answer goes to the elicitation bus, not the
+            // confirmation bus; the id set tells the two apart.
+            let is_elicitation = elicitation
+                .as_ref()
+                .is_some_and(|(_, ids)| ids.lock().is_ok_and(|ids| ids.contains(request_id)));
+            if is_elicitation {
+                if let Some((elic_bus, _)) = elicitation.as_ref()
+                    && let Some((id, result)) = elicitation_response_from_line(&line)
+                {
+                    elic_bus.respond(&id, result).await;
+                }
+                continue;
+            }
             let allowed = approvals
                 .lock()
                 .is_ok_and(|approvals| approvals.get(request_id).copied().unwrap_or(false));
@@ -1169,7 +1095,7 @@ pub fn restore_transcript_messages(
 
 pub fn apply_interactive_snapshot(
     ui_state: &mut codape_ui::state::UiState,
-    snapshot: &session_resume::InteractiveResumeSnapshot,
+    snapshot: &codape_session::session_resume::InteractiveResumeSnapshot,
 ) {
     ui_state.plan.steps = snapshot
         .plan
@@ -1191,15 +1117,15 @@ pub fn apply_interactive_snapshot(
 pub fn build_interactive_snapshot(
     ui_state: &codape_ui::state::UiState,
     session_title: Option<String>,
-) -> session_resume::InteractiveResumeSnapshot {
-    session_resume::InteractiveResumeSnapshot {
+) -> codape_session::session_resume::InteractiveResumeSnapshot {
+    codape_session::session_resume::InteractiveResumeSnapshot {
         session_title,
-        plan: session_resume::PersistedInteractivePlan {
+        plan: codape_session::session_resume::PersistedInteractivePlan {
             steps: ui_state
                 .plan
                 .steps
                 .iter()
-                .map(|step| session_resume::PersistedPlanStep {
+                .map(|step| codape_session::session_resume::PersistedPlanStep {
                     label: step.label.clone(),
                     complete: step.complete,
                 })

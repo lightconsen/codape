@@ -64,7 +64,7 @@ pub fn install_panic_hook() {
         if crate::repl::TUI_ACTIVE.load(std::sync::atomic::Ordering::SeqCst) {
             codape_ui::terminal::restore_after_panic();
         }
-        crate::plugin_monitors::terminate_all_monitors();
+        codape_session::plugin_monitors::terminate_all_monitors();
         previous(info);
     }));
 }

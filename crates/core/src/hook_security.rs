@@ -621,9 +621,45 @@ mod tests {
     }
 
     #[test]
-    fn ssrf_allows_public_domain() {
-        let result = SsrfGuard::guard("https://api.github.com/hook");
-        assert!(result.is_ok(), "expected ok, got {result:?}");
+    fn ssrf_allows_public_ip_literal() {
+        // A public IP literal needs no DNS, so the allow path is covered
+        // deterministically on every runner.
+        assert!(SsrfGuard::guard("https://1.1.1.1/hook").is_ok());
+    }
+
+    #[test]
+    fn ssrf_public_domain_follows_the_resolver() {
+        // The guard's contract is to follow the system resolver, not to
+        // assume a particular domain is public. Some CI runners hijack public
+        // DNS to loopback (`api.github.com` -> 127.x), which made the old
+        // "must be Ok" assertion flake. Resolve the name here and assert the
+        // guard agrees with whatever the resolver returned: allowed when every
+        // address is public, blocked when any is not. Order-independent, so a
+        // multi-address answer cannot flip the verdict between the two lookups.
+        let host = "api.github.com";
+        let addrs: Vec<IpAddr> = std::net::ToSocketAddrs::to_socket_addrs(&format!("{host}:80"))
+            .map(|it| it.map(|a| a.ip()).collect())
+            .unwrap_or_default();
+        let result = SsrfGuard::guard(&format!("https://{host}/hook"));
+        if addrs.is_empty() {
+            assert_eq!(result, Err(SsrfError::ResolutionFailed(host.into())));
+            return;
+        }
+        let any_non_public = addrs
+            .iter()
+            .any(|ip| SsrfGuard::check_ip(*ip, host).is_err());
+        if any_non_public {
+            assert!(
+                result.is_err(),
+                "the resolver returned a non-public address; the guard must block, got {result:?}"
+            );
+        } else {
+            assert_eq!(
+                result,
+                Ok(()),
+                "every address is public; the guard must allow"
+            );
+        }
     }
 
     // ─── EnvInterpolator tests ─────────────────────────────────────────────

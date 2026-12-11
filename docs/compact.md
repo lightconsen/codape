@@ -19,6 +19,16 @@ chain. The first source that yields a positive value wins.
 | 5 | Built-in model table | `MODEL_CONTEXT_WINDOWS` |
 | 6 (lowest) | Unknown floor | `UNKNOWN_CONTEXT_WINDOW` (32,000) |
 
+Source 5 matches a model **family**, not a literal string: a router namespace is
+dropped before lookup (`z-ai/glm-5.3-flash` → `glm-5.3-flash`), and a dotted minor
+version falls back to its family (`glm-5.3` → `glm-5`) only when no more specific
+entry exists — the strict pass runs first so a table that lists `glm-4` and
+`glm-4.6` keeps treating them as different models. Missing the table is not
+cosmetic: it lands the model on row 6, and `retry_ceiling` refuses to raise an
+output ceiling for a window it counts as a guess, so a reasoning model that filled
+its ceiling with thinking ended the run as `error_no_output` instead of being asked
+again with room (`coq-block-bound`, `biped-contact-dynamics`, `ks-solver-cpp`).
+
 Source order is authoritative: a global default in a higher-priority source
 beats a per-model entry in a lower-priority source. Within a single source, a
 per-model value beats that source's global default.

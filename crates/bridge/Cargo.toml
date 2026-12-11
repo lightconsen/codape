@@ -1,6 +1,6 @@
 [package]
 name = "codape-bridge"
-version = "0.2.6"
+version = "0.2.7"
 publish = false
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,12 @@ workspace = true
 
 [dependencies]
 codape-core = { path = "../core" }
+
+# The launcher returns `anyhow::Result` — it is the entry point a CLI
+# calls, and the bridge worker's error type was already `anyhow` in cli.
+anyhow.workspace = true
+codape-events = { path = "../events" }
+libc.workspace = true
 
 thiserror.workspace = true
 tokio.workspace = true

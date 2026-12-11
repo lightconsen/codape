@@ -14,7 +14,6 @@ pub mod notification_center;
 pub mod overlay;
 pub mod panel;
 pub mod permission_bar;
-pub mod picker;
 pub mod search;
 pub mod selector;
 pub mod state;
@@ -32,3 +31,7 @@ pub mod voice;
 
 #[cfg(feature = "buddy")]
 pub mod buddy;
+
+/// The picker is pure data and lives in `codape-core`; re-exported here so
+/// the UI's own paths keep working.
+pub use codape_core::picker;

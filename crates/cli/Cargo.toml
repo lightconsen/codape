@@ -1,6 +1,6 @@
 [package]
 name = "codape-cli"
-version = "0.2.6"
+version = "0.2.7"
 publish = false
 edition.workspace = true
 rust-version.workspace = true
@@ -51,6 +51,7 @@ codape-workflow = { path = "../workflow" }
 codape-plugins = { path = "../plugins" }
 codape-bridge = { path = "../bridge" }
 codape-server = { path = "../server" }
+codape-session = { path = "../session" }
 codape-ui = { path = "../ui" }
 codape-config = { path = "../config" }
 notify = { version = "8", optional = true }

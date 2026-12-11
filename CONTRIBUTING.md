@@ -120,6 +120,20 @@ and the plugin system in `crates/plugins` ([`docs/plugins.md`](docs/plugins.md))
 Mods are user-installed JavaScript/TypeScript executed in-process on QuickJS;
 tests that run them live beside the crates.
 
+## File size
+
+Keep a production file under 1,500 lines. Past that it is usually two files,
+and the split is cheaper than the next reader's confusion. There is no CI
+check for this: the workspace still carries files that predate the rule, and a
+gate that starts red teaches people to ignore gates. The rule is for new code
+and for anything you touch.
+
+When a module outgrows one file, the layout is `<module>.rs` next to a
+`<module>/` directory — the convention `crates/plugins` and
+`crates/core/src/engine` already use. Put the tests in `<module>/tests.rs`:
+a child module sees its parent's private items, so the split needs no change
+in visibility and no assertion moves.
+
 ## Pull requests
 
 - Keep a change focused; split unrelated work.
