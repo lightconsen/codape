@@ -28,7 +28,50 @@ use crate::runtime_tools;
 /// owner of the engine can install one. A factory that supplies no bus leaves
 /// every `Ask` decision unanswered, and the engine reports those calls as
 /// unapproved rather than running them.
-pub type EngineFactory = Arc<dyn Fn() -> SessionEngineParts + Send + Sync>;
+pub type EngineFactory = Arc<dyn Fn(EngineRequest) -> SessionEngineParts + Send + Sync>;
+
+/// What the caller of an [`EngineFactory`] says about the session it is building.
+///
+/// Only one field today, and it earns its place: the surface is baked into the
+/// mod runtime at load (mods read it as `e.surface` on every hook fire), so it
+/// has to be known when the engine is built, not negotiated afterwards. A host
+/// that is an editor panel and a host that is a browser get different answers
+/// here, and a mod that renders a file-tree affordance only in an editor depends
+/// on that being true.
+#[derive(Debug, Clone)]
+pub struct EngineRequest {
+    /// The surface this session will be presented in.
+    pub surface: codape_core::surface::SurfaceDescriptor,
+}
+
+impl Default for EngineRequest {
+    /// A request for a session with no declared surface: a served session reports
+    /// itself as `web`, because the daemon cannot know what attached. The terminal
+    /// never builds through a factory, so `terminal` is not a default here.
+    fn default() -> Self {
+        Self {
+            surface: codape_core::surface::SurfaceDescriptor::new(
+                codape_core::surface::SurfaceId::WEB,
+                SERVED_SURFACE_CAPABILITIES,
+            )
+            .unwrap_or_else(|_| codape_core::surface::SurfaceDescriptor::terminal()),
+        }
+    }
+}
+
+/// What a served session's surface can present, as the daemon knows it.
+///
+/// These are **the transport's facts, not the client's claim**. A press crosses the
+/// socket, so `interactive` is true. No pointer event and no image ever crosses it —
+/// a client that asserted `mouse: true` would only convince mods to draw affordances
+/// the wire cannot deliver, which is a worse failure than a modest one. That is why
+/// the auth frame accepts a surface *id* and nothing else.
+pub const SERVED_SURFACE_CAPABILITIES: codape_core::surface::SurfaceCapabilities =
+    codape_core::surface::SurfaceCapabilities {
+        interactive: true,
+        mouse: false,
+        images: false,
+    };
 
 /// What a factory hands over for one session.
 pub struct SessionEngineParts {
@@ -38,6 +81,16 @@ pub struct SessionEngineParts {
     pub events: tokio::sync::mpsc::UnboundedReceiver<EngineEvent>,
     /// Where the engine's permission prompts wait for an answer.
     pub confirmations: Option<codape_core::confirmation_bus::ConfirmationBus>,
+    /// Where the engine's elicitation questions wait for an answer.
+    pub elicitation: Option<codape_core::elicitation_bus::ElicitationBus>,
+    /// The mod runtime's button handle, when this session loaded mods.
+    ///
+    /// A surface needs it to route a press: `activate(id)` runs the mod's
+    /// `$.ui.onActivate` handler on the same worker, realm, and budget that
+    /// drew the button. `None` means no mods are loaded, so a press has nothing
+    /// to wake and the surface should not offer one — the stream-json handshake
+    /// reports the same fact as its `mod_ui` capability.
+    pub mod_ui: Option<codape_mods::ModUiHandle>,
 }
 
 impl std::fmt::Debug for SessionEngineParts {
@@ -45,6 +98,8 @@ impl std::fmt::Debug for SessionEngineParts {
         formatter
             .debug_struct("SessionEngineParts")
             .field("has_confirmations", &self.confirmations.is_some())
+            .field("has_elicitation", &self.elicitation.is_some())
+            .field("has_mod_ui", &self.mod_ui.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -87,122 +142,190 @@ pub fn serve_engine_factory(
     // same object the startup phases populated.
     let mcp_slot: runtime_tools::McpManagerSlot =
         std::sync::Arc::new(std::sync::RwLock::new(mcp_manager));
-    Some(std::sync::Arc::new(move || {
-        let handles = runtime_tools::RuntimeToolHandles::new(&cwd, &mcp_slot);
-        let registry = crate::runtime_tools::registry_with(&handles);
+    Some(std::sync::Arc::new(
+        move |request: crate::engine_factory::EngineRequest| {
+            let handles = runtime_tools::RuntimeToolHandles::new(&cwd, &mcp_slot);
+            let registry = crate::runtime_tools::registry_with(&handles);
 
-        let config_home = codape_config::config_home();
-        let session_id = uuid::Uuid::new_v4().to_string();
+            let config_home = codape_config::config_home();
+            let session_id = uuid::Uuid::new_v4().to_string();
 
-        // The same shared state the REPL installs. Without it a served
-        // session's background tools, cron jobs, and rate-limited web
-        // tools each behaved as if no session state existed.
-        let task_store =
-            std::sync::Arc::new(TaskStore::new().with_storage(config_home.join("tasks.jsonl")));
-        let _ = task_store.load();
-        let cron_scheduler = std::sync::Arc::new(
-            CronScheduler::new()
-                .with_storage(config_home.join("scheduled_tasks.json"))
-                .with_job_records(std::path::PathBuf::from(&cwd), session_id.clone()),
-        );
-        let _ = cron_scheduler.load();
+            // The same shared state the REPL installs. Without it a served
+            // session's background tools, cron jobs, and rate-limited web
+            // tools each behaved as if no session state existed.
+            let task_store =
+                std::sync::Arc::new(TaskStore::new().with_storage(config_home.join("tasks.jsonl")));
+            let _ = task_store.load();
+            let cron_scheduler = std::sync::Arc::new(
+                CronScheduler::new()
+                    .with_storage(config_home.join("scheduled_tasks.json"))
+                    .with_job_records(std::path::PathBuf::from(&cwd), session_id.clone()),
+            );
+            let _ = cron_scheduler.load();
 
-        let registry = std::sync::Arc::new(registry);
-        let mut dispatcher = RegistryToolDispatcher::new(
-            std::sync::Arc::clone(&registry),
-            std::sync::Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config())),
-            ExecutionContext::Normal,
-            std::path::PathBuf::from(&cwd),
-        );
-        let flags = codape_config::flags::FeatureFlags::from_env();
-        dispatcher.set_feature_flags(flags.clone());
-        dispatcher.set_task_store(task_store);
-        dispatcher.set_cron_scheduler(cron_scheduler);
-        dispatcher.set_rate_limiter(std::sync::Arc::new(RateLimiter::new()));
-        dispatcher.set_chrome_client(ChromeClient::new());
-        dispatcher.set_session_id(session_id);
+            let registry = std::sync::Arc::new(registry);
+            let mut dispatcher = RegistryToolDispatcher::new(
+                std::sync::Arc::clone(&registry),
+                std::sync::Arc::new(ToolsExecutor::new(crate::tool_sandbox::execution_config())),
+                ExecutionContext::Normal,
+                std::path::PathBuf::from(&cwd),
+            );
+            let flags = codape_config::flags::FeatureFlags::from_env();
+            dispatcher.set_feature_flags(flags.clone());
+            dispatcher.set_task_store(task_store);
+            dispatcher.set_cron_scheduler(cron_scheduler);
+            dispatcher.set_rate_limiter(std::sync::Arc::new(RateLimiter::new()));
+            dispatcher.set_chrome_client(ChromeClient::new());
+            dispatcher.set_session_id(session_id);
 
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        // A served session used to run on `Default` with no hooks, so a
-        // configured `auto`/`bypass-permissions` mode and the classifier,
-        // explanation and background-deny hooks were all ignored on this
-        // path while they were active in the REPL.
-        let mut checker = codape_core::permissions::PermissionChecker::new(permission_mode);
-        // Reads stay inside the workspace the daemon serves.
-        checker.set_read_roots(vec![std::path::PathBuf::from(&cwd)]);
-        if let Err(error) = codape_config::permission_rules::install_settings_rules(
-            &mut checker,
-            permissions.as_ref(),
-            std::path::Path::new(&cwd),
-            None,
-        ) {
-            tracing::error!(%error, "served session permission rules were not installed");
-        }
-        let mut permission_engine = codape_core::permission_engine::PermissionEngine::new(checker);
-        permission_engine.add_hook(std::sync::Arc::new(
-            codape_core::permission_engine::ExplainPermissionHook::new_with_event_tx(
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            // A served session used to run on `Default` with no hooks, so a
+            // configured `auto`/`bypass-permissions` mode and the classifier,
+            // explanation and background-deny hooks were all ignored on this
+            // path while they were active in the REPL.
+            let mut checker = codape_core::permissions::PermissionChecker::new(permission_mode);
+            // Reads stay inside the workspace the daemon serves.
+            checker.set_read_roots(vec![std::path::PathBuf::from(&cwd)]);
+            if let Err(error) = codape_config::permission_rules::install_settings_rules(
+                &mut checker,
+                permissions.as_ref(),
+                std::path::Path::new(&cwd),
+                None,
+            ) {
+                tracing::error!(%error, "served session permission rules were not installed");
+            }
+            let mut permission_engine =
+                codape_core::permission_engine::PermissionEngine::new(checker);
+            permission_engine.add_hook(std::sync::Arc::new(
+                codape_core::permission_engine::ExplainPermissionHook::new_with_event_tx(
+                    api_client.clone_box(),
+                    tx.clone(),
+                ),
+            ));
+            permission_engine.add_hook(std::sync::Arc::new(
+                codape_core::permission_engine::AutoClassifierHook::new(api_client.clone_box()),
+            ));
+            permission_engine.add_hook(std::sync::Arc::new(
+                codape_core::permission_engine::BackgroundAgentDenyHook,
+            ));
+            codape_tools::install_rule_exemptions(&mut permission_engine, &registry);
+            let permission_classes = codape_tools::tool_permission_classes(&registry);
+            permission_engine
+                .checker()
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .set_permission_classes(permission_classes);
+
+            let mut engine = codape_core::engine::QueryEngine::new(
                 api_client.clone_box(),
-                tx.clone(),
-            ),
-        ));
-        permission_engine.add_hook(std::sync::Arc::new(
-            codape_core::permission_engine::AutoClassifierHook::new(api_client.clone_box()),
-        ));
-        permission_engine.add_hook(std::sync::Arc::new(
-            codape_core::permission_engine::BackgroundAgentDenyHook,
-        ));
-        codape_tools::install_rule_exemptions(&mut permission_engine, &registry);
-        let permission_classes = codape_tools::tool_permission_classes(&registry);
-        permission_engine
-            .checker()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_permission_classes(permission_classes);
+                model.clone(),
+                codape_core::state::SessionState::new(std::path::PathBuf::from(&cwd)),
+                permission_engine,
+                tx,
+            );
+            // A clone kept out of the engine: the dispatcher's shared bits
+            // (feature flags, the Chrome switch, the provider-web-tools bit)
+            // are what the engine's copy reads, and the engine owns its own
+            // box after `set_tool_executor`.
+            let tool_dispatcher = dispatcher.clone();
+            engine.set_tool_executor(Box::new(dispatcher));
+            engine.set_context_window_resolver(context_window.clone());
+            engine.set_persist_learned_context_window(true);
+            // The same flag behaviours the REPL installs: a served session
+            // honours `coordinator_mode` and `history_snip` too.
+            let memory_base = std::path::PathBuf::from(&cwd)
+                .join(".codape")
+                .join("memory");
+            apply_engine_flag_behaviours(&mut engine, &flags, Some(&memory_base));
+            // The dispatcher's clone of the bit has to match what the engine
+            // will actually send: retiring the local web tools for a
+            // declaration the endpoint cannot run would leave a served
+            // session with no search at all.
+            tool_dispatcher.set_provider_web_tools(engine.declares_server_tools());
 
-        let mut engine = codape_core::engine::QueryEngine::new(
-            api_client.clone_box(),
-            model.clone(),
-            codape_core::state::SessionState::new(std::path::PathBuf::from(&cwd)),
-            permission_engine,
-            tx,
-        );
-        // A clone kept out of the engine: the dispatcher's shared bits
-        // (feature flags, the Chrome switch, the provider-web-tools bit)
-        // are what the engine's copy reads, and the engine owns its own
-        // box after `set_tool_executor`.
-        let tool_dispatcher = dispatcher.clone();
-        engine.set_tool_executor(Box::new(dispatcher));
-        engine.set_context_window_resolver(context_window.clone());
-        engine.set_persist_learned_context_window(true);
-        // The same flag behaviours the REPL installs: a served session
-        // honours `coordinator_mode` and `history_snip` too.
-        let memory_base = std::path::PathBuf::from(&cwd)
-            .join(".codape")
-            .join("memory");
-        apply_engine_flag_behaviours(&mut engine, &flags, Some(&memory_base));
-        // The dispatcher's clone of the bit has to match what the engine
-        // will actually send: retiring the local web tools for a
-        // declaration the endpoint cannot run would leave a served
-        // session with no search at all.
-        tool_dispatcher.set_provider_web_tools(engine.declares_server_tools());
+            // Where the session's permission prompts wait for the client's
+            // answer. Without one every `Ask` is reported to the model as an
+            // unapproved call — a served session could read files and then
+            // write nothing, and the IDE had no way to say yes.
+            //
+            // Capacity is small on purpose: one turn asks about one tool at
+            // a time (the scheduler checks sequentially), so a queue deeper
+            // than that is only ever the client failing to answer.
+            let confirmations = codape_core::confirmation_bus::ConfirmationBus::new(16);
+            engine.set_confirmation_bus(confirmations.clone());
 
-        // Where the session's permission prompts wait for the client's
-        // answer. Without one every `Ask` is reported to the model as an
-        // unapproved call — a served session could read files and then
-        // write nothing, and the IDE had no way to say yes.
-        //
-        // Capacity is small on purpose: one turn asks about one tool at
-        // a time (the scheduler checks sequentially), so a queue deeper
-        // than that is only ever the client failing to answer.
-        let confirmations = codape_core::confirmation_bus::ConfirmationBus::new(16);
-        engine.set_confirmation_bus(confirmations.clone());
+            // The elicitation counterpart: a served session's questions wait on
+            // this bus for the client's answer, the same way permission prompts do.
+            let elicitation = codape_core::elicitation_bus::ElicitationBus::new(4);
+            engine.set_elicitation_handler(Box::new(
+                codape_core::elicitation::BusElicitationHandler::new(elicitation.clone()),
+            ));
 
-        SessionEngineParts {
-            engine,
-            events: rx,
-            confirmations: Some(confirmations),
+            // In-process JavaScript mods, on the same opt-in the CLI uses
+            // (`CODAPE_MODS`, `CODAPE_MODS_DIR`). Without this a served session ran
+            // with no hook executor at all, so a mod never drew anything and the
+            // `mod_ui` frames had nothing to carry.
+            let mod_ui =
+                install_served_mods(&mut engine, &cwd, &model, permission_mode, &request.surface);
+
+            SessionEngineParts {
+                engine,
+                events: rx,
+                confirmations: Some(confirmations),
+                elicitation: Some(elicitation),
+                mod_ui,
+            }
+        },
+    ))
+}
+
+/// Load mods for a served session and install them as the engine's hooks.
+///
+/// Returns the button handle the surface routes presses to, or `None` when mods
+/// are not opted into, failed to load, or loaded nothing.
+///
+/// The surface is the one the client declared on its auth frame (#195), or `web`
+/// when it declared nothing: the daemon does not guess what attached, but it will
+/// believe the client about what it *is*, because that is a fact only the client
+/// has. Capabilities never come from the client — see
+/// [`SERVED_SURFACE_CAPABILITIES`](crate::engine_factory::SERVED_SURFACE_CAPABILITIES)
+/// — so a mod branching on `e.surfaceCapabilities.mouse` is asking whether pointer
+/// events cross this transport, and the answer is no whatever the host turns out to
+/// be. A mod that only makes sense in a terminal should check `e.surface` for
+/// `terminal`, which is exactly what it can no longer assume here.
+///
+/// The inner executor is `None`: settings hooks belong to the process that owns
+/// the config home, and a served session still does not run them. Widening that
+/// is a separate change with its own surface contract.
+///
+/// One runtime per session, so one QuickJS worker thread per session: a mod that
+/// loops or leaks is confined to the conversation that triggered it, which is how
+/// every other per-session resource in a served daemon is scoped.
+fn install_served_mods(
+    engine: &mut QueryEngine,
+    cwd: &str,
+    model: &ModelId,
+    permission_mode: codape_core::permissions::PermissionMode,
+    surface: &codape_core::surface::SurfaceDescriptor,
+) -> Option<codape_mods::ModUiHandle> {
+    let session = codape_mods::ModSession {
+        cwd: cwd.to_string(),
+        model: model.0.clone(),
+        permission_mode: format!("{permission_mode:?}"),
+        surface: surface.clone(),
+    };
+    match codape_mods::JsHookExecutor::load_from_env(session, None) {
+        Some(Ok(executor)) => {
+            let handle = executor.ui_handle();
+            engine.set_hooks(std::sync::Arc::new(executor));
+            Some(handle)
         }
-    }))
+        Some(Err(error)) => {
+            tracing::warn!("served mods were not loaded: {error}");
+            None
+        }
+        None => None,
+    }
 }
 
 /// Install the engine behaviours gated by a session's feature flags.

@@ -15,11 +15,14 @@ workspace = true
 [dependencies]
 codape-core = { path = "../core" }
 codape-commands = { path = "../commands" }
+codape-events = { path = "../events" }
+codape-mods = { path = "../mods" }
 codape-session = { path = "../session" }
 
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
+schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tokio-tungstenite.workspace = true
@@ -30,7 +33,13 @@ uuid.workspace = true
 sha2.workspace = true
 parking_lot.workspace = true
 
+[[bin]]
+name = "codape-daemon-schema"
+path = "src/bin/daemon_schema.rs"
+
 [dev-dependencies]
+codape-memory = { path = "../memory" }
+tempfile.workspace = true
 async-trait.workspace = true
 tokio-tungstenite.workspace = true
 futures.workspace = true

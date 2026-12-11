@@ -41,28 +41,56 @@
           "description": "Why the tool needs approval.",
           "type": "string"
         },
-        "subtype": {
-          "description": "Always [`CAN_USE_TOOL_SUBTYPE`] for a tool approval.",
-          "type": "string"
-        },
         "tool_name": {
           "description": "Name of the tool that wants to run.",
           "type": "string"
         }
       },
       "required": [
-        "subtype",
         "tool_name",
         "input"
       ],
       "type": "object"
     },
+    "ControlRequestBody": {
+      "description": "The body of a [`ControlRequestFrame`], tagged by `subtype`.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/CanUseToolRequest",
+          "description": "A tool approval request (`can_use_tool`).",
+          "properties": {
+            "subtype": {
+              "const": "can_use_tool",
+              "type": "string"
+            }
+          },
+          "required": [
+            "subtype"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/ElicitationRequest",
+          "description": "An interactive question (`elicitation`).",
+          "properties": {
+            "subtype": {
+              "const": "elicitation",
+              "type": "string"
+            }
+          },
+          "required": [
+            "subtype"
+          ],
+          "type": "object"
+        }
+      ]
+    },
     "ControlRequestFrame": {
       "description": "A `control_request` frame: the agent asks its host to approve a tool call.\n\nUnlike the other frames, this one is a question: the turn does not proceed\nuntil the host writes a [`ControlResponseFrame`] back on stdin. A host that\nnever answers leaves the turn waiting — there is deliberately no timeout,\nbecause a timeout would turn a slow person into a silent denial.",
       "properties": {
         "request": {
-          "$ref": "#/$defs/CanUseToolRequest",
-          "description": "The request body. Only `can_use_tool` is defined today."
+          "$ref": "#/$defs/ControlRequestBody",
+          "description": "The request body: a tool approval or an elicitation question."
         },
         "request_id": {
           "description": "Correlates the answer with this request. The agent generates it; the\nhost must echo it on the response.",
@@ -85,6 +113,17 @@
         "behavior": {
           "description": "[`CONTROL_BEHAVIOR_ALLOW`], [`CONTROL_BEHAVIOR_ALLOW_SESSION`], or\n[`CONTROL_BEHAVIOR_DENY`].",
           "type": "string"
+        },
+        "elicitation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ElicitationAnswers"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The elicitation answers, present only for an elicitation response."
         },
         "message": {
           "default": "",
@@ -146,6 +185,115 @@
       ],
       "type": "object"
     },
+    "ElicitationAnswer": {
+      "description": "One question's answer in an [`ElicitationAnswers`].",
+      "properties": {
+        "header": {
+          "description": "The question header this answers.",
+          "type": "string"
+        },
+        "other_text": {
+          "description": "Free-text answer, when the host typed one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "selected": {
+          "default": [],
+          "description": "The selected option labels.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "header"
+      ],
+      "type": "object"
+    },
+    "ElicitationAnswers": {
+      "description": "The answers to an elicitation, carried by a `respond` control response.",
+      "properties": {
+        "answers": {
+          "description": "One answer per question, correlated by `header`.",
+          "items": {
+            "$ref": "#/$defs/ElicitationAnswer"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "answers"
+      ],
+      "type": "object"
+    },
+    "ElicitationOption": {
+      "description": "One offered choice in an elicitation question.",
+      "properties": {
+        "description": {
+          "default": "",
+          "description": "A longer description of the choice.",
+          "type": "string"
+        },
+        "label": {
+          "description": "The choice label.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
+    },
+    "ElicitationQuestion": {
+      "description": "One elicitation question, as it crosses the wire.",
+      "properties": {
+        "header": {
+          "description": "A short stable label correlating the answer with this question.",
+          "type": "string"
+        },
+        "multi_select": {
+          "default": false,
+          "description": "Whether more than one option may be selected.",
+          "type": "boolean"
+        },
+        "options": {
+          "description": "The offered choices.",
+          "items": {
+            "$ref": "#/$defs/ElicitationOption"
+          },
+          "type": "array"
+        },
+        "question": {
+          "description": "The question text.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "question",
+        "header",
+        "options"
+      ],
+      "type": "object"
+    },
+    "ElicitationRequest": {
+      "description": "The `elicitation` body of a [`ControlRequestFrame`].",
+      "properties": {
+        "questions": {
+          "description": "The questions to put to the host.",
+          "items": {
+            "$ref": "#/$defs/ElicitationQuestion"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "questions"
+      ],
+      "type": "object"
+    },
     "MessageBody": {
       "additionalProperties": true,
       "description": "The `message` object shared by assistant and user frames.\n\n`content` is a list of content blocks. Block types are a large union in the\nreference and are **not** modelled here: this crate carries blocks as raw\nJSON and provides [`text_block`], [`tool_use_block`] and\n[`tool_result_block`] constructors for the three it emits. Anything else\nround-trips untouched.",
@@ -166,13 +314,25 @@
       ],
       "type": "object"
     },
+    "ModActionFrame": {
+      "description": "A host's press of a mod's button, on stdin.\n\n`id` is the button id as the mod named it in `$.ui.button(label, id)`. An id\nno handler is registered for is ignored by the runtime — a host that guesses\npresses nothing — so this frame carries no correlation id and expects no\nanswer.",
+      "properties": {
+        "id": {
+          "description": "The button id the host pressed.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
     "ResultFrame": {
       "additionalProperties": true,
       "description": "The `result` frame: the turn-complete signal.\n\nEmitted exactly once per turn, including when the turn failed. Treat\nreceiving it as the end of the turn.",
       "properties": {
         "duration_ms": {
           "description": "Wall-clock duration of the turn, in milliseconds.",
-          "format": "uint64",
           "minimum": 0,
           "type": "integer"
         },
@@ -182,7 +342,6 @@
         },
         "num_turns": {
           "description": "Number of model turns consumed.",
-          "format": "uint32",
           "minimum": 0,
           "type": "integer"
         },
@@ -373,6 +532,20 @@
       "properties": {
         "type": {
           "const": "control_response",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "type": "object"
+    },
+    {
+      "$ref": "#/$defs/ModActionFrame",
+      "description": "A host's press of a button a mod drew.\n\nUnlike a control response this answers no request: the tree that showed\nthe button arrived earlier as a `system` / `mod_ui` frame, and what the\nactivation returns arrives the same way — as new `mod_ui` and\n`mod_panel` frames, never as a reply to this line. That is why it is its\nown frame type rather than a third `control_request` subtype, which\nwould promise a request the agent is waiting on. It too travels\nhost-to-agent, on stdin, under the `mod_ui` capability.",
+      "properties": {
+        "type": {
+          "const": "mod_action",
           "type": "string"
         }
       },

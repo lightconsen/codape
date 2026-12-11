@@ -78,14 +78,14 @@ use headless::{
 };
 use ui_actions::ModUiFocus;
 use ui_actions::{
-    InteractiveLive, InteractivePhase, NotificationSupport, PermissionSessionApprovals,
-    ShellCommandResult, TuiKeyFlow, VoiceResult, VoiceRuns, apply_agent_event,
-    clear_permission_overlay, complete_plan, extend_transcript_selection, finish_streamed_rows,
-    jump_diff_file, permission_activity_label, permission_request_args, push_activity_row,
-    record_activity, run_voice_command, set_plan_step, shell_command_needs_approval,
-    show_detail_overlay, spawn_headless_control_reader, stash_or_restore_input,
-    sync_permission_overlay, sync_todo_panel, toggle_transcript_fullscreen, wait_for_sigterm,
-    write_settings_document,
+    ElicitationIds, InteractiveLive, InteractivePhase, NotificationSupport,
+    PermissionSessionApprovals, ShellCommandResult, TuiKeyFlow, VoiceResult, VoiceRuns,
+    apply_agent_event, clear_permission_overlay, complete_plan, extend_transcript_selection,
+    finish_streamed_rows, jump_diff_file, permission_activity_label, permission_request_args,
+    push_activity_row, record_activity, run_voice_command, set_plan_step,
+    shell_command_needs_approval, show_detail_overlay, spawn_headless_control_reader,
+    stash_or_restore_input, sync_permission_overlay, sync_todo_panel, toggle_transcript_fullscreen,
+    wait_for_sigterm, write_settings_document,
 };
 // The orchestrator builds these before the REPL loop exists and wires
 // them into the registry; keep them reachable at the `repl` path.
@@ -122,6 +122,18 @@ pub struct ReplLoop {
     command_history: CommandHistory,
     /// What the terminal presents of the mod runtime. See [`ModUiState`].
     mod_ui: ModUiState,
+    /// The surface a headless run presents to mods (`--surface`), and whether this
+    /// run is interactive.
+    ///
+    /// Both are needed together to answer the question mods ask: an interactive
+    /// loop *is* a terminal and may say so, while a headless run draws nothing, so
+    /// its capabilities come from the channel it has rather than from the screen it
+    /// happens to sit behind.
+    surface_claim: Option<String>,
+    interactive: bool,
+    /// Whether a mod button press can reach this run at all: stream-json carries
+    /// `mod_action` on stdin, a text-only headless run has no such line.
+    press_channel: bool,
     /// Receiver for cron job fire events.
     cron_rx: Option<tokio::sync::mpsc::UnboundedReceiver<(String, String)>>,
     /// Terminal preferences: keybindings, theme and the elapsed-time clock.

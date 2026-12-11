@@ -7,6 +7,7 @@ pub mod control_plane;
 pub mod filter;
 pub mod gateway;
 pub mod persistence;
+pub mod schema;
 pub mod session;
 pub mod teleport;
 
@@ -22,7 +23,9 @@ pub use control_plane::{
 pub use filter::{CommandFilter, SafetyLevel};
 pub use gateway::GatewayServer;
 pub use persistence::{PersistedSession, SessionStore};
+pub use schema::daemon_schema;
 pub use session::{
-    DaemonServer, PermissionDecision, ServerConfig, Session, SessionRole, WsEvent, WsRequest,
-    WsRequestKind, WsResponse, WsResponseKind,
+    AttachFailure, AuthFailure, DAEMON_PROTOCOL_VERSION, DaemonServer, PermissionDecision,
+    ResumableSession, ServerConfig, Session, SessionInfo, SessionRole, WsAck, WsAuth,
+    WsAuthRejected, WsEvent, WsRequest, WsRequestKind, WsResponse, WsResponseKind,
 };

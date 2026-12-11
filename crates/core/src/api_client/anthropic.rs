@@ -210,9 +210,16 @@ impl AnthropicApiClient {
             // output ceiling reasoning and never act. Only the budget
             // encoding can carry one — the adaptive encoding has no budget
             // field, and an endpoint without an equivalent is left untouched.
-            if self.reasoning_effort_support() != ReasoningEffortSupport::AnthropicThinking
-                || model.thinking_encoding() != ThinkingEncoding::BudgetTokens
-            {
+            // The Anthropic client always speaks Anthropic Messages, so a
+            // budget-token model can carry a thinking budget on any endpoint it
+            // reaches — first-party, cloud, or a custom Anthropic-compatible
+            // gateway. Gating on the provider profile's effort support left a
+            // custom gateway (the Terminal-Bench glm-5.3-flash setup, profile
+            // "custom" -> Unsupported) with no default budget, so reasoning
+            // walled at the output ceiling and the turn died error_no_output.
+            // The encoding is the real gate: an adaptive model has no budget
+            // field to default into.
+            if model.thinking_encoding() != ThinkingEncoding::BudgetTokens {
                 return;
             }
             let Some(object) = body.as_object_mut() else {

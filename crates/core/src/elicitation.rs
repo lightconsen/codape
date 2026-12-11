@@ -9,7 +9,7 @@ use std::io::Write;
 use tokio::io::AsyncBufReadExt;
 
 /// An elicitation option presented to the user.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ElicitationOption {
     /// Display label for the option.
     pub label: String,
@@ -18,7 +18,7 @@ pub struct ElicitationOption {
 }
 
 /// A single elicitation question.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ElicitationQuestion {
     /// The question to ask the user.
     pub question: String,
@@ -218,6 +218,44 @@ impl ElicitationHandler for SdkElicitationHandler {
         // proceed gracefully when no SDK consumer is attached.
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         ElicitationResult::Cancelled
+    }
+}
+
+/// An elicitation handler backed by an [`crate::elicitation_bus::ElicitationBus`].
+///
+/// Unlike [`SdkElicitationHandler`], this actually awaits the surface's answer:
+/// it puts the questions on the bus and blocks until a responder calls
+/// `respond`, or returns `Cancelled` if the bus is closed or abandoned. This is
+/// the handler a headless stream-json host or a served session installs so the
+/// control channel can carry the question and its answer.
+#[derive(Debug, Clone)]
+pub struct BusElicitationHandler {
+    bus: crate::elicitation_bus::ElicitationBus,
+}
+
+impl BusElicitationHandler {
+    /// Wrap a bus whose responder side the surface drives.
+    #[must_use]
+    pub const fn new(bus: crate::elicitation_bus::ElicitationBus) -> Self {
+        Self { bus }
+    }
+
+    /// The bus, for the responder side (the forwarder and the control reader).
+    #[must_use]
+    pub const fn bus(&self) -> &crate::elicitation_bus::ElicitationBus {
+        &self.bus
+    }
+}
+
+#[async_trait]
+impl ElicitationHandler for BusElicitationHandler {
+    async fn request(&self, questions: Vec<ElicitationQuestion>) -> ElicitationResult {
+        let id = questions
+            .first()
+            .map_or_else(|| "elicitation".to_string(), |q| q.header.clone());
+        self.bus
+            .request(crate::elicitation_bus::ElicitationRequest { id, questions })
+            .await
     }
 }
 

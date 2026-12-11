@@ -103,6 +103,7 @@ impl StartupOrchestrator {
                 },
                 limits: RunLimits {
                     require_artifacts: Vec::new(),
+                    require_values: false,
                     infer_artifacts: true,
                     ..Default::default()
                 },
@@ -196,9 +197,11 @@ impl StartupOrchestrator {
             .limits
             .require_artifacts
             .clone_from(&args.require_artifact);
+        self.ctx.limits.require_values = args.require_values;
         self.ctx.limits.infer_artifacts = !args.no_required_artifacts;
         self.ctx.limits.verify_on_finish = args.verify_on_finish;
         self.ctx.io.verbose_tool_input = args.verbose_tool_input;
+        self.ctx.io.surface.clone_from(&args.surface);
         self.ctx.io.replay_user_messages = args.replay_user_messages;
         self.ctx.io.include_partial_messages = args.include_partial_messages;
         self.ctx.model.effort.clone_from(&args.effort);
@@ -431,8 +434,9 @@ impl StartupOrchestrator {
         } else if let Some(cmd) = args.command {
             match cmd {
                 crate::cli::Command::Repl => self.run_repl(&self.ctx.input.cwd, model).await,
-                crate::cli::Command::Serve { port } => {
-                    self.run_server(&self.ctx.input.cwd, port).await
+                crate::cli::Command::Serve { port, permissions } => {
+                    self.run_server(&self.ctx.input.cwd, port, permissions.as_deref())
+                        .await
                 }
                 crate::cli::Command::ServeStop => self.run_serve_stop().await,
                 crate::cli::Command::ServeStatus => self.run_serve_status().await,

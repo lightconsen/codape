@@ -73,6 +73,7 @@ pub use events::{
 pub use protocol::{
     AssistantFrame, Handshake, MessageBody, MessageSink, PROTOCOL_VERSION, ProtocolMessage,
     ResultFrame, StdoutSink, StreamEventFrame, SystemFrame, Turn, TurnError, UserFrame, capability,
-    protocol_schema, result_subtype, text_block, tool_result_block, tool_use_block,
+    normalize_schema, protocol_schema, result_subtype, text_block, tool_result_block,
+    tool_use_block, unknown_formats,
 };
 pub use store::{SessionStore, StoreError};

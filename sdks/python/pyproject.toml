@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "codape-sdk"
+version = "0.2.7"
+description = "Python wrapper over the codape agent protocol (stream-json)"
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+# No dependencies on purpose: a wrapper's tree is every surface's tree.
+dependencies = []
+
+# The subprocess transport needs nothing at all. The daemon transport needs a
+# WebSocket client, which Python's standard library does not provide, so it is an
+# extra: a host driving only `codape -p` installs zero dependencies, and a host that
+# wants live daemon sessions installs one.
+[project.optional-dependencies]
+daemon = ["websockets>=13"]
+dev = ["ruff>=0.6", "codape-sdk[daemon]"]
+
+[tool.setuptools]
+packages = ["codape_sdk"]

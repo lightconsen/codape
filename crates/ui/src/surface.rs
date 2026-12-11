@@ -53,6 +53,38 @@ impl TerminalSurface {
     }
 }
 
+/// A surface that presents mod UI as plain text under a descriptor the caller owns.
+///
+/// This is what a headless run registers. The renderer is the terminal's text
+/// renderer — a headless transcript draws a mod's tree exactly as the TUI's compact
+/// form does — but the *identity* is not the terminal's: the host may declare which
+/// surface it is (see `CODAPE_SURFACE` / `--surface`), and the capabilities come from
+/// what the run can actually deliver rather than from probing a screen. Keeping that
+/// in its own type is what stops "the process speaks through a terminal" from being
+/// reported to mods as "a person is looking at a terminal with a mouse".
+#[derive(Debug, Clone)]
+pub struct TextSurface {
+    descriptor: SurfaceDescriptor,
+}
+
+impl TextSurface {
+    /// Wrap a descriptor the caller has already justified.
+    #[must_use]
+    pub const fn new(descriptor: SurfaceDescriptor) -> Self {
+        Self { descriptor }
+    }
+}
+
+impl UiSurface for TextSurface {
+    fn descriptor(&self) -> &SurfaceDescriptor {
+        &self.descriptor
+    }
+
+    fn render_text(&self, elements: &[UiElement], width: usize) -> String {
+        render_mod_ui_text(elements, width)
+    }
+}
+
 impl Default for TerminalSurface {
     fn default() -> Self {
         Self::new()
@@ -74,6 +106,32 @@ mod tests {
     use super::*;
     use codape_core::surface::UiSurface;
     use codape_core::ui_protocol::UiStyle;
+
+    #[test]
+    fn a_text_surface_keeps_the_declared_identity_and_the_text_renderer() {
+        // The headless case: an identity from the host, capabilities from the run,
+        // and still the same plain-text rendering the transcript uses.
+        let surface = TextSurface::new(
+            SurfaceDescriptor::new(
+                "ide",
+                codape_core::surface::SurfaceCapabilities::headless(true),
+            )
+            .expect("ide is a valid surface id"),
+        );
+        let descriptor = surface.descriptor();
+        assert_eq!(descriptor.id.as_str(), "ide");
+        assert!(descriptor.capabilities.interactive);
+        assert!(!descriptor.capabilities.mouse);
+        assert!(!descriptor.capabilities.images);
+        let rendered = surface.render_text(
+            &[UiElement::Text {
+                text: "note".to_string(),
+                style: UiStyle::Plain,
+            }],
+            40,
+        );
+        assert!(rendered.contains("note"), "{rendered:?}");
+    }
 
     #[test]
     fn the_terminal_surface_names_itself_and_reports_its_capabilities() {

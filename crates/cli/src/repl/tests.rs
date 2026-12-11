@@ -2732,6 +2732,44 @@ fn headless_permission_control_is_off_by_default() {
 
 /// `--verbose-tool-input` puts the model's own arguments in the frame;
 /// without it the frame keeps the activity summary.
+/// The derivation behind `--surface`: identity from the host, capabilities from the
+/// run. The E2E proves it reaches a mod; this pins the table without a binary.
+#[test]
+fn a_headless_surface_takes_its_id_from_the_host_and_its_capabilities_from_the_run() {
+    let stream_json = ReplLoop::headless_surface(Some("ide"), true);
+    assert_eq!(stream_json.id.as_str(), "ide");
+    assert!(
+        stream_json.capabilities.interactive,
+        "a press has a channel"
+    );
+    assert!(!stream_json.capabilities.mouse);
+    assert!(!stream_json.capabilities.images);
+
+    let text_only = ReplLoop::headless_surface(None, false);
+    assert_eq!(
+        text_only.id.as_str(),
+        codape_core::surface::SurfaceId::TERMINAL,
+        "an undeclared headless run keeps its own name"
+    );
+    assert!(
+        !text_only.capabilities.interactive,
+        "no control line means no affordance promised"
+    );
+
+    // A custom name is a legitimate answer: the id is a name, not an enum.
+    assert_eq!(
+        ReplLoop::headless_surface(Some("my-app"), true).id.as_str(),
+        "my-app"
+    );
+    // And an id that skipped the parser falls back rather than panicking.
+    let fallback = ReplLoop::headless_surface(Some("Web App"), false);
+    assert_eq!(
+        fallback.id.as_str(),
+        codape_core::surface::SurfaceId::TERMINAL
+    );
+    assert!(!fallback.capabilities.interactive);
+}
+
 #[test]
 fn verbose_tool_input_replaces_the_summary_with_the_call() {
     use codape_events::ProtocolMessage;

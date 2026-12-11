@@ -430,7 +430,7 @@ pub const IMAGE_TOKEN_ESTIMATE: usize = 1_500;
 ///
 /// `data` is base64-encoded image bytes without a data-URI prefix, matching
 /// the shape providers expect for base64 image sources.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct ImageBlock {
     /// MIME type of the image, e.g. `image/png`.
     pub media_type: String,
@@ -1504,6 +1504,67 @@ mod context_window_tests {
             sanitized_model_env_name("vendor/model.v2"),
             "VENDOR_MODEL_V2"
         );
+    }
+
+    /// A router namespace in front of a known family must not cost the model its
+    /// window. `z-ai/glm-5.3-flash` fell off the table entirely, and the miss is
+    /// not cosmetic: an unresolved name returns `UNKNOWN_CONTEXT_WINDOW` with
+    /// `source = Unknown`, `retry_ceiling` refuses to raise a ceiling for a guess,
+    /// and a reasoning model that fills its ceiling with thinking then ends the run
+    /// as `error_no_output` (`coq-block-bound`, `biped-contact-dynamics`,
+    /// `ks-solver-cpp`).
+    #[test]
+    fn a_gateway_namespace_resolves_through_the_table() {
+        let resolver = ContextWindowResolver::default();
+        for (name, tokens) in [
+            ("z-ai/glm-5.3-flash", 200_000),
+            ("openrouter/deepseek-v4.1-flash", 1_000_000),
+            ("team-proxy/llama-3.3", 128_000),
+        ] {
+            let window = resolver.resolve_detailed(name);
+            assert_eq!(
+                (window.tokens, window.source),
+                (tokens, ContextWindowSource::Table),
+                "{name} should resolve through its family entry"
+            );
+        }
+    }
+
+    /// A dotted minor version is still the family. The relaxed pass only runs
+    /// after the strict one finds nothing, so an explicit dotted entry keeps
+    /// winning: `glm-4.6` is listed beside `glm-4` precisely because they are
+    /// different models, and `glm-4.6-flash` must not answer to `glm-4`'s 128k.
+    #[test]
+    fn a_dotted_minor_version_falls_back_to_its_family_after_the_strict_pass() {
+        let resolver = ContextWindowResolver::default();
+        assert_eq!(
+            resolver.resolve_detailed("glm-5.3-flash").tokens,
+            200_000,
+            "no `glm-5.3` entry exists, so the `glm-5` family answers"
+        );
+        assert_eq!(
+            resolver.resolve_detailed("glm-4.6-flash").tokens,
+            200_000,
+            "the listed `glm-4.6` entry must win over the relaxed `glm-4` match"
+        );
+    }
+
+    /// Relaxing matching must not swallow names that merely start like a family.
+    /// `glm-5x` is not `glm-5`, and inventing a window for an unknown model is
+    /// the failure mode a table cannot afford: an over-large claim silences
+    /// compaction until the provider rejects the request.
+    #[test]
+    fn an_unrelated_model_name_is_still_a_miss() {
+        let resolver = ContextWindowResolver::default();
+        for name in ["glm-5x", "glm5", "not-a-model-9", "vendor/"] {
+            let window = resolver.resolve_detailed(name);
+            assert_eq!(
+                window.source,
+                ContextWindowSource::Unknown,
+                "{name} matches no family and must stay a known unknown"
+            );
+            assert_eq!(window.tokens, UNKNOWN_CONTEXT_WINDOW);
+        }
     }
 
     #[test]

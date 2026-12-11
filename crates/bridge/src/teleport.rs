@@ -144,6 +144,36 @@ pub enum TeleportError {
     Service(String),
 }
 
+/// The service's own explanation for a failed request, best effort.
+///
+/// A status alone makes "your token was not accepted" and "the service is
+/// unreachable from here" look identical, which is exactly the confusion this
+/// client used to hide behind ` joining failed (401 Unauthorized)`.
+async fn failure_reason(response: reqwest::Response) -> String {
+    let status = response.status();
+    match response.text().await {
+        Ok(body) => {
+            let reason = serde_json::from_str::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|value| {
+                    value
+                        .get("error")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                })
+                .or_else(|| {
+                    let trimmed = body.trim().to_string();
+                    (!trimmed.is_empty()).then_some(trimmed)
+                });
+            match reason {
+                Some(reason) => format!("{status}: {reason}"),
+                None => status.to_string(),
+            }
+        }
+        Err(_) => status.to_string(),
+    }
+}
+
 /// One share as `list` reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShareSummary {
@@ -165,6 +195,7 @@ pub struct ShareSummary {
 #[derive(Debug, Clone)]
 pub struct TeleportRendezvous {
     base_url: String,
+    token: Option<String>,
     client: reqwest::Client,
 }
 
@@ -172,23 +203,92 @@ impl TeleportRendezvous {
     /// The environment variable that configures a rendezvous service.
     pub const ENV: &'static str = "CODAPE_TELEPORT_URL";
 
-    /// Point at a rendezvous service.
+    /// The environment variable naming *this client's* token, for a service
+    /// started with tokens of its own.
+    pub const TOKEN_ENV: &'static str = "CODAPE_TELEPORT_TOKEN";
+
+    /// The variable a rendezvous service is configured from, read here as the
+    /// fallback source of a client token.
+    ///
+    /// Spelled out rather than imported because `codape-server` is a dev
+    /// dependency of this crate — a test asserts the two constants stay equal, so
+    /// the duplication cannot rot silently.
+    pub const KEYS_ENV: &'static str = "CODAPE_API_KEYS";
+
+    /// Point at a rendezvous service, anonymously.
+    ///
+    /// Works against a service that has no tokens configured — which is the only
+    /// shape such a service may take off loopback. Reach for
+    /// [`with_token`](Self::with_token) or [`from_env`](Self::from_env) when the
+    /// deployment sets service tokens (`CODAPE_API_KEYS` on the service), or every
+    /// request comes back `401`.
     #[must_use]
     pub fn new(base_url: impl Into<String>) -> Self {
         Self {
             base_url: base_url.into().trim_end_matches('/').to_string(),
+            token: None,
             client: reqwest::Client::new(),
         }
     }
 
+    /// Present `token` as `Authorization: Bearer` on every request.
+    #[must_use]
+    pub fn with_token(mut self, token: impl Into<String>) -> Self {
+        let token = token.into();
+        self.token = (!token.trim().is_empty()).then_some(token);
+        self
+    }
+
     /// The service configured in [`Self::ENV`], when one is.
+    ///
+    /// The token is resolved by [`resolve_token`](Self::resolve_token): an explicit
+    /// [`Self::TOKEN_ENV`] wins, else the first entry of the service token list —
+    /// the same source the service itself is configured from, so a deployment that
+    /// sets one variable works from either side.
     #[must_use]
     pub fn from_env() -> Option<Self> {
-        std::env::var(Self::ENV)
+        let base_url = std::env::var(Self::ENV)
             .ok()
             .map(|value| value.trim().to_string())
-            .filter(|value| !value.is_empty())
-            .map(Self::new)
+            .filter(|value| !value.is_empty())?;
+        let token = Self::resolve_token(
+            std::env::var(Self::TOKEN_ENV).ok().as_deref(),
+            std::env::var(Self::KEYS_ENV).ok().as_deref(),
+        );
+        Some(match token {
+            Some(token) => Self::new(base_url).with_token(token),
+            None => Self::new(base_url),
+        })
+    }
+
+    /// Pick the token a client should present, from what the operator set.
+    ///
+    /// Pure, because the alternative is a test that mutates the process
+    /// environment and races every other test in the binary.
+    #[must_use]
+    pub fn resolve_token(explicit: Option<&str>, service_keys: Option<&str>) -> Option<String> {
+        if let Some(token) = explicit.map(str::trim).filter(|token| !token.is_empty()) {
+            return Some(token.to_string());
+        }
+        service_keys?
+            .split(',')
+            .map(str::trim)
+            .find(|token| !token.is_empty())
+            .map(str::to_string)
+    }
+
+    /// The token this client presents, when it has one.
+    #[must_use]
+    pub fn token(&self) -> Option<&str> {
+        self.token.as_deref()
+    }
+
+    /// Attach the bearer credential to a request, when there is one.
+    fn authorized(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
+        match &self.token {
+            Some(token) => request.bearer_auth(token),
+            None => request,
+        }
     }
 
     /// The service's base URL.
@@ -205,9 +305,7 @@ impl TeleportRendezvous {
     pub async fn share(&self, snapshot: &TeleportSnapshot) -> Result<String, TeleportError> {
         let body = serde_json::json!({ "snapshot": snapshot });
         let response = self
-            .client
-            .post(self.shares_url())
-            .json(&body)
+            .authorized(self.client.post(self.shares_url()).json(&body))
             .send()
             .await
             .map_err(|error| TeleportError::Service(error.to_string()))?;
@@ -235,8 +333,7 @@ impl TeleportRendezvous {
     /// Fetch the snapshot behind `token`.
     pub async fn join(&self, token: &str) -> Result<TeleportSnapshot, TeleportError> {
         let response = self
-            .client
-            .get(format!("{}/{token}", self.shares_url()))
+            .authorized(self.client.get(format!("{}/{token}", self.shares_url())))
             .send()
             .await
             .map_err(|error| TeleportError::Service(error.to_string()))?;
@@ -244,9 +341,11 @@ impl TeleportRendezvous {
             return Err(TeleportError::SessionNotFound(token.to_string()));
         }
         if !response.status().is_success() {
+            // The body's `error` field is the service's own words — for a refused
+            // credential it says what to send, and a bare status code hid it.
             return Err(TeleportError::Service(format!(
-                "joining failed ({})",
-                response.status()
+                "joining failed: {}",
+                failure_reason(response).await
             )));
         }
         response
@@ -271,15 +370,14 @@ impl TeleportRendezvous {
             shares: Vec<Entry>,
         }
         let response = self
-            .client
-            .get(self.shares_url())
+            .authorized(self.client.get(self.shares_url()))
             .send()
             .await
             .map_err(|error| TeleportError::Service(error.to_string()))?;
         if !response.status().is_success() {
             return Err(TeleportError::Service(format!(
-                "listing failed ({})",
-                response.status()
+                "listing failed: {}",
+                failure_reason(response).await
             )));
         }
         let listing: Listing = response
@@ -300,8 +398,7 @@ impl TeleportRendezvous {
     /// Revoke a share. `false` means the service did not have it.
     pub async fn revoke(&self, token: &str) -> Result<bool, TeleportError> {
         let response = self
-            .client
-            .delete(format!("{}/{token}", self.shares_url()))
+            .authorized(self.client.delete(format!("{}/{token}", self.shares_url())))
             .send()
             .await
             .map_err(|error| TeleportError::Service(error.to_string()))?;
@@ -309,7 +406,8 @@ impl TeleportRendezvous {
             status if status.is_success() => Ok(true),
             reqwest::StatusCode::NOT_FOUND => Ok(false),
             status => Err(TeleportError::Service(format!(
-                "revoking failed ({status})"
+                "revoking failed ({status}): {}",
+                failure_reason(response).await
             ))),
         }
     }
@@ -549,6 +647,55 @@ mod tests {
     use codape_core::types::Message;
     use std::path::PathBuf;
 
+    /// The client reads a token from the operator's variable, so the name must
+    /// track the server's constant rather than resemble it.
+    #[test]
+    fn the_key_variable_matches_the_server_constant() {
+        assert_eq!(
+            TeleportRendezvous::KEYS_ENV,
+            codape_server::SERVICE_TOKENS_ENV,
+            "the client and the service read different variables"
+        );
+    }
+
+    /// Explicit token wins; otherwise the first non-empty entry of the list.
+    /// Whitespace-only and empty values resolve to *no* token rather than an empty
+    /// bearer credential, which a service would reject with a confusing 401.
+    #[test]
+    fn a_client_token_prefers_the_explicit_variable() {
+        assert_eq!(
+            TeleportRendezvous::resolve_token(Some("  solo  "), Some("a,b")).as_deref(),
+            Some("solo")
+        );
+        assert_eq!(
+            TeleportRendezvous::resolve_token(None, Some(" , a,b")).as_deref(),
+            Some("a"),
+            "empty entries are skipped, exactly as the server parses the list"
+        );
+        assert_eq!(
+            TeleportRendezvous::resolve_token(Some(""), Some("a,b")).as_deref(),
+            Some("a")
+        );
+        assert_eq!(TeleportRendezvous::resolve_token(None, None), None);
+        assert_eq!(
+            TeleportRendezvous::resolve_token(Some("  "), Some(" , ")),
+            None
+        );
+    }
+
+    /// An empty token never reaches the wire: `Authorization: Bearer` with no
+    /// value is a different bug to debug than no header at all.
+    #[test]
+    fn an_empty_token_is_not_treated_as_a_credential() {
+        let rendezvous = TeleportRendezvous::new("http://127.0.0.1:9").with_token("   ");
+        assert_eq!(rendezvous.token(), None);
+        assert_eq!(
+            TeleportRendezvous::new("http://127.0.0.1:9")
+                .with_token("k")
+                .token(),
+            Some("k")
+        );
+    }
     #[test]
     fn snapshot_roundtrip() {
         let mut state = SessionState::new(PathBuf::from("/tmp/test"));

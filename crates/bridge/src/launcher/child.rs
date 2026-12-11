@@ -288,14 +288,18 @@ where
             Some("control_request") => {
                 match codape_events::protocol::ControlRequestFrame::parse_line(&line) {
                     Ok(request) => {
-                        if let Some(sender) = permission_requests.as_ref() {
+                        // Only tool approvals become child permission requests;
+                        // an elicitation question is not this reader's concern.
+                        if let (Some(sender), Some(body)) =
+                            (permission_requests.as_ref(), request.as_can_use_tool())
+                        {
                             let _ = sender.send(ChildPermissionRequest {
                                 session_id: session_id.clone(),
-                                request_id: request.request_id,
-                                tool_name: request.request.tool_name,
-                                input: request.request.input,
-                                reason: request.request.reason,
-                                allow_session: request.request.allow_session,
+                                request_id: request.request_id.clone(),
+                                tool_name: body.tool_name.clone(),
+                                input: body.input.clone(),
+                                reason: body.reason.clone(),
+                                allow_session: body.allow_session,
                             });
                         }
                     }

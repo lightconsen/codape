@@ -457,14 +457,25 @@ impl StartupOrchestrator {
         if let Some(ref pm) = self.ctx.plugins.manager {
             repl.with_plugin_manager(Arc::clone(pm));
         }
+        // Declared before `configure_repl`, because the mod runtime is loaded
+        // inside it and reads this into `e.surface`. `streaming_protocol` is the
+        // press channel: a stream-json host can answer a button, a text-only run
+        // cannot, and that difference is what a mod branches on.
+        repl.with_surface(self.ctx.io.surface.clone(), interactive, streaming_protocol);
         self.configure_repl(&mut repl, interactive);
         if streaming_protocol {
             let handshake = codape_events::Handshake {
                 session_id: repl.host.current_session_id().unwrap_or_default(),
                 model: self.ctx.model.current.as_ref().map(|m| m.0.clone()),
+                permission_mode: repl.effective_permission_mode(),
                 capabilities: serde_json::json!({
                     codape_events::capability::STREAM_EVENTS: true,
                     codape_events::capability::CAN_USE_TOOL: true,
+                    codape_events::capability::ELICITATION: true,
+                    // Only when a mod runtime is installed: the key promises
+                    // the host can press a button and something will answer it,
+                    // and an absent runtime has nothing to answer with.
+                    codape_events::capability::MOD_UI: repl.has_mod_ui(),
                     codape_events::capability::TOOL_INPUT_IN_STREAM:
                         self.ctx.io.verbose_tool_input,
                 })
@@ -567,6 +578,7 @@ impl StartupOrchestrator {
         }
         required.retain(|path| std::fs::metadata(path).is_err());
         repl.with_required_artifacts(required);
+        repl.with_require_values(self.ctx.limits.require_values);
         repl.with_verify_on_finish(self.ctx.limits.verify_on_finish);
         repl.with_verbose_tool_input(self.ctx.io.verbose_tool_input);
 
@@ -778,7 +790,12 @@ impl StartupOrchestrator {
     }
 
     #[allow(clippy::unused_async)]
-    pub(super) async fn run_server(&self, cwd: &str, port: u16) -> Result<()> {
+    pub(super) async fn run_server(
+        &self,
+        cwd: &str,
+        port: u16,
+        permissions: Option<&str>,
+    ) -> Result<()> {
         use codape_server::{DaemonServer, ServerConfig};
 
         // Refuse to start over a live daemon. The PID file used to be
@@ -860,16 +877,38 @@ impl StartupOrchestrator {
             tracing::info!("server session store: {}", path.display());
         }
 
+        // What the daemon runs under, and what every client is told it runs under.
+        //
+        // `serve --permissions` wins over the merged settings (a global
+        // `--permissions` has already been folded into them by `RuntimeOverrides`),
+        // and nothing here falls back silently: a mode nobody can parse used to
+        // become `Default`, which is the difference between a daemon that refuses to
+        // start and one that quietly runs a remote surface with more rights than the
+        // operator typed. `settings` carries a stored string, so it is validated the
+        // same way rather than trusted to be well-formed.
+        let configured = self
+            .ctx
+            .config
+            .settings
+            .as_ref()
+            .and_then(|settings| settings.permission_mode.clone());
+        let requested = permissions
+            .map(str::to_string)
+            .or_else(|| configured.clone());
         let permission_mode = if self.ctx.permissions.skip_permissions {
             codape_core::permissions::PermissionMode::BypassPermissions
+        } else if let Some(raw) = requested.as_deref() {
+            raw.parse::<codape_core::permissions::PermissionMode>()
+                .map_err(|problem| {
+                    let source = if permissions.is_some() {
+                        "--permissions"
+                    } else {
+                        "settings `permission_mode`"
+                    };
+                    anyhow::anyhow!("{source}: {problem}")
+                })?
         } else {
-            self.ctx
-                .config
-                .settings
-                .as_ref()
-                .and_then(|settings| settings.permission_mode.as_deref())
-                .and_then(|mode| mode.parse().ok())
-                .unwrap_or_default()
+            codape_core::permissions::PermissionMode::default()
         };
 
         let config = ServerConfig {
@@ -880,6 +919,10 @@ impl StartupOrchestrator {
             rate_limit_per_minute: 60,
             health_port: None,
             persist_path,
+            workspace: Some(std::path::PathBuf::from(cwd)),
+            // Reported in `session_ready` so a host learns, before it waits for a
+            // prompt, that a mode like plan denies a refused tool without asking.
+            permission_mode: Some(permission_mode.to_string()),
         };
 
         let mut server = DaemonServer::with_config(config);

@@ -82,6 +82,8 @@ pub mod result_subtype {
 
 /// Subtype of a [`ControlRequestFrame`] that asks whether a tool may run.
 pub const CAN_USE_TOOL_SUBTYPE: &str = "can_use_tool";
+/// Subtype of an elicitation request (the agent asks the host a question).
+pub const ELICITATION_SUBTYPE: &str = "elicitation";
 /// Subtype of a successful [`ControlResponseFrame`].
 pub const CONTROL_SUCCESS_SUBTYPE: &str = "success";
 /// Subtype of a failed [`ControlResponseFrame`].
@@ -94,6 +96,10 @@ pub const CONTROL_BEHAVIOR_ALLOW: &str = "allow";
 pub const CONTROL_BEHAVIOR_ALLOW_SESSION: &str = "allow_session";
 /// Behavior value in a [`ControlResponseBody`] that refuses the tool call.
 pub const CONTROL_BEHAVIOR_DENY: &str = "deny";
+/// Behavior value answering an elicitation with selections/text.
+pub const CONTROL_BEHAVIOR_RESPOND: &str = "respond";
+/// Behavior value cancelling an elicitation.
+pub const CONTROL_BEHAVIOR_CANCEL: &str = "cancel";
 
 /// The version of the line-delimited protocol described by this module.
 ///
@@ -113,10 +119,25 @@ pub mod capability {
     /// The agent asks for tool approvals with `control_request` frames on
     /// stdout and reads `control_response` frames from stdin.
     pub const CAN_USE_TOOL: &str = "can_use_tool";
+    /// The agent asks interactive questions with `control_request` elicitation
+    /// frames and reads the answers from `control_response` frames on stdin.
+    pub const ELICITATION: &str = "elicitation";
     /// The agent forwards raw model-API events as `stream_event` frames.
     pub const STREAM_EVENTS: &str = "stream_events";
     /// `tool_use` blocks carry the tool's own input, not just a summary.
     pub const TOOL_INPUT_IN_STREAM: &str = "tool_input_in_stream";
+    /// The run emits the element trees and panel updates its mods draw
+    /// (`system` frames of subtype `mod_ui` and `mod_panel`), **and** accepts
+    /// the host's button presses on stdin as `mod_action` frames.
+    ///
+    /// The two halves travel together on purpose. Advertising a frame the host
+    /// only reads costs nothing, but a host that answers a button the agent
+    /// will never route is worse than one that never saw it: without a mod
+    /// runtime installed there is no worker to wake, so the press would vanish
+    /// silently. A key missing here still means the stream may carry `mod_ui`
+    /// frames to render — mods draw whether or not anyone can click — but a
+    /// `mod_action` frame will not be acted on.
+    pub const MOD_UI: &str = "mod_ui";
 }
 
 /// The parameters of the handshake frame a [`MessageSink`] writes before
@@ -131,6 +152,16 @@ pub struct Handshake {
     /// Which optional protocol behaviors this run honors, keyed by the names
     /// in [`capability`].
     pub capabilities: Map<String, Value>,
+    /// The permission mode the run started in, spelled the way `--permissions`
+    /// takes it (`default`, `accept-edits`, `plan`, `dont-ask`, `auto`,
+    /// `bypass-permissions`).
+    ///
+    /// This is not a capability: `can_use_tool` says the approval channel is wired,
+    /// and in `plan` or `dont-ask` it is — the run simply refuses a gated tool
+    /// without asking, so no frame ever arrives on it. A host that built a prompt
+    /// UI needs the mode to know that waiting is not the same as broken.
+    /// `None` omits the key rather than guessing.
+    pub permission_mode: Option<String>,
 }
 
 // ── Frames ──────────────────────────────────────────────────────────────
@@ -165,6 +196,16 @@ pub enum ProtocolMessage {
     /// This frame travels in the opposite direction from every other frame in
     /// the enum: the host writes it to the agent's stdin.
     ControlResponse(ControlResponseFrame),
+    /// A host's press of a button a mod drew.
+    ///
+    /// Unlike a control response this answers no request: the tree that showed
+    /// the button arrived earlier as a `system` / `mod_ui` frame, and what the
+    /// activation returns arrives the same way — as new `mod_ui` and
+    /// `mod_panel` frames, never as a reply to this line. That is why it is its
+    /// own frame type rather than a third `control_request` subtype, which
+    /// would promise a request the agent is waiting on. It too travels
+    /// host-to-agent, on stdin, under the `mod_ui` capability.
+    ModAction(ModActionFrame),
 }
 
 impl ProtocolMessage {
@@ -202,6 +243,7 @@ impl ProtocolMessage {
             Self::StreamEvent(_) => "stream_event",
             Self::ControlRequest(_) => "control_request",
             Self::ControlResponse(_) => "control_response",
+            Self::ModAction(_) => "mod_action",
         }
     }
 
@@ -329,6 +371,9 @@ impl SystemFrame {
         if let Some(model) = &handshake.model {
             data.insert("model".into(), Value::String(model.clone()));
         }
+        if let Some(mode) = &handshake.permission_mode {
+            data.insert("permission_mode".into(), Value::String(mode.clone()));
+        }
         data.insert(
             "capabilities".into(),
             Value::Object(handshake.capabilities.clone()),
@@ -432,15 +477,54 @@ pub struct ControlRequestFrame {
     /// Correlates the answer with this request. The agent generates it; the
     /// host must echo it on the response.
     pub request_id: String,
-    /// The request body. Only `can_use_tool` is defined today.
-    pub request: CanUseToolRequest,
+    /// The request body: a tool approval or an elicitation question.
+    pub request: ControlRequestBody,
+}
+
+/// The body of a [`ControlRequestFrame`], tagged by `subtype`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "subtype", rename_all = "snake_case")]
+pub enum ControlRequestBody {
+    /// A tool approval request (`can_use_tool`).
+    CanUseTool(CanUseToolRequest),
+    /// An interactive question (`elicitation`).
+    Elicitation(ElicitationRequest),
+}
+
+/// The `elicitation` body of a [`ControlRequestFrame`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationRequest {
+    /// The questions to put to the host.
+    pub questions: Vec<ElicitationQuestion>,
+}
+
+/// One elicitation question, as it crosses the wire.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationQuestion {
+    /// The question text.
+    pub question: String,
+    /// A short stable label correlating the answer with this question.
+    pub header: String,
+    /// The offered choices.
+    pub options: Vec<ElicitationOption>,
+    /// Whether more than one option may be selected.
+    #[serde(default)]
+    pub multi_select: bool,
+}
+
+/// One offered choice in an elicitation question.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationOption {
+    /// The choice label.
+    pub label: String,
+    /// A longer description of the choice.
+    #[serde(default)]
+    pub description: String,
 }
 
 /// The `can_use_tool` body of a [`ControlRequestFrame`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct CanUseToolRequest {
-    /// Always [`CAN_USE_TOOL_SUBTYPE`] for a tool approval.
-    pub subtype: String,
     /// Name of the tool that wants to run.
     pub tool_name: String,
     /// The tool's input, exactly as the model produced it.
@@ -465,13 +549,39 @@ impl ControlRequestFrame {
     ) -> Self {
         Self {
             request_id: request_id.into(),
-            request: CanUseToolRequest {
-                subtype: CAN_USE_TOOL_SUBTYPE.into(),
+            request: ControlRequestBody::CanUseTool(CanUseToolRequest {
                 tool_name: tool_name.into(),
                 input,
                 reason: reason.into(),
                 allow_session,
-            },
+            }),
+        }
+    }
+
+    /// Build an `elicitation` request carrying the questions to put to the host.
+    #[must_use]
+    pub fn elicitation(request_id: impl Into<String>, questions: Vec<ElicitationQuestion>) -> Self {
+        Self {
+            request_id: request_id.into(),
+            request: ControlRequestBody::Elicitation(ElicitationRequest { questions }),
+        }
+    }
+
+    /// The `can_use_tool` body, if this request is a tool approval.
+    #[must_use]
+    pub const fn as_can_use_tool(&self) -> Option<&CanUseToolRequest> {
+        match &self.request {
+            ControlRequestBody::CanUseTool(body) => Some(body),
+            ControlRequestBody::Elicitation(_) => None,
+        }
+    }
+
+    /// The `elicitation` body, if this request is a question.
+    #[must_use]
+    pub const fn as_elicitation(&self) -> Option<&ElicitationRequest> {
+        match &self.request {
+            ControlRequestBody::Elicitation(body) => Some(body),
+            ControlRequestBody::CanUseTool(_) => None,
         }
     }
 
@@ -490,17 +600,68 @@ impl ControlRequestFrame {
     pub fn parse_line(line: &str) -> Result<Self, ControlFrameError> {
         let message: ProtocolMessage = serde_json::from_str(line)?;
         match message {
-            ProtocolMessage::ControlRequest(frame) => {
-                if frame.request.subtype != CAN_USE_TOOL_SUBTYPE {
-                    return Err(ControlFrameError::UnexpectedSubtype(frame.request.subtype));
-                }
-                Ok(frame)
-            }
+            ProtocolMessage::ControlRequest(frame) => Ok(frame),
             other => Err(ControlFrameError::WrongType {
                 expected: "control_request",
                 actual: other.kind(),
             }),
         }
+    }
+
+    /// Parse a line and require it to be a `can_use_tool` request.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlFrameError`] for malformed JSON, a different frame type, or an
+    /// elicitation request rather than a tool approval.
+    pub fn parse_can_use_tool_line(line: &str) -> Result<Self, ControlFrameError> {
+        let frame = Self::parse_line(line)?;
+        if frame.as_can_use_tool().is_none() {
+            return Err(ControlFrameError::UnexpectedSubtype(
+                ELICITATION_SUBTYPE.to_string(),
+            ));
+        }
+        Ok(frame)
+    }
+}
+
+/// A host's press of a mod's button, on stdin.
+///
+/// `id` is the button id as the mod named it in `$.ui.button(label, id)`. An id
+/// no handler is registered for is ignored by the runtime — a host that guesses
+/// presses nothing — so this frame carries no correlation id and expects no
+/// answer.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ModActionFrame {
+    /// The button id the host pressed.
+    pub id: String,
+}
+
+impl ModActionFrame {
+    /// Parse one stdin line, requiring it to be a `mod_action` frame.
+    ///
+    /// # Errors
+    ///
+    /// [`ControlFrameError`] for malformed JSON or a different frame type.
+    pub fn parse_line(line: &str) -> Result<Self, ControlFrameError> {
+        let message: ProtocolMessage = serde_json::from_str(line)?;
+        match message {
+            ProtocolMessage::ModAction(frame) => Ok(frame),
+            other => Err(ControlFrameError::WrongType {
+                expected: "mod_action",
+                actual: other.kind(),
+            }),
+        }
+    }
+
+    /// The id this line presses, when it is a `mod_action` frame.
+    ///
+    /// The headless stdin reader tries this before the control-response parse:
+    /// a line it cannot recognize is dropped with a debug log, and a button the
+    /// host pressed deserves better than silence about whether it arrived.
+    #[must_use]
+    pub fn id_from_line(line: &str) -> Option<String> {
+        Self::parse_line(line).ok().map(|frame| frame.id)
     }
 }
 
@@ -544,6 +705,29 @@ pub struct ControlResponseBody {
     /// the rest of the session rather than just this call.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_session: bool,
+    /// The elicitation answers, present only for an elicitation response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elicitation: Option<ElicitationAnswers>,
+}
+
+/// The answers to an elicitation, carried by a `respond` control response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationAnswers {
+    /// One answer per question, correlated by `header`.
+    pub answers: Vec<ElicitationAnswer>,
+}
+
+/// One question's answer in an [`ElicitationAnswers`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ElicitationAnswer {
+    /// The question header this answers.
+    pub header: String,
+    /// The selected option labels.
+    #[serde(default)]
+    pub selected: Vec<String>,
+    /// Free-text answer, when the host typed one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_text: Option<String>,
 }
 
 /// The decision carried by a [`ControlResponseFrame`].
@@ -575,6 +759,7 @@ impl ControlResponseFrame {
                     behavior: behavior.into(),
                     message: message.into(),
                     allow_session: false,
+                    elicitation: None,
                 }),
                 error: None,
             },
@@ -613,6 +798,61 @@ impl ControlResponseFrame {
             body.allow_session = allow_session;
         }
         self
+    }
+
+    /// Answer an elicitation with the host's selections/text.
+    #[must_use]
+    pub fn elicitation_respond(request_id: impl Into<String>, answers: ElicitationAnswers) -> Self {
+        Self {
+            response: ControlResponseEnvelope {
+                subtype: CONTROL_SUCCESS_SUBTYPE.into(),
+                request_id: request_id.into(),
+                response: Some(ControlResponseBody {
+                    behavior: CONTROL_BEHAVIOR_RESPOND.into(),
+                    message: String::new(),
+                    allow_session: false,
+                    elicitation: Some(answers),
+                }),
+                error: None,
+            },
+        }
+    }
+
+    /// Cancel an elicitation (the host declines to answer).
+    #[must_use]
+    pub fn elicitation_cancel(request_id: impl Into<String>) -> Self {
+        Self {
+            response: ControlResponseEnvelope {
+                subtype: CONTROL_SUCCESS_SUBTYPE.into(),
+                request_id: request_id.into(),
+                response: Some(ControlResponseBody {
+                    behavior: CONTROL_BEHAVIOR_CANCEL.into(),
+                    message: String::new(),
+                    allow_session: false,
+                    elicitation: None,
+                }),
+                error: None,
+            },
+        }
+    }
+
+    /// The elicitation answers, if this is a `respond` elicitation response.
+    #[must_use]
+    pub fn elicitation_answers(&self) -> Option<&ElicitationAnswers> {
+        self.response
+            .response
+            .as_ref()
+            .filter(|body| body.behavior == CONTROL_BEHAVIOR_RESPOND)
+            .and_then(|body| body.elicitation.as_ref())
+    }
+
+    /// Whether this is an elicitation cancellation.
+    #[must_use]
+    pub fn is_elicitation_cancel(&self) -> bool {
+        self.response
+            .response
+            .as_ref()
+            .is_some_and(|body| body.behavior == CONTROL_BEHAVIOR_CANCEL)
     }
 
     /// Serialize as exactly one line, including the `type` discriminant.
@@ -693,7 +933,9 @@ impl ControlResponseFrame {
                 Some(body)
                     if body.behavior == CONTROL_BEHAVIOR_ALLOW
                         || body.behavior == CONTROL_BEHAVIOR_ALLOW_SESSION
-                        || body.behavior == CONTROL_BEHAVIOR_DENY =>
+                        || body.behavior == CONTROL_BEHAVIOR_DENY
+                        || body.behavior == CONTROL_BEHAVIOR_RESPOND
+                        || body.behavior == CONTROL_BEHAVIOR_CANCEL =>
                 {
                     Ok(())
                 }
@@ -1017,10 +1259,101 @@ pub enum TurnError {
 #[must_use]
 pub fn protocol_schema() -> Value {
     let schema = schemars::schema_for!(ProtocolMessage);
-    sort_keys(serde_json::to_value(&schema).expect("a schema is serializable"))
+    normalize_schema(serde_json::to_value(&schema).expect("a schema is serializable"))
 }
 
-/// Rebuild every JSON object with its keys in sorted order, recursively.
+/// The `format` vocabularies a conforming validator knows, and nothing else.
+///
+/// `schemars` copies a Rust type name into `format` for integer wrappers —
+/// `u64` becomes `"uint64"`, `NonZeroU32` becomes `"uint32"` — and none of those
+/// strings exist in JSON Schema. A validator with strict schemas (ajv's default)
+/// refuses the document outright over them; a lenient one ignores them and says so
+/// once per frame. Either way the field carries no constraint the sibling `type`
+/// does not already carry, so what survives normalization is what a consumer can
+/// actually check.
+const STANDARD_FORMATS: &[&str] = &[
+    "date-time",
+    "date",
+    "time",
+    "duration",
+    "email",
+    "idn-email",
+    "hostname",
+    "idn-hostname",
+    "ipv4",
+    "ipv6",
+    "uri",
+    "uri-reference",
+    "iri",
+    "iri-reference",
+    "uuid",
+    "uri-template",
+    "json-pointer",
+    "relative-json-pointer",
+    "regex",
+];
+
+/// Every `format` string in `schema` that no validator will recognise.
+///
+/// Exported so each committed schema has a test that keeps this list empty rather
+/// than a comment asking people to be careful.
+#[must_use]
+pub fn unknown_formats(schema: &Value) -> Vec<String> {
+    let mut found = Vec::new();
+    collect_unknown_formats(schema, &mut found);
+    found.sort();
+    found.dedup();
+    found
+}
+
+fn collect_unknown_formats(value: &Value, found: &mut Vec<String>) {
+    match value {
+        Value::Object(map) => {
+            if let Some(Value::String(format)) = map.get("format")
+                && !STANDARD_FORMATS.contains(&format.as_str())
+            {
+                found.push(format.clone());
+            }
+            for child in map.values() {
+                collect_unknown_formats(child, found);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                collect_unknown_formats(child, found);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn strip_unknown_formats(value: Value) -> Value {
+    match value {
+        Value::Object(map) => Value::Object(
+            map.into_iter()
+                .filter(|(key, child)| {
+                    !(key == "format"
+                        && matches!(child, Value::String(text) if !STANDARD_FORMATS.contains(&text.as_str())))
+                })
+                .map(|(key, child)| (key, strip_unknown_formats(child)))
+                .collect(),
+        ),
+        Value::Array(items) => Value::Array(items.into_iter().map(strip_unknown_formats).collect()),
+        other => other,
+    }
+}
+
+/// Rebuild every JSON object with its keys in sorted order, recursively, after
+/// dropping `format` values no validator knows.
+///
+/// Every committed schema in this workspace is run through this, for the
+/// `preserve_order` reason spelled out on [`protocol_schema`]; object order
+/// carries no meaning in JSON Schema, so it is lossless.
+#[must_use]
+pub fn normalize_schema(value: Value) -> Value {
+    sort_keys(strip_unknown_formats(value))
+}
+
 fn sort_keys(value: Value) -> Value {
     match value {
         Value::Object(map) => {
@@ -1312,6 +1645,7 @@ mod tests {
             "StreamEventFrame",
             "ControlRequestFrame",
             "ControlResponseFrame",
+            "ModActionFrame",
         ] {
             assert!(defs.contains_key(frame), "missing {frame} in the schema");
         }
@@ -1338,6 +1672,183 @@ mod tests {
         );
     }
 
+    /// A `format` string outside JSON Schema's vocabulary makes the document
+    /// unusable by a validator running strict schemas — which is ajv's default — and
+    /// it constrains nothing the sibling `type` does not already constrain. So it is
+    /// dropped, and the committed schema is what a host parses.
+    #[test]
+    fn an_invented_format_does_not_survive_normalization() {
+        let schema = serde_json::json!({
+            "properties": {"duration_ms": {"format": "uint64", "type": "integer"}},
+            "type": "object",
+        });
+        assert_eq!(
+            normalize_schema(schema)["properties"]["duration_ms"],
+            serde_json::json!({"type": "integer"}),
+            "the type survives, the Rust type name does not",
+        );
+    }
+
+    /// Dropping the invented ones must not mean dropping the real ones: a host
+    /// generating a date parser depends on `date-time` being present.
+    #[test]
+    fn a_standard_format_survives_normalization() {
+        let schema = serde_json::json!({"format": "date-time", "type": "string"});
+        assert_eq!(normalize_schema(schema)["format"], "date-time");
+    }
+
+    #[test]
+    fn the_emitted_protocol_schema_holds_no_invented_formats() {
+        assert_eq!(
+            unknown_formats(&protocol_schema()),
+            Vec::<String>::new(),
+            "every format a host's validator will reject has to be gone before commit",
+        );
+    }
+
+    /// The vocabulary is only as good as the check that reads it, so the detector
+    /// is tested against a document that does contain a stray format.
+    #[test]
+    fn the_format_detector_finds_an_invented_format() {
+        let schema = serde_json::json!({
+            "properties": {"age_secs": {"format": "int64", "type": "integer"}},
+        });
+        assert_eq!(unknown_formats(&schema), vec!["int64".to_string()]);
+    }
+
+    /// A button press is the one frame the host writes that is not an answer to
+    /// a request, so its shape is pinned here: `type` and `id`, nothing else.
+    #[test]
+    fn a_mod_action_frame_is_one_line_and_carries_only_its_id() {
+        let frame = ProtocolMessage::ModAction(ModActionFrame {
+            id: "show-details".to_string(),
+        });
+        let line = frame.to_line();
+        assert_eq!(line, "{\"type\":\"mod_action\",\"id\":\"show-details\"}\n");
+        assert_eq!(frame.kind(), "mod_action");
+        assert_eq!(
+            ModActionFrame::parse_line(line.trim_end())
+                .expect("parses back")
+                .id,
+            "show-details"
+        );
+    }
+
+    /// A host that writes the wrong frame gets a typed refusal, not a silent
+    /// drop: an approval answered as a button press must not look like nothing
+    /// arrived.
+    #[test]
+    fn a_mod_action_line_rejects_other_frame_types() {
+        let control = serde_json::to_string(&ProtocolMessage::ControlResponse(
+            ControlResponseFrame::allow("r1", ""),
+        ))
+        .expect("a control response serializes");
+        let error = ModActionFrame::parse_line(&control).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                ControlFrameError::WrongType {
+                    expected: "mod_action",
+                    actual: "control_response"
+                }
+            ),
+            "{error:?}"
+        );
+        assert!(ModActionFrame::parse_line("{ not json").is_err());
+        // No id is not a press.
+        assert!(ModActionFrame::parse_line(r#"{"type":"mod_action"}"#).is_err());
+    }
+
+    #[test]
+    fn an_elicitation_request_roundtrips_with_its_questions() {
+        let frame = ControlRequestFrame::elicitation(
+            "elic_1",
+            vec![ElicitationQuestion {
+                question: "Which database?".into(),
+                header: "db".into(),
+                options: vec![
+                    ElicitationOption {
+                        label: "Postgres".into(),
+                        description: "relational".into(),
+                    },
+                    ElicitationOption {
+                        label: "SQLite".into(),
+                        description: String::new(),
+                    },
+                ],
+                multi_select: false,
+            }],
+        );
+        let line = frame.to_line();
+        let value: Value = serde_json::from_str(line.trim_end()).unwrap();
+        assert_eq!(value["type"], "control_request");
+        assert_eq!(value["request"]["subtype"], "elicitation");
+        assert_eq!(value["request"]["questions"][0]["header"], "db");
+        let decoded = ControlRequestFrame::parse_line(line.trim_end()).unwrap();
+        assert_eq!(decoded, frame);
+        assert!(decoded.as_elicitation().is_some());
+        assert!(decoded.as_can_use_tool().is_none());
+    }
+
+    #[test]
+    fn an_elicitation_response_roundtrips_with_its_answers() {
+        let frame = ControlResponseFrame::elicitation_respond(
+            "elic_1",
+            ElicitationAnswers {
+                answers: vec![ElicitationAnswer {
+                    header: "db".into(),
+                    selected: vec!["Postgres".into()],
+                    other_text: None,
+                }],
+            },
+        );
+        let line = frame.to_line();
+        let decoded = ControlResponseFrame::parse_line(line.trim_end()).unwrap();
+        assert_eq!(decoded, frame);
+        let answers = decoded
+            .elicitation_answers()
+            .expect("respond carries answers");
+        assert_eq!(answers.answers[0].selected, vec!["Postgres".to_string()]);
+        assert!(!decoded.is_elicitation_cancel());
+
+        let cancel = ControlResponseFrame::elicitation_cancel("elic_1");
+        let cancel_line = cancel.to_line();
+        let decoded_cancel = ControlResponseFrame::parse_line(cancel_line.trim_end()).unwrap();
+        assert!(decoded_cancel.is_elicitation_cancel());
+        assert!(decoded_cancel.elicitation_answers().is_none());
+    }
+
+    /// The v1 additive guarantee: a `can_use_tool` request and response serialize
+    /// exactly as they did before elicitation existed.
+    #[test]
+    fn can_use_tool_frames_are_byte_stable() {
+        let request = ControlRequestFrame::can_use_tool(
+            "perm_1",
+            "bash",
+            serde_json::json!({"command": "ls"}),
+            "list files",
+            true,
+        );
+        let request_json: Value = serde_json::from_str(request.to_line().trim_end()).unwrap();
+        assert_eq!(request_json["request"]["subtype"], "can_use_tool");
+        assert_eq!(request_json["request"]["tool_name"], "bash");
+        assert!(request_json["request"].get("elicitation").is_none());
+        assert!(request_json["request"].get("questions").is_none());
+
+        let response = ControlResponseFrame::allow("perm_1", "ok");
+        let response_json: Value = serde_json::from_str(response.to_line().trim_end()).unwrap();
+        assert_eq!(response_json["response"]["response"]["behavior"], "allow");
+        assert!(
+            response_json["response"]["response"]
+                .get("elicitation")
+                .is_none()
+        );
+
+        // The permission reader still rejects an elicitation request.
+        let elic = ControlRequestFrame::elicitation("elic_1", vec![]).to_line();
+        assert!(ControlRequestFrame::parse_can_use_tool_line(elic.trim_end()).is_err());
+    }
+
     #[test]
     fn the_handshake_init_precedes_every_content_frame() {
         let handshake = Handshake {
@@ -1350,6 +1861,8 @@ mod tests {
             .as_object()
             .unwrap()
             .clone(),
+
+            permission_mode: None,
         };
         let mut sink = MessageSink::new(Vec::new()).with_handshake(handshake);
         sink.emit(&assistant_line("s1", "one")).unwrap();
@@ -1382,6 +1895,7 @@ mod tests {
             session_id: String::new(),
             model: None,
             capabilities: Map::new(),
+            permission_mode: None,
         };
         let mut sink = MessageSink::new(Vec::new()).with_handshake(handshake);
         let turn = sink.begin_turn(String::new());
@@ -1401,6 +1915,12 @@ mod tests {
             "an unknown model is absent, not empty"
         );
         assert_eq!(first["capabilities"], Value::Object(Map::new()));
+        // A handshake that was not given a mode says nothing about one, in the same
+        // way it omits an unknown model: absent, not invented.
+        assert!(
+            first.get("permission_mode").is_none(),
+            "an unset mode is absent, not empty: {first}"
+        );
     }
 
     #[test]
@@ -1409,6 +1929,7 @@ mod tests {
             session_id: String::new(),
             model: None,
             capabilities: Map::new(),
+            permission_mode: None,
         };
         let mut sink = MessageSink::new(Vec::new()).with_handshake(handshake);
         sink.note_session("late-id");
@@ -1425,6 +1946,8 @@ mod tests {
             session_id: "a".into(),
             model: None,
             capabilities: Map::new(),
+
+            permission_mode: None,
         });
         after.emit(&assistant_line("a", "one")).unwrap();
         after.note_session("too-late");
@@ -1452,10 +1975,16 @@ mod tests {
             session_id: "s9".into(),
             model: Some("m".into()),
             capabilities: Map::new(),
+            permission_mode: Some("plan".into()),
         };
         let frame = ProtocolMessage::System(SystemFrame::init(&handshake));
         let decoded: ProtocolMessage = serde_json::from_str(frame.to_line().trim_end()).unwrap();
         assert_eq!(decoded, frame);
+        // The mode survives the trip through the wire and back, since a host reads
+        // it off the frame rather than off the Rust type.
+        let value: serde_json::Value =
+            serde_json::from_str(frame.to_line().trim_end()).expect("init is JSON");
+        assert_eq!(value["permission_mode"], "plan");
     }
 
     /// A writer whose buffer a test can inspect, to observe when data arrives.
@@ -1587,12 +2116,13 @@ mod tests {
                 .is_err()
         );
 
-        // Unknown request subtype.
+        // Unknown request subtype: the tagged enum has no such variant, so the
+        // line fails deserialization (still rejected, now at the serde layer).
         assert!(matches!(
             ControlRequestFrame::parse_line(
                 r#"{"type":"control_request","request_id":"r","request":{"subtype":"other","tool_name":"Bash","input":{}}}"#
             ),
-            Err(ControlFrameError::UnexpectedSubtype(_))
+            Err(ControlFrameError::Json(_))
         ));
 
         // A success response with no decision.

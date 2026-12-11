@@ -48,6 +48,76 @@ impl super::ReplLoop {
         self.host.protocol_sink = sink;
     }
 
+    /// Whether a mod runtime that can answer a button press is installed.
+    ///
+    /// The stream-json handshake advertises the `mod_ui` capability from this:
+    /// a host may press a button only if there is a worker behind it to wake.
+    pub(crate) const fn has_mod_ui(&self) -> bool {
+        self.mod_ui.ui_handle.is_some()
+    }
+
+    /// The permission mode this run started in, spelled the way `--permissions`
+    /// takes it.
+    ///
+    /// Read from the engine's live checker rather than recomputed from arguments,
+    /// because the arguments are not the truth: settings, the ancestor walk and
+    /// `--dangerously-skip-permissions` have all been applied by now. A host is
+    /// told what this run will actually do with a tool it would otherwise ask
+    /// about, and `None` (no engine yet) omits the key instead of guessing.
+    pub(crate) fn effective_permission_mode(&self) -> Option<String> {
+        let engine = self.host.session.engine.as_ref()?;
+        let checker = engine.permission_checker();
+        let mode = checker
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mode();
+        Some(mode.to_string())
+    }
+
+    /// Declare the surface mods should see, and whether this loop is interactive.
+    ///
+    /// Set by the orchestrator from `--surface` / `CODAPE_SURFACE` alongside the
+    /// interactive flag, before `apply_cli_config` builds the mod runtime that
+    /// reads them.
+    pub fn with_surface(
+        &mut self,
+        declared: Option<String>,
+        interactive: bool,
+        press_channel: bool,
+    ) {
+        self.surface_claim = declared;
+        self.interactive = interactive;
+        self.press_channel = press_channel;
+    }
+
+    /// The surface a headless run reports to mods.
+    ///
+    /// The id is the host's to claim (it knows whether it is an editor panel or a
+    /// web backend); the capabilities are the run's to derive, because they describe
+    /// what this process can deliver rather than what is watching. `activatable` is
+    /// whether a press has a channel back in — the stream-json control line — and a
+    /// headless run never reports a mouse or a picture, since it draws neither.
+    pub(crate) fn headless_surface(
+        declared: Option<&str>,
+        activatable: bool,
+    ) -> codape_core::surface::SurfaceDescriptor {
+        let id = declared.unwrap_or(codape_core::surface::SurfaceId::TERMINAL);
+        codape_core::surface::SurfaceDescriptor::new(
+            id,
+            codape_core::surface::SurfaceCapabilities::headless(activatable),
+        )
+        .unwrap_or_else(|error| {
+            // `--surface` validates at parse time, so reaching here means an
+            // internal caller passed a bad id. Falling back keeps a mis-declared
+            // surface a rendering question rather than a crash.
+            tracing::warn!(%error, "invalid surface id; reporting the terminal");
+            codape_core::surface::SurfaceDescriptor {
+                id: codape_core::surface::SurfaceId::terminal(),
+                capabilities: codape_core::surface::SurfaceCapabilities::headless(activatable),
+            }
+        })
+    }
+
     pub const fn with_headless_permission_control(&mut self, enabled: bool) {
         self.host.permissions.headless_control = enabled;
     }
@@ -116,8 +186,45 @@ impl super::ReplLoop {
         self.host.options.verify_on_finish = verify;
     }
 
+    /// Opt in to treating a hedged deliverable as unfinished (--require-values).
+    pub const fn with_require_values(&mut self, require: bool) {
+        self.host.options.require_values = require;
+    }
+
     pub const fn with_verbose_tool_input(&mut self, verbose: bool) {
         self.host.options.verbose_tool_input = verbose;
+    }
+
+    /// The required deliverables that exist but answer with a placeholder.
+    ///
+    /// Reported in the same shape as [`missing_required_artifacts`](Self::missing_required_artifacts)
+    /// so one nudge can name both kinds of gap, and empty unless `--require-values`
+    /// asked for the check.
+    pub fn hedged_required_artifacts(&self) -> Vec<String> {
+        if !self.host.options.require_values {
+            return Vec::new();
+        }
+        codape_session::artifacts::hedged_values(&self.host.options.require_artifacts)
+            .into_iter()
+            .map(|hit| {
+                format!(
+                    "{} ({} reads {:?})",
+                    hit.path.display(),
+                    hit.location,
+                    hit.value
+                )
+            })
+            .collect()
+    }
+
+    /// Every required deliverable that is not yet an answer: absent, empty, or
+    /// hedged. The headless checkpoints ask this one question, so the two categories
+    /// cannot drift apart into two guards with two rules.
+    pub fn unfinished_required_artifacts(&self) -> (Vec<String>, Vec<String>) {
+        (
+            self.missing_required_artifacts(),
+            self.hedged_required_artifacts(),
+        )
     }
 
     pub fn missing_required_artifacts(&self) -> Vec<String> {
@@ -849,10 +956,31 @@ impl super::ReplLoop {
                         // makes its id and capabilities reach mods through
                         // `e.surface` / `e.surfaceCapabilities`.
                         let mut surfaces = codape_core::surface::SurfaceRegistry::new();
-                        if let Err(error) =
-                            surfaces.register(Arc::new(codape_ui::surface::TerminalSurface::new()))
-                        {
-                            tracing::warn!(%error, "could not register the terminal surface");
+                        // An interactive loop is the terminal: it draws, it has a
+                        // pointer, and a `--surface` claim would only mislead. A
+                        // headless run draws nothing, so it reports the identity the
+                        // host declared with the capabilities the channel actually
+                        // has — mods branch on `e.surface` and `mouse`, and telling
+                        // them a terminal was clicking buttons nothing could click
+                        // was the old lie.
+                        let surface: Arc<dyn codape_core::surface::UiSurface + Send + Sync> =
+                            if self.interactive {
+                                if self.surface_claim.is_some() {
+                                    tracing::debug!(
+                                        "--surface is for headless runs; the interactive loop is the terminal"
+                                    );
+                                }
+                                Arc::new(codape_ui::surface::TerminalSurface::new())
+                            } else {
+                                Arc::new(codape_ui::surface::TextSurface::new(
+                                    Self::headless_surface(
+                                        self.surface_claim.as_deref(),
+                                        self.press_channel,
+                                    ),
+                                ))
+                            };
+                        if let Err(error) = surfaces.register(surface) {
+                            tracing::warn!(%error, "could not register the session surface");
                         }
                         let mod_session = codape_mods::ModSession {
                             cwd: session_cwd.to_string_lossy().to_string(),
