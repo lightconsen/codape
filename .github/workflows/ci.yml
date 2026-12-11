@@ -8,14 +8,17 @@ on:
       - '**/*.md'
       - 'LICENSE'
       - 'NOTICE'
-  # Deliberately no `paths-ignore` here. The `main` ruleset requires these
-  # checks before a merge, and a required check that is never reported does not
-  # count as passing — it sits "Expected" forever. A workflow skipped by a path
-  # filter does not report anything, so a documentation-only pull request would
-  # be unmergeable. Running the matrix for a docs change costs a few minutes of
-  # free minutes; a branch that good changes cannot merge into costs more.
-  # `push` keeps the filter: after such a pull request merges, the same commit
-  # does not need to be tested again.
+  # Deliberately no `paths-ignore` here. A workflow skipped by a path filter
+  # does not report anything, and a required check that is never reported sits
+  # "Expected" forever — the whole CI would vanish from the PR page rather than
+  # turn green. The scoping lives in `detect-docs-scope` instead: a
+  # documentation-only pull request still gets every job *reported*, but the
+  # heavy ones end as `skipped` (job-level `if` does report; a filtered
+  # workflow does not), and the two jobs that do run for a docs change are
+  # `Detect docs scope` and `Markdown links` — the second being the check this
+  # repository never had, which is why a fabricated anchor in a doc once passed
+  # a full matrix. `push` keeps the filter: after such a pull request merges,
+  # the same commit does not need to be tested again.
   pull_request:
     branches: [main]
   schedule:
@@ -69,7 +72,64 @@ env:
   CARGO_INCREMENTAL: 0
 
 jobs:
+  # Every job below that a pull request is for carries, right after its `name:`
+  # sibling:
+  #
+  #     needs: detect-docs-scope
+  #     if: needs.detect-docs-scope.outputs.docs_only != 'true'
+  #
+  # spelled out rather than folded into a YAML anchor, because the Actions
+  # parser rejects merge keys (`<<`) — actionlint catches it, plain PyYAML does
+  # not. The nightly pair, the live-provider family and `Build` are exempt:
+  # their own conditions already confine them to events outside this gate.
+
+  detect-docs-scope:
+    name: Detect docs scope
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      docs_only: ${{ steps.classify.outputs.docs_only }}
+      docs_changed: ${{ steps.classify.outputs.docs_changed }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Classify the changed paths
+        id: classify
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE" ]; then
+            # push, schedule, dispatch: never scope. The main run is the safety
+            # net, and its cost is one this workflow already decided to pay.
+            printf 'docs_only=false\ndocs_changed=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if ! git fetch --no-tags --depth=1 origin "$BASE"; then
+            # Fail toward full CI: a base this run cannot read is not proof
+            # that nothing behavioural changed.
+            printf 'docs_only=false\ndocs_changed=true\n' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          git diff -z --name-only "$BASE" HEAD > /tmp/changed.z
+          python3 -I scripts/docs_ci_scope.py classify --names /tmp/changed.z --nul >> "$GITHUB_OUTPUT"
+
+  # The check a docs change actually needs, and cheap enough to run everywhere:
+  # every relative link and anchor in `docs/` and the READMEs must resolve.
+  # Nothing before this job could catch a heading link invented to look real.
+  markdown-links:
+    name: Markdown links
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Exercise the scoper and the checker on synthetic fixtures
+        run: python3 -I scripts/docs_ci_scope.py selftest
+      - name: Check every relative link and anchor in the docs tree
+        run: python3 -I scripts/docs_ci_scope.py check-links docs README.md CONTRIBUTING.md
+
   fmt:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Format
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -84,6 +144,8 @@ jobs:
   # that quietly answers a different prompt makes every test using it pass for
   # the wrong reason.
   cassettes:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Cassette metadata
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -97,6 +159,8 @@ jobs:
   # months and nobody noticed: the only way to run it was a benchmark. This
   # checks the parsing half — synthetic transcripts, no Docker, no key.
   benchmark-reporting:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Benchmark reporting
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -106,6 +170,8 @@ jobs:
         run: python3 -I scripts/external-benchmarks/check_reporting.py
 
   benchmark-harbor-runner:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Benchmark Harbor runner
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -125,6 +191,8 @@ jobs:
   # x86_64 host, so its own preflight passes) and drives both scripts through
   # a stand-in `curl`. Nothing is installed and nothing is pulled.
   benchmark-host-scripts:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Benchmark host scripts
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -141,6 +209,8 @@ jobs:
             scripts/external-benchmarks/terminal-bench/measure-host-speed.sh
 
   benchmark-sweep-analysis:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Benchmark sweep analysis
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -158,6 +228,8 @@ jobs:
         run: python3 -I scripts/external-benchmarks/check_sweep_analysis.py
 
   benchmark-fixtures:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Benchmark fixtures
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -172,6 +244,8 @@ jobs:
         run: python3 -I scripts/external-benchmarks/fixture_patches.py self-test
 
   benchmark-harbor-agent:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Benchmark Harbor adapter
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -196,6 +270,8 @@ jobs:
         run: python3 -I scripts/external-benchmarks/check_harbor_agent.py
 
   unsafe-allowlist:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Unsafe allowlist
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -215,6 +291,8 @@ jobs:
   # in `codape_core::text_utils`; this keeps new code from slicing at constant
   # byte offsets again.
   byte-slices:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Byte-slice allowlist
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -229,6 +307,8 @@ jobs:
   # repository config says (diff.external, core.hooksPath) — the injection
   # surface P1-10 closed.
   git-spawns:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Git-spawn allowlist
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -246,6 +326,8 @@ jobs:
   # regenerated diff — removing or retyping a field a tolerant reader cannot
   # skip is a protocol version bump, not a v1 edit.
   protocol-schema:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Protocol schema
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -270,6 +352,8 @@ jobs:
   # rather than skipping). Node runs the TypeScript directly, so there is no
   # build step to cache here — only the generated types and the type check.
   sdk-typescript:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: SDK (TypeScript)
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -309,6 +393,8 @@ jobs:
   # same script the TypeScript job uses, which is what keeps the two SDKs from
   # describing the wire differently.
   sdk-python:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: SDK (Python)
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -346,6 +432,8 @@ jobs:
   # "nothing to retry". The filter lives in `scripts/retry-filter.jq` so this check
   # can drive it with a table of job lists.
   retry-filter:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Retry filter
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -359,6 +447,8 @@ jobs:
   # entry points and the two signal handlers may exit, and their sites are
   # listed with the reason.
   process-exit:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Process-exit allowlist
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -368,6 +458,8 @@ jobs:
         run: python3 scripts/check-process-exit.py
 
   site-version:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Site version
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -381,6 +473,8 @@ jobs:
         run: python3 -I scripts/check-site-version.py
 
   clippy:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Clippy
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -411,6 +505,8 @@ jobs:
   # promise is about compiling, and the point is to fail on a dependency or
   # language feature that crept past the floor.
   msrv:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: MSRV (1.97)
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -428,6 +524,8 @@ jobs:
         run: cargo check --workspace --locked
 
   test:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Test
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -505,6 +603,8 @@ jobs:
   # would run them only incidentally. A doc example that stops compiling is a
   # broken promise to every reader of the API docs, so it gets its own step.
   doctests:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Doctests
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -523,6 +623,8 @@ jobs:
   # Linux or Windows job ever compiles it. Without this job those tests never
   # run anywhere.
   test-macos:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Test (macOS plist carrier)
     runs-on: macos-latest
     timeout-minutes: 30
@@ -551,6 +653,8 @@ jobs:
   # exactly that. This job type-checks the workspace for musl on every push so
   # the release does not have to be the first place it is compiled.
   cross-check-musl:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Cross-check (musl)
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -577,6 +681,8 @@ jobs:
   # identity file and the remote `mkdir`/`which`. The job starts a throwaway
   # sshd on a high port and points the test at it.
   ssh-integration:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: SSH spawn (real sshd)
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -638,6 +744,8 @@ jobs:
   # Unix jobs never compile the `cfg(target_os = "windows")` paths; a break in
   # them would otherwise only appear in the (advisory) runtime job.
   cross-check-windows:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Cross-check (Windows)
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -678,6 +786,8 @@ jobs:
   # `--no-fail-fast` runs every remaining test binary in an invocation, and
   # `if: always()` keeps a failing crate from hiding the crates after it.
   test-windows:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Test (Windows runtime)
     runs-on: windows-latest
     timeout-minutes: 45
@@ -778,6 +888,8 @@ jobs:
   # comment is posted only for pull requests from this repository: a fork's
   # pull request has a read-only token.
   coverage:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Coverage
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -885,6 +997,8 @@ jobs:
             }
 
   code-agent-benchmark:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Code Agent Benchmark
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -898,6 +1012,8 @@ jobs:
       - run: scripts/test-code-agent-benchmark.sh mock
 
   evals:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Eval Harness
     runs-on: ubuntu-latest
     timeout-minutes: 60
@@ -1076,6 +1192,8 @@ jobs:
           if-no-files-found: warn
 
   doc:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Docs
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1092,6 +1210,8 @@ jobs:
           RUSTDOCFLAGS: -D warnings
 
   audit:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: Security Audit
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1105,6 +1225,8 @@ jobs:
       - run: cargo audit
 
   deny:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
     name: License & Dependencies
     runs-on: ubuntu-latest
     timeout-minutes: 15
