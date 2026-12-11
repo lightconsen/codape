@@ -41,7 +41,7 @@ async-stream = "0.3"
 # JavaScript engines — `boa_engine` for in-process workflow scripts and
 # `rquickjs` for extension hooks (it exposes heap, stack and interrupt limits).
 boa_engine = "0.22"
-rquickjs = "0.14"
+rquickjs = "0.15"
 
 # Serialization
 serde = { version = "1", features = ["derive"] }
