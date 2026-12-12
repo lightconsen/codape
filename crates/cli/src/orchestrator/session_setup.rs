@@ -586,6 +586,10 @@ impl StartupOrchestrator {
         // headless sessions, so the headless path must not retry again: doing
         // so would send the same failure to the same fallback a second time.
         let result = repl.run_headless(&final_prompt).await?;
+        // The run is genuinely over — every frame written, every teardown
+        // await resolved. Stand down the exit watchdog; the ordinary return
+        // path owns the process from here.
+        crate::repl::headless::approve_process_exit();
 
         if streaming_protocol {
             return Ok(());
