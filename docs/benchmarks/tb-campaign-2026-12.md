@@ -704,9 +704,48 @@ Job `2026-12-11__18-56-03` (same binary as batch A): `freecad-platform-drawing`
 `unmeasured` are now graded runs, confirming the janitor diagnosis: without
 the mid-pull prune, the environments build fine. But all three land *below* their
 November figures (1/3, 14/21, 6/8) measured on a machine with double the cores.
-One trial per cell cannot separate regression from host size and sampling —
-a second sample of each is running as this section is written; its verdict
-appends below when scored.
+One trial per cell cannot separate regression from host size and sampling.
+**The second sample (`2026-12-12__04-27-40`, kiwano gateway) settles it:**
+
+| task | retry | second sample | November | verdict |
+|---|---|---|---|---|
+| `freecad-platform-drawing` | 0/3 | **3/3 (reward 1.0)** | 1/3 | swing, not regression |
+| `heat-pump-warranty` | 1/21 | **17/21** | 14/21 | the 1/21 was the outlier |
+| `retro-console-soc` | 0/8 | **5/8** | 6/8 | same shape, one short |
+
+Two trials of freecad landing on opposite sides of pass/fail is the clearest
+possible demonstration of the rule this campaign kept restating: **on this host,
+one graded trial is a sample, not a result**. None of the three is a regression;
+all move to the model-level sampling column with their spreads recorded.
+
+### The exit-path block, caught live and exorcised by its own signal handler
+
+`retro-console-soc`'s second sample also produced the campaign's first
+**observation of the headless teardown hanging** — and a clean method to
+disarm it. The `result` frame (an `error_during_execution` one) was written at
+T+4h49m; the process then sat for 25 more minutes (of a 6 h 16 m container
+lifetime) in `futex_wait`, its two `notify-rs` inotify threads still parked in
+`ep_poll`, with no hooks configured and no live child processes. `SIGTERM`
+then ended it instantly: the global handler (not the turn guard — the turn had
+already closed) exits without touching the stream, the harness recorded its
+exit file, and **the verifier graded the trial normally** (5/8). The sequence
+proves three things at once:
+
+1. The block is in the post-`result` teardown awaits — by elimination it is
+   `HeadlessHookWatcher::stop()` joining a task whose `rx` never sees channel
+   close (the `notify` backend threads outliving the watcher's drop; exactly
+   why they survive is unproven: the container's hardened procfs refused
+   `syscall`/`strace`, so the trace stops at `wchan`).
+2. The signal path is healthy — the process-exit allowlist's premise ("only
+   here is the sink in hand") held under duress.
+3. **The rescue is safe**: after `result`, nothing downstream needs the
+   process alive except the wall clock it is burning.
+
+Fix direction recorded (not yet built — the PR will cite this): every await on
+the headless exit tail gets a bound, and `HeadlessHookWatcher::stop()`
+`timeout`s its join and aborts, because joining a file-change notifier's task
+is courtesy, not a contract. Until then, an operator's tool for a stuck
+headless run is exactly what was used here: one `SIGTERM`, no double frame.
 
 ### photonic's recheck died on the wallet, not the engine — recorded so the score is not misread
 
