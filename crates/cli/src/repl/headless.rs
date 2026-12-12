@@ -12,6 +12,80 @@ use codape_core::engine::TerminalReason;
 use codape_core::types::{Message, MessageContent};
 
 use super::ReplLoop;
+// ── exit watchdog ────────────────────────────────────────────────────────
+//
+// The campaign caught this class twice in one day, both on binaries that
+// already bounded the teardown joins they knew about: a headless run wrote
+// its `result` frame in full (`success`, 237 turns on `legacy-utility-triage`;
+// `error_during_execution` on `retro-console-soc`), and the process then
+// simply never returned — parked inside `main`'s future with every runtime
+// thread idle, and in the second case *ignoring SIGTERM* as well. Once the
+// answer is on the stream, nothing the runtime is still doing has a claim on
+// the process; the harness's wall clock is what pays for every minute of it.
+//
+// The watchdog is a plain thread, not a task: the failure it guards is a
+// wedged runtime, and a task would die with it. It re-arms on every emitted
+// `result` frame (the last one wins) and stands down the moment the run
+// genuinely finishes.
+
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+/// How long the process may take, after the last headless `result` frame,
+/// to exit on its own merits. Teardown that needs longer is the bug this
+/// exists for; the incidents had not exited after thirty *minutes*.
+pub const EXIT_WATCHDOG_GRACE: Duration = Duration::from_secs(30);
+
+static RESULT_DEADLINE_MS: AtomicU64 = AtomicU64::new(0);
+static EXIT_APPROVED: AtomicBool = AtomicBool::new(false);
+static WATCHDOG_ARMED: std::sync::Once = std::sync::Once::new();
+
+fn wall_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .try_into()
+        .unwrap_or(u64::MAX)
+}
+
+/// The watchdog's whole decision, pure so it is testable without being
+/// allowed to kill the test runner.
+#[must_use]
+pub const fn watchdog_should_fire(deadline_ms: u64, approved: bool, now_ms: u64) -> bool {
+    deadline_ms != 0 && !approved && now_ms >= deadline_ms
+}
+
+/// Arm (once) and re-deadline the watchdog after a headless `result` frame.
+pub fn arm_exit_watchdog(grace: Duration) {
+    let millis = u64::try_from(grace.as_millis()).unwrap_or(u64::MAX);
+    RESULT_DEADLINE_MS.store(wall_ms().saturating_add(millis), Ordering::SeqCst);
+    WATCHDOG_ARMED.call_once(|| {
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(Duration::from_secs(1));
+                if EXIT_APPROVED.load(Ordering::SeqCst) {
+                    break;
+                }
+                if watchdog_should_fire(RESULT_DEADLINE_MS.load(Ordering::SeqCst), false, wall_ms())
+                {
+                    eprintln!(
+                        "[codape] exit watchdog: a result frame was written but the process \
+                     did not exit within its grace; forcing exit"
+                    );
+                    std::process::exit(0);
+                }
+            }
+        });
+    });
+}
+
+/// Stand the watchdog down: the run finished and the process is on its way
+/// out by itself.
+pub fn approve_process_exit() {
+    EXIT_APPROVED.store(true, Ordering::SeqCst);
+}
+
 impl super::ReplLoop {
     /// Run one prompt with no UI: the answer (or protocol stream) on stdout,
     /// Run a single query in non-interactive (headless) mode.
@@ -1220,5 +1294,27 @@ mod reminder_tests {
             text.contains("missing: /a") && text.contains("/b"),
             "{text}"
         );
+    }
+}
+
+#[cfg(test)]
+mod watchdog_tests {
+    use super::watchdog_should_fire;
+
+    #[test]
+    fn unarmed_watchdog_never_fires() {
+        assert!(!watchdog_should_fire(0, false, u64::MAX));
+    }
+
+    #[test]
+    fn approval_stands_it_down_at_any_time() {
+        assert!(!watchdog_should_fire(1_000, true, 9_999_999));
+    }
+
+    #[test]
+    fn it_fires_only_once_the_grace_is_spent() {
+        assert!(!watchdog_should_fire(2_000, false, 1_999));
+        assert!(watchdog_should_fire(2_000, false, 2_000));
+        assert!(watchdog_should_fire(2_000, false, 2_001));
     }
 }

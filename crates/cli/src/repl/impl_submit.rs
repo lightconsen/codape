@@ -706,6 +706,12 @@ impl ReplLoop {
             if let Err(error) = turn.emit_turn_complete(frame) {
                 tracing::warn!("could not close the protocol turn: {error}");
             }
+            // The answer is on the stream. Everything after this point —
+            // teardown, persist, telemetry, the whole return path — is
+            // bookkeeping, and bookkeeping does not get to hold the process
+            // open past its grace. Re-armed per frame, so the continuation
+            // loop's *last* result sets the deadline.
+            super::headless::arm_exit_watchdog(super::headless::EXIT_WATCHDOG_GRACE);
             self.host.protocol_sink = Some(sink);
         }
 
