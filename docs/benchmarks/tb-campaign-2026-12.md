@@ -812,6 +812,53 @@ model name unchanged.
   is now firmly in the *model-level* column with a concrete target (route
   total-length to threshold), not in the harness column.
 
+## Track-1 Tier B: the eight 2-CPU/8-GB tasks, first run on the current engine (2026-12-12/13)
+
+Job `2026-12-12__13-01-19` — 8 trials, **Mean 0.250, 2 solved**, kiwano gateway
+(plan billing: the cost column from here on is token counts; USD figures are
+nominal), binary `0.3.0`, the last four trials carrying #224's exit watchdog.
+November's v0.2.2 column comes from the 4-vCPU sweep table; the read again
+treats each cell as one sample, not a result.
+
+| task | Dec Tier B | Nov v0.2.2 | read |
+|---|---|---|---|
+| `telecom-entity-resolution` | **1.0 (10/10)** | — never run here | solved |
+| `hof-topology-interpenetration` | **1.0 (38/38)** | — | solved; first full trial on the watchdog binary, clean exit |
+| `intrastat-meldung` | 0 (44/47) | — | the campaign's biggest near-miss suite: 3 of 47 |
+| `cad-model` | 0 (6p/2f) | — | near-committed-wrong |
+| `layout-config-recreation` | 0 (1p/1f) | exception/unmeasured in Nov | render-parity miss on a task November never finished |
+| `legacy-utility-triage` | 0 (18p/2f) | — | a **`success` 237-turn run** that then wedged its own exit (see below) |
+| `sglang-qwen-burst` | 0 (3p/10f), cut | — | **host-limit deferral**: model weights ate ~10 G of disk in 13 minutes; the trial was SIGTERM-rescued and the cut-sample graded; this host cannot host it, full stop |
+| `vba-userform-port` | exception | — | `AgentTimeoutError`; its verifier record is the contradictory `1p/0f, reward 0` — an unfinished grading row, to be re-sampled, not scored |
+
+### What the tier proved about the three fixes now in main
+
+1. **#220 (receipt collapse)**: zero polling pathologies across all eight traces —
+   the sound-change shape has not reappeared under the new binary either, so the
+   live-fire confirmation stays **uncollected** (unit-tested only, honestly held).
+2. **#223 + #224 (bounded teardowns + watchdog)**: `legacy-utility-triage` is the
+   counterexample that forced the escalation — a clean `success` result fully on
+   the stream, then 30+ parked minutes, **SIGTERM ignored**, and gdb showing the
+   main future still inside `block_on` with every runtime thread idle and both
+   notify loops alive. The await that hangs sits *upstream* of every site #223
+   bounded, which is precisely why #224 moved the guarantee from per-await
+   timeouts to a deadline the wedged runtime cannot hold. hof, intrastat and cad
+   (watchdog binaries where copied) closed without a stall event.
+3. **The sampling rule holds again**: Tier B's near-miss density (44/47, 18/20,
+   6/8…) mirrors A2's — this model on this suite misses by tolerance, not by
+   delivery, and only `legacy` failed *because of the engine's own teardown*,
+   now class-fixed.
+
+### Ops notes from the tier
+
+- Disk: the sglang weight download and the six-container intrastat stack twice
+  pushed free space under 7 G; both interventions were the guarded recipe
+  (verify containerd `ingest/` empty **as root**, then delete finished-task
+  images by ID) — 2.8–5.5 G returned each time, no pull was ever disturbed.
+- harbor executed in its own order, not the task file's (telecom first, sglang
+  third); harmless, but the ledger records it because reproduction depends on
+  more than the file.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
