@@ -575,21 +575,54 @@ pub async fn fire_file_changed_batch(
     }
 }
 
+/// Grace period granted to a teardown join before the joiner gives up on it.
+///
+/// A headless process that has already written its `result` frame owes the
+/// harness a *bounded* exit, not a perfect one. Joining a notification or
+/// monitor task is courtesy: the retro-console-soc trial of 2026-12-12 showed
+/// an unbounded join outliving its own deadline by hours — a `notify` backend
+/// thread keeping a channel (and therefore the join) alive long after the
+/// watcher was dropped — while the finished run burned container wall clock
+/// with nothing left to do.
+pub const TEARDOWN_JOIN_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
+/// Wait up to [`TEARDOWN_JOIN_GRACE`] for a teardown task, then take it over.
+///
+/// Returns whether the task ended within its grace. `abort()` is called on
+/// expiry for the tasks it can still reach; for the shapes it cannot (a
+/// blocking task ignores cancellation entirely) the bounded wait is what
+/// actually protects the caller, which is the whole point of joining with a
+/// grace instead of joining.
+pub async fn join_with_grace(tag: &str, task: &mut tokio::task::JoinHandle<()>) -> bool {
+    // `&mut *`: reborrow, so the handle survives an expired timeout and can
+    // still be aborted below (owning it would let `timeout` consume it).
+    match tokio::time::timeout(TEARDOWN_JOIN_GRACE, &mut *task).await {
+        Ok(_) => true,
+        Err(_elapsed) => {
+            tracing::warn!(task = %tag, "teardown task outlived its grace; leaving it to runtime shutdown");
+            task.abort();
+            false
+        }
+    }
+}
+
 /// Keeps a headless run's watcher and firing task alive, then joins both.
 #[cfg(feature = "hot-reload")]
 #[derive(Debug)]
 pub struct HeadlessHookWatcher {
-    /// Dropping the watcher closes the channel, which ends the task.
+    /// Dropping the watcher closes the channel, which ends the task — when
+    /// the notify backend honors the drop. [`stop`](Self::stop) does not
+    /// bet the run's deadline on that; see `TEARDOWN_JOIN_GRACE`.
     pub watcher: Option<HookFileWatcher>,
     pub task: tokio::task::JoinHandle<()>,
 }
 
 #[cfg(feature = "hot-reload")]
 impl HeadlessHookWatcher {
-    /// Stop watching and wait for the firing task to finish.
+    /// Stop watching, then wait for the firing task *within a grace*.
     pub async fn stop(mut self) {
         self.watcher.take();
-        let _ = self.task.await;
+        join_with_grace("file-changed-hook", &mut self.task).await;
     }
 }
 
@@ -799,5 +832,54 @@ impl TranscriptSink {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The retro-console-soc shape: a teardown task that ignores `abort()`
+    /// (blocking work cannot be cancelled) must still not hold the joiner.
+    #[tokio::test]
+    async fn join_with_grace_frees_the_joiner_of_a_stubborn_task() {
+        let mut task =
+            tokio::task::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(3)));
+        let started = std::time::Instant::now();
+        let ended = join_with_grace("stubborn", &mut task).await;
+        assert!(
+            !ended,
+            "a blocking task outlives the grace, by construction"
+        );
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "the grace bounds the wait, not the task"
+        );
+    }
+
+    #[tokio::test]
+    async fn join_with_grace_reports_a_task_that_ends_in_time() {
+        let mut task = tokio::spawn(async {});
+        assert!(join_with_grace("quick", &mut task).await);
+    }
+
+    /// `stop()` used to await the firing task unconditionally: a `notify`
+    /// backend thread that outlives the watcher's drop kept the channel — and
+    /// the join — alive long after the run had written its `result`.
+    #[cfg(feature = "hot-reload")]
+    #[tokio::test]
+    async fn watcher_stop_does_not_wait_on_a_stranded_notifier_task() {
+        let task =
+            tokio::task::spawn_blocking(|| std::thread::sleep(std::time::Duration::from_secs(3)));
+        let watcher = HeadlessHookWatcher {
+            watcher: None,
+            task,
+        };
+        let started = std::time::Instant::now();
+        watcher.stop().await;
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(5),
+            "stop() is bounded even when the task ignores cancellation"
+        );
     }
 }

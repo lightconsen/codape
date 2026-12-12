@@ -519,16 +519,31 @@ impl PluginMonitorSupervisor {
             #[cfg(target_os = "macos")]
             monitor.tracker.abort();
         }
-        for monitor in monitors {
-            match monitor.task.await {
-                Ok(()) => {}
-                Err(error) if error.is_cancelled() => {}
-                Err(error) => {
+        for mut monitor in monitors {
+            // Same grace as every other teardown join: the abort above
+            // reaches tasks parked at await points, but a monitor wedged
+            // anywhere else must not hold the session's close indefinitely.
+            let within_grace = tokio::time::timeout(
+                crate::session_lifecycle::TEARDOWN_JOIN_GRACE,
+                &mut monitor.task,
+            )
+            .await;
+            match within_grace {
+                Ok(Ok(())) => {}
+                Ok(Err(error)) if error.is_cancelled() => {}
+                Ok(Err(error)) => {
                     tracing::warn!(
                         monitor = %monitor.name,
                         %error,
                         "plugin monitor task failed"
                     );
+                }
+                Err(_elapsed) => {
+                    tracing::warn!(
+                        monitor = %monitor.name,
+                        "plugin monitor task outlived its stop grace; leaving it to runtime shutdown"
+                    );
+                    monitor.task.abort();
                 }
             }
         }
