@@ -780,7 +780,17 @@ impl ReplLoop {
     /// than left to whether the caller still holds the [`ReplLoop`].
     pub async fn stop_artifact_serving(&mut self) {
         if let Some(server) = self.host.artifacts.server.take() {
-            server.shutdown().await;
+            // Graceful shutdown drains open connections — which a keep-alive
+            // client can stretch past any deadline the run itself honors.
+            // Same teardown rule as every other post-`result` await: bound it,
+            // and let runtime shutdown take the server if it overruns.
+            let grace = codape_session::session_lifecycle::TEARDOWN_JOIN_GRACE;
+            if tokio::time::timeout(grace, server.shutdown())
+                .await
+                .is_err()
+            {
+                tracing::warn!("artifact server outlived its shutdown grace");
+            }
         }
     }
 
