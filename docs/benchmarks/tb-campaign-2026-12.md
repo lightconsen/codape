@@ -618,9 +618,21 @@ The codape arm persisted no per-step usage or stop_reason (every
 `/installed-agent/codape-stream.jsonl` — which every codape trial's own command
 writes — never made it into the collected artifacts. That is *why* four runs could not answer the photonic budget
 question and the Claude pair arm's accidental raw frames carried the verdict.
-Candidate improvement: collect the stream file into the trial artifacts and
-record usage/stop_reason per trajectory step, so budget/cap attribution
-never again depends on which agent happened to keep receipts.
+**Implemented.** The receipts adapter now collects the stream file into the trial
+(`codape-stream.jsonl`, written even when the trajectory parse fails) and
+`build_trajectory` fills `Step.metrics`/`extra.stop_reason` from assistant frames.
+The first field run of that adapter then caught the remaining half of the gap on
+the *emitting* side: Codape's assistant frames carried no per-message usage at all
+(`message_delta` never appeared in the stream — the #226 consumer was built for a
+producer that did not exist yet). Fixed on the protocol side: each provider
+message now ends with a content-less assistant stats frame carrying the API's own
+`usage`/`stop_reason` (additive to v1 — `MessageBody.extra` is flattened in the
+committed schema, so no schema or SDK change), emitted between the message's
+deltas and its tool results so a transcript writer can key it on. Finding, by the
+way, that the scripted provider had been *mislabelling* tool_use messages as
+`end_turn` was a gift of the end-to-end test for this — the fixture lied, the
+assertion caught it. Budget attribution no longer depends on which agent
+happened to keep receipts.
 
 ## Track-1 batch A: the eleven never-rerun tasks, on the current engine (2026-12-11)
 

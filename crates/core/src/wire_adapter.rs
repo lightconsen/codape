@@ -36,7 +36,12 @@ pub fn engine_event_to_wire(event: &EngineEvent) -> Option<WireEvent> {
         // The summary is a local display hint (see above) and a history
         // replacement belongs to the session owner's transcript writer;
         // neither needs a wire frame.
-        EngineEvent::ToolUseSummary { .. } | EngineEvent::HistoryRewritten { .. } => return None,
+        // The per-message ledger rides the *stream* protocol, where budget
+        // analysis reads it; the dormant wire half carries no stats frame and
+        // stays that way by decision, not by omission.
+        EngineEvent::ToolUseSummary { .. }
+        | EngineEvent::HistoryRewritten { .. }
+        | EngineEvent::MessageStats { .. } => return None,
         // Mod UI is part of the surface contract: an out-of-process surface
         // (IDE, web, chat) renders the same tree the terminal does.
         EngineEvent::ModUi(elements) => WireEvent::ModUi {

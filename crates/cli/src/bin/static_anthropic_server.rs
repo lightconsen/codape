@@ -893,7 +893,7 @@ fn build_tool_response(prompt: &str) -> String {
 
     sse.push_str(
         "event: message_delta\n\
-         data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":20}}\n\n\
+         data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":{\"input_tokens\":10,\"output_tokens\":20}}\n\n\
          event: message_stop\n\
          data: {\"type\":\"message_stop\"}\n\n",
     );
@@ -933,7 +933,7 @@ fn build_loop_tool_response() -> String {
          event: content_block_stop\n\
          data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
          event: message_delta\n\
-         data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"input_tokens\":10,\"output_tokens\":20}}}}\n\n\
+         data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}},\"usage\":{{\"input_tokens\":10,\"output_tokens\":20}}}}\n\n\
          event: message_stop\n\
          data: {{\"type\":\"message_stop\"}}\n\n"
     )
@@ -953,7 +953,7 @@ fn build_sequence_tool_response(turn_number: usize) -> String {
          event: content_block_stop\n\
          data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
          event: message_delta\n\
-         data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"input_tokens\":10,\"output_tokens\":20}}}}\n\n\
+         data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"tool_use\"}},\"usage\":{{\"input_tokens\":10,\"output_tokens\":20}}}}\n\n\
          event: message_stop\n\
          data: {{\"type\":\"message_stop\"}}\n\n"
     )

@@ -183,6 +183,7 @@ use super::{
     UNAVAILABLE_RETRY_CEILING, UsageSummary, hook_events,
 };
 use crate::api_client::ApiResponse;
+use crate::types::EngineEvent;
 use crate::types::{ThinkingBlock, ToolCall, ToolResult};
 
 impl QueryEngine {
@@ -341,6 +342,12 @@ impl QueryEngine {
 
         // Record budget and cost
         turn.budget.record_tokens(&answer.usage);
+        // The per-message ledger rides the stream: see
+        // [`EngineEvent::MessageStats`](crate::types::EngineEvent::MessageStats).
+        let _ = self.event_tx.send(EngineEvent::MessageStats {
+            usage: answer.usage,
+            stop_reason: answer.stop_reason.clone(),
+        });
         self.cost_tracker.record_usage(&answer.usage, &self.model);
         self.last_usage = Some(answer.usage);
 
@@ -376,6 +383,10 @@ impl QueryEngine {
                     .request_turn_answer(streaming, turn, options, turn_number)
                     .await?;
                 turn.budget.record_tokens(&answer.usage);
+                let _ = self.event_tx.send(EngineEvent::MessageStats {
+                    usage: answer.usage,
+                    stop_reason: answer.stop_reason.clone(),
+                });
                 self.cost_tracker.record_usage(&answer.usage, &self.model);
                 self.last_usage = Some(answer.usage);
                 // The retried answer is validated like the first one: it is
@@ -451,6 +462,12 @@ impl QueryEngine {
                 .await?;
             turn.last_stop_reason = Some(answer.stop_reason.clone());
             turn.budget.record_tokens(&answer.usage);
+            // The per-message ledger rides the stream: see
+            // [`EngineEvent::MessageStats`](crate::types::EngineEvent::MessageStats).
+            let _ = self.event_tx.send(EngineEvent::MessageStats {
+                usage: answer.usage,
+                stop_reason: answer.stop_reason.clone(),
+            });
             self.cost_tracker.record_usage(&answer.usage, &self.model);
             self.last_usage = Some(answer.usage);
             self.push_thinking_message(turn, answer.thinking.clone());
