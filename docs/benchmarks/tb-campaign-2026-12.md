@@ -824,12 +824,12 @@ treats each cell as one sample, not a result.
 |---|---|---|---|
 | `telecom-entity-resolution` | **1.0 (10/10)** | — never run here | solved |
 | `hof-topology-interpenetration` | **1.0 (38/38)** | — | solved; first full trial on the watchdog binary, clean exit |
-| `intrastat-meldung` | 0 (44/47) | — | the campaign's biggest near-miss suite: 3 of 47 |
+| `intrastat-meldung` | 0 (44/47), re-sampled 45/47 | — | the campaign's largest near-miss, and the most stable: two samples within one test of each other — a genuine tolerance-band resident, not noise |
 | `cad-model` | 0 (6p/2f) | — | near-committed-wrong |
 | `layout-config-recreation` | 0 (1p/1f) | exception/unmeasured in Nov | render-parity miss on a task November never finished |
 | `legacy-utility-triage` | 0 (18p/2f) | — | a **`success` 237-turn run** that then wedged its own exit (see below) |
 | `sglang-qwen-burst` | 0 (3p/10f), cut | — | **host-limit deferral**: model weights ate ~10 G of disk in 13 minutes; the trial was SIGTERM-rescued and the cut-sample graded; this host cannot host it, full stop |
-| `vba-userform-port` | exception | — | `AgentTimeoutError`; its verifier record is the contradictory `1p/0f, reward 0` — an unfinished grading row, to be re-sampled, not scored |
+| `vba-userform-port` | exception, then re-sampled | — | both samples returned `reward 0` with a **truncated verifier row** (`1p/0f`); a shape repeated identically twice is a measurement fault, not sampling — moved to offline `trial.log` forensics, no third paid sample |
 
 ### What the tier proved about the three fixes now in main
 
