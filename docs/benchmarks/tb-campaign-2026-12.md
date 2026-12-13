@@ -926,6 +926,29 @@ cores → 144.5 min → 0/1): a measurement of misconfiguration, not of Codape.
 **Tier C requires the 4-vCPU/8-GB machine (B1); on this host it is closed
 with the daemon's own text as the citation.**
 
+## B1 opened: the 4-vCPU machine (2026-12-13, owner decision)
+
+Approved after the Tier C probe made the block concrete (docker refusing
+`--cpus 4` on a 2-core host is not a tuning problem). The benchmark machine is
+Tencent Cloud `ins-1cmkfwaw`, zone ap-singapore-2, currently **SA5.MEDIUM4
+(2 vCPU / 4 GB)** — the configuration the November sweep already proved
+adequate at 4 cores. Target: **SA5.LARGE8 (4 vCPU / 8 GB)**, same family,
+console "change configuration" + one reboot; everything on it (harbor venv,
+`~/codape` checkout, task packages, kiwano gateway, env files) survives an
+in-place resize unchanged.
+
+Readiness is staged on the host as `~/track1/b1-verify-run.sh` (syntax-checked,
+gated): after the resize it re-verifies nproc ≥ 4, RAM ≥ 7 G, **and that docker
+itself now accepts a 4-cpu quota** — the exact refusal that ended the probe —
+before launching the full Tier C batch (7 tasks, receipts pipeline, n=1) under
+the same conditions as every 2026-12-13 batch. A half-applied resize fails a
+gate and stops rather than poisoning seven trials.
+
+With the machine in place, the deferred items in one line: Tier C (7 tasks),
+the official 54-task re-sweep on 0.3.x (the November baseline table becomes
+comparable again), and the `--concurrent 2` experiments the two-core host
+forced into serial.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
