@@ -826,10 +826,10 @@ treats each cell as one sample, not a result.
 | `hof-topology-interpenetration` | **1.0 (38/38)** | — | solved; first full trial on the watchdog binary, clean exit |
 | `intrastat-meldung` | 0 (44/47), re-sampled 45/47 | — | the campaign's largest near-miss, and the most stable: two samples within one test of each other — a genuine tolerance-band resident, not noise |
 | `cad-model` | 0 (6p/2f) | — | near-committed-wrong |
-| `layout-config-recreation` | 0 (1p/1f) | exception/unmeasured in Nov | render-parity miss on a task November never finished |
+| `layout-config-recreation` | 0 (1p/1f) | exception/unmeasured in Nov | **incomplete run, not a parity miss**: `AgentTimeoutError` at the task's own 28,800 s budget, no `result` frame (`subtype: null`) — the two graded tests ran against a half-finished workspace |
 | `legacy-utility-triage` | 0 (18p/2f) | — | a **`success` 237-turn run** that then wedged its own exit (see below) |
 | `sglang-qwen-burst` | 0 (3p/10f), cut | — | **host-limit deferral**: model weights ate ~10 G of disk in 13 minutes; the trial was SIGTERM-rescued and the cut-sample graded; this host cannot host it, full stop |
-| `vba-userform-port` | exception, then re-sampled | — | both samples returned `reward 0` with a **truncated verifier row** (`1p/0f`); a shape repeated identically twice is a measurement fault, not sampling — moved to offline `trial.log` forensics, no third paid sample |
+| `vba-userform-port` | 27/29 → 28/29 traces | — | **a genuine near-miss — this line previously misclassified it** (see the forensics note): the task grades 29 hidden application traces through one aggregate pytest, so the CTRF row is *always* `1p/0f` with reward computed from the trace rate; both samples miss the same trace (`004_customer_cascade_dom`) — model-level DOM fidelity, the same species as `intrastat` |
 
 ### What the tier proved about the three fixes now in main
 
@@ -848,6 +848,27 @@ treats each cell as one sample, not a result.
    6/8…) mirrors A2's — this model on this suite misses by tolerance, not by
    delivery, and only `legacy` failed *because of the engine's own teardown*,
    now class-fixed.
+
+### Offline forensics corrected two of this section's own rows (2026-12-13)
+
+The vba "measurement fault" and the layout/vba exception attribution were
+both wrong as first written; `reward-details.json`, `test-stdout.txt`, and
+a per-trial `find -mindepth 2 -name result.json` scan settled it without a
+single new run:
+
+- **vba-userform-port grades through one aggregate pytest over 29 hidden
+  application traces** — its CTRF row is `1p/0f` *by construction* (the test
+  always passes; it writes the reward file), and the real score is the trace
+  rate in `test-stdout.txt` (`27/29`, `28/29`). Reading `1p/0f + reward 0` as
+  a truncated artifact mistook the task's reporting convention for a fault.
+  Both samples miss the same trace (`004_customer_cascade_dom`) — the tier's
+  most stable model-level DOM result. Rule for reading future rows: for any
+  task, check `reward-details.json` before believing a CTRF row count.
+- **The batch's single `AgentTimeoutError` belongs to `layout-config-recreation`**
+  (`28,800 s` = the task's own agent budget, no `result` frame): its `1p/1f`
+  is grading of a *half-finished* workspace, not a parity miss. Two claims
+  this section made from the batch summary table alone were wrong; the
+  trial-level files were right there all along.
 
 ### Ops notes from the tier
 
@@ -914,4 +935,12 @@ Near-miss batch A2 and its Claude pair arms (2026-12-10, main `ad669532`+):
   risk-scorer 2/5, fin-saccr 22/24, atrx 0/16, sound-change 0/7 (the loop
   defect), three unmeasured to the janitor accident
 - retry batch (same binary, no janitor): `tasks-retry.txt` = freecad-platform,
-  retro-console, heat-pump, photonic — job dir and results appended when done
+  retro-console, heat-pump, photonic — `2026-12-11__18-56-03` (0/3, 1/21, 0/8;
+  photonic floor-then-402)
+- Track-1 Tier B (kiwano, `0.3.0` binary, watchdog from the later trials):
+  `2026-12-12__13-01-19` — Mean 0.250, solved telecom + hof-topology;
+  layout timed out at the task's 8 h budget; sglang cut for host disk;
+  vba 27/29 traces
+- Tier B re-samples (kiwano): `2026-12-13__10-42-25` — intrastat 45/2
+  (stable near-miss), vba 28/29 traces (same single trace missed; both
+  samples model-level, no engine signal)
