@@ -891,6 +891,40 @@ single new run:
 - harbor executed in its own order, not the task file's (telecom first, sglang
   third); harmless, but the ledger records it because reproduction depends on
   more than the file.
+- Killing a harbor process group does **not** reap its compose containers: a
+  killed first attempt left `cad-model__dsiikvr__env-main-1` running for hours
+  as an orphan (keep-alive PID 1). Since this batch: every batch close scans
+  `docker ps` against job directories and removes unmatched containers.
+
+## Variance batch and the Tier C verdict (2026-12-13)
+
+**Variance baseline (`2026-12-13__14-41-34`, receipts pipeline live on all three):**
+
+| task | samples (passed/total) | band |
+|---|---|---|
+| `intrastat-meldung` | 44/47 → 45/47 → **44/47** | ±1 — a tolerance-band resident, proven three times |
+| `legacy-utility-triage` | 18/20 → **17/20** | ±1 |
+| `cad-model` | 6/8 → **3/8** | ±3 — a small suite with a wide swing; the first "6/8" read optimistic, treat its mean as ~4.5± and collect a third sample before believing any movement on it |
+
+The scan (`scan_trials.sh`, calibrated on known-answer jobs) reported all three
+`clean`: no repeated-call loops, no thinking walls, no oversized turns — the
+near-misses are exactly what they look like at every layer now recorded.
+
+**Tier C: settled by docker, not by inference (`2026-12-13__21-33-55`).** The one
+task whose declared memory the host could theoretically hold
+(`mp-checkpoint-consolidation`, 4 CPU / 4 GB) failed at container creation
+under `--resources auto`:
+
+> `Error response from daemon: range of CPUs is from 0.01 to 2.00, as there are
+> only 2 CPUs available`
+
+Docker **refuses** a CPU quota above the physical core count — the tier is not
+slow on this machine, it is unschedulable, and no swap configuration changes
+that. The only way to "run" it is `--resources ignore`, which reproduces the
+Part-1 failure mode the resource audit exists to prevent (16-CPU task on 2
+cores → 144.5 min → 0/1): a measurement of misconfiguration, not of Codape.
+**Tier C requires the 4-vCPU/8-GB machine (B1); on this host it is closed
+with the daemon's own text as the citation.**
 
 ## Reproduction
 
@@ -956,3 +990,7 @@ Near-miss batch A2 and its Claude pair arms (2026-12-10, main `ad669532`+):
 - Tier B re-samples (kiwano): `2026-12-13__10-42-25` — intrastat 45/2
   (stable near-miss), vba 28/29 traces (same single trace missed; both
   samples model-level, no engine signal)
+- variance baseline (receipts pipeline live): `2026-12-13__14-41-34` —
+  intrastat 44/47 third sample, legacy 17/20, cad 3/8 (wide band, flagged)
+- Tier C probe: `2026-12-13__21-33-55` — docker refused cpus=4 on 2 cores at
+  container creation; tier closed on this host pending B1
