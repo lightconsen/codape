@@ -408,7 +408,7 @@ jobs:
         run: cargo build -p codape-cli --bins --locked
       - name: Check the generated frame types are current
         run: python3 scripts/gen-sdk-types.py --check
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v7
         with:
           python-version: '3.12'
       # The subprocess transport needs nothing; the daemon transport sits behind an
