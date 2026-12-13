@@ -38,6 +38,7 @@ import json
 import os
 import re
 import shlex
+import sys
 from pathlib import Path
 
 from harbor.agents.capabilities import AgentCapabilities
@@ -49,6 +50,7 @@ from harbor.models.model_api_format import ModelApiFormat
 from harbor.models.trajectories import (
     Agent,
     FinalMetrics,
+    Metrics,
     Observation,
     ObservationResult,
     Step,
@@ -864,6 +866,19 @@ class CodapeHarborAgent(BaseInstalledAgent):
             (self.logs_dir / "trajectory.json").write_text(
                 trajectory.model_dump_json(indent=2), encoding="utf-8"
             )
+        # The receipts too, not just the digest. ATIF normalizes; when the
+        # normalization is the thing in doubt — did the gateway really cut at
+        # 32,768, what did the API say verbatim — the transcript is the only
+        # witness, and it used to die with the container (the photonic budget
+        # question was answerable only because the *Claude* arm happened to
+        # persist raw frames). Written even when the trajectory parse fails:
+        # a malformed transcript is precisely the artifact worth keeping.
+        if transcript:
+            try:
+                self.logs_dir.mkdir(parents=True, exist_ok=True)
+                (self.logs_dir / "codape-stream.jsonl").write_text(transcript, encoding="utf-8")
+            except OSError as error:
+                print(f"warning: could not collect the raw stream: {error}", file=sys.stderr)
         return summary
 
     def _render_instruction_placeholder(self) -> str | None:
@@ -1066,11 +1081,34 @@ def build_trajectory(
     tool_calls: list[ToolCall] = []
     results: dict[str, str] = {}
     saw_anything = False
+    # What the API reported *per model call*, kept until the turn flushes.
+    # The campaign's budget questions (is the gateway capping thinking? which
+    # turn spent 300 K tokens?) could only be answered from the pair arm's
+    # accidental raw frames — Codape preserves `usage`/`stop_reason` verbatim
+    # per assistant frame (crates/events/protocol.rs), and dropping them here
+    # was the whole observability gap. Parallel calls in one turn accumulate;
+    # `prompt_tokens_from` keeps the cache-inclusion rule identical to the
+    # totals.
+    turn_usage: dict[str, int] = {}
+    turn_stop: str | None = None
 
     def flush() -> Step | None:
         nonlocal text_parts, thinking_parts, tool_calls, results
+        nonlocal turn_usage, turn_stop
         if not (text_parts or thinking_parts or tool_calls):
             return None
+        # A turn whose frames carried no usage at all (a killed run, an old
+        # transcript) keeps `metrics: None` — absence stays distinguishable from
+        # a turn that genuinely cost zero, which is the difference between a
+        # gap in telemetry and a finding.
+        metrics = None
+        if turn_usage:
+            metrics = Metrics(
+                prompt_tokens=prompt_tokens_from(turn_usage) or None,
+                completion_tokens=turn_usage.get("output_tokens") or None,
+                cached_tokens=turn_usage.get("cache_read_input_tokens") or None,
+            )
+        step_usage, step_stop, turn_usage, turn_stop = turn_usage, turn_stop, {}, None
         message = "".join(text_parts).strip()
         # `step_id` is assigned after assembly; ATIF requires sequential ids
         # starting at 1 and validates that on construction, so a placeholder
@@ -1094,6 +1132,13 @@ def build_trajectory(
                 if tool_calls
                 else None
             ),
+            metrics=metrics,
+            # ATIF's Step has no stop_reason field; `extra` is the schema's
+            # sanctioned place for it, and it is the field that distinguishes
+            # "the model chose to stop" from "the ceiling cut it off" — the
+            # exact question the photonic budget analysis had to import from
+            # the pair arm.
+            extra=({"stop_reason": step_stop} if step_stop else None),
         )
         text_parts, thinking_parts, tool_calls = [], [], []
         # Results are cleared with the calls they belong to. Keeping them would
@@ -1147,7 +1192,22 @@ def build_trajectory(
                 thinking_parts.append(str(delta.get("thinking") or ""))
                 saw_anything = True
         elif kind in ("assistant", "user"):
-            content = ((frame.get("message") or {}).get("content")) or []
+            message_obj = frame.get("message") or {}
+            if kind == "assistant" and isinstance(message_obj, dict):
+                usage_obj = message_obj.get("usage")
+                if isinstance(usage_obj, dict):
+                    for key in (
+                        "input_tokens",
+                        "output_tokens",
+                        "cache_read_input_tokens",
+                        "cache_creation_input_tokens",
+                    ):
+                        turn_usage[key] = turn_usage.get(key, 0) + int(
+                            usage_obj.get(key) or 0
+                        )
+                if message_obj.get("stop_reason"):
+                    turn_stop = str(message_obj["stop_reason"])
+            content = (message_obj.get("content") if isinstance(message_obj, dict) else None) or []
             if not isinstance(content, list):
                 continue
             for block in content:

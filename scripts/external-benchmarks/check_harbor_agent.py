@@ -299,6 +299,15 @@ THINKING = {"type": "stream_event", "event": {"type": "content_block_delta",
                                               "delta": {"type": "thinking_delta", "thinking": "Need ls."}}}
 TOOL_USE = {"type": "assistant", "message": {"content": [
     {"type": "tool_use", "id": "c1", "name": "Bash", "input": {"command": "ls"}}]}}
+# The same call frame with what the API billed for it. Codape preserves
+# `usage`/`stop_reason` verbatim on assistant frames; the campaign could only
+# answer per-turn budget questions from the pair arm's raw session files.
+ASSIST_USAGE = {"type": "assistant", "message": {
+    "content": [{"type": "tool_use", "id": "c1", "name": "Bash",
+                 "input": {"command": "ls"}}],
+    "usage": {"input_tokens": 10, "output_tokens": 5,
+              "cache_read_input_tokens": 3, "cache_creation_input_tokens": 1},
+    "stop_reason": "tool_use"}}
 TOOL_RESULT = {"type": "user", "message": {"content": [
     {"type": "tool_result", "tool_use_id": "c1", "content": "a.txt"}]}}
 RESULT = {"type": "result", "subtype": "success", "is_error": False,
@@ -598,6 +607,81 @@ def check_failure_is_attributable(module) -> None:
           f"a clean run must not carry an error key: {clean_metadata.get('error')!r}")
 
 
+def check_step_metrics(module) -> None:
+    """Per-turn usage and stop_reason must reach the trajectory steps.
+
+    Totals survive today; the per-turn ledger does not — which is why the
+    photonic thinking-budget question needed the *Claude* arm's accidental raw
+    frames to answer, and why wedged runs could not say which turn spent what.
+    The mapping rule is the documented one: `prompt_tokens` includes both cache
+    fields (`prompt_tokens_from`), `cached_tokens` is only the hit subset.
+    """
+    traj = module.build_trajectory(
+        transcript(THINKING, ASSIST_USAGE, TOOL_RESULT, TEXT, RESULT), instruction="x")
+    assert traj is not None
+    stepped = [s for s in traj.steps if getattr(s, "tool_calls", None)]
+    check(bool(stepped), "the tool-call turn must produce a step")
+    if not stepped:
+        return
+    first = stepped[0]
+    metrics = getattr(first, "metrics", None)
+    check(metrics is not None,
+          "an assistant frame carrying usage must not flush a step with metrics=None")
+    if metrics is not None:
+        check(getattr(metrics, "prompt_tokens", None) == 14,
+              f"step prompt_tokens must include cache fields like the totals: "
+              f"{getattr(metrics, 'prompt_tokens', None)}")
+        check(getattr(metrics, "completion_tokens", None) == 5,
+              f"step completion_tokens: {getattr(metrics, 'completion_tokens', None)}")
+        check(getattr(metrics, "cached_tokens", None) == 3,
+              f"step cached_tokens is the hit subset: "
+              f"{getattr(metrics, 'cached_tokens', None)}")
+    extra = getattr(first, "extra", None) or {}
+    check(extra.get("stop_reason") == "tool_use",
+          f"stop_reason distinguishes chose-to-stop from ceiling-cut; it must "
+          f"survive in step.extra: {extra!r}")
+
+    # Absence stays absence: a transcript whose frames carry no usage must not
+    # synthesize zeros (0 would read as a free turn, not a missing telemetry).
+    plain = module.build_trajectory(transcript(TEXT, RESULT), instruction="x")
+    assert plain is not None
+    check(all(getattr(s, "metrics", None) is None
+              for s in plain.steps if getattr(s, "source", "") == "agent"),
+          "a usage-free transcript must leave step.metrics None")
+
+
+def check_raw_stream_collected(module) -> None:
+    """The transcript itself must be collected, not just its digest.
+
+    ATIF normalizes; when the normalization is what stands accused, only the
+    raw frames settle it. The stream used to die with the container — every
+    Codape trial lost the receipts the budget analyses run on.
+    """
+    stream = transcript(TEXT, TOOL_USE, TOOL_RESULT, RESULT)
+    stub = _ExecStub({module.STREAM_PATH: stream, module.EXIT_CODE_PATH: "0\n"})
+    agent = _agent(module)
+    stub.bind(agent)
+    with _trajectory_write_stubbed(module):
+        asyncio.run(agent._record(stub, module.AgentContext()))
+    collected = agent.logs_dir / "codape-stream.jsonl"
+    check(collected.exists(),
+          "_record must write the raw stream next to trajectory.json; a trial "
+          "must not depend on which agent happened to keep session files")
+    if collected.exists():
+        check(collected.read_text(encoding="utf-8") == stream,
+              "the collected stream must be byte-identical, not re-encoded")
+
+    # No transcript, no file: an empty artifact would read as "the run produced
+    # nothing" rather than "there was nothing to collect".
+    empty_stub = _ExecStub({module.STREAM_PATH: "", module.EXIT_CODE_PATH: "0\n"})
+    empty_agent = _agent(module)
+    empty_stub.bind(empty_agent)
+    with _trajectory_write_stubbed(module):
+        asyncio.run(empty_agent._record(empty_stub, module.AgentContext()))
+    check(not (empty_agent.logs_dir / "codape-stream.jsonl").exists(),
+          "an empty transcript must not be collected as a file")
+
+
 def check_local_binary_identity(module) -> None:
     """A trial built from the tree must not be recorded as the release.
 
@@ -739,6 +823,24 @@ def check_against_real_harbor(module) -> None:
         check(False, f"harbor rejected the trajectory: {exc}")
         return
     check(len(back.steps) >= 2, "real-harbor: steps must survive a round trip")
+
+    # The new per-step fields must validate against the real pydantic models —
+    # field-name typos (`cached` vs `cached_tokens`) are exactly what a stub
+    # cannot catch.
+    usage_traj = module.build_trajectory(
+        transcript(THINKING, ASSIST_USAGE, TOOL_RESULT, RESULT),
+        model_name="m", agent_version="v", instruction="i",
+    )
+    check(usage_traj is not None, "real-harbor: a usage-bearing transcript must build")
+    if usage_traj is not None:
+        try:
+            round_trip = Trajectory.model_validate_json(usage_traj.model_dump_json())
+        except Exception as exc:  # noqa: BLE001
+            check(False, f"harbor rejected a step with metrics/extra: {exc}")
+        else:
+            carried = [s for s in round_trip.steps if s.metrics is not None]
+            check(bool(carried),
+                  "real-harbor: step.metrics must survive the round trip")
     print(f"  validated against harbor: {len(back.steps)} steps, "
           f"{len(text)} bytes")
 
@@ -1535,6 +1637,8 @@ def main() -> int:
         ("build", check_build),
         ("multi_turn", check_multi_turn),
         ("metrics", check_metrics),
+        ("step_metrics", check_step_metrics),
+        ("raw_stream_collected", check_raw_stream_collected),
         ("failure_is_attributable", check_failure_is_attributable),
         ("timeout", check_timeout),
         ("mcp_servers", check_mcp_servers),
