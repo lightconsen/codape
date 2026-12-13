@@ -137,6 +137,85 @@ pub fn protocol_frame(
                 data: serde_json::Map::from_iter([("updates".to_string(), updates)]),
             })
         }
+        // The per-message ledger as an assistant frame with no content blocks
+        // and the API's own fields in the message body: `usage` and
+        // `stop_reason` are exactly what the provider put on the message, and
+        // a content-less assistant frame is already legal in the protocol
+        // (the API sends one for a filtered message). Hosts that ignore
+        // unknown message fields see an empty assistant turn; hosts that want
+        // per-turn accounting have it without parsing the cost tracker.
+        EngineEvent::MessageStats { usage, stop_reason } => {
+            let mut extra = serde_json::Map::new();
+            // Same dual naming the `result` frame's `usage_json` uses — the
+            // API spellings plus the internal ones — so one consumer reads
+            // both frames with one key list. That helper lives in the CLI
+            // crate and the dependency direction forbids importing it here;
+            // the shape is duplicated deliberately, and the unit test below
+            // pins it against drift.
+            extra.insert(
+                "usage".to_string(),
+                serde_json::json!({
+                    "input_tokens": usage.input_tokens,
+                    "output_tokens": usage.output_tokens,
+                    "cache_read_input_tokens": usage.cache_read_tokens,
+                    "cache_creation_input_tokens": usage.cache_creation_tokens,
+                    "cache_read_tokens": usage.cache_read_tokens,
+                    "cache_creation_tokens": usage.cache_creation_tokens,
+                }),
+            );
+            extra.insert(
+                "stop_reason".to_string(),
+                serde_json::Value::String(stop_reason.clone()),
+            );
+            ProtocolMessage::Assistant(AssistantFrame {
+                message: MessageBody {
+                    role: "assistant".to_string(),
+                    content: Vec::new(),
+                    extra,
+                },
+                parent_tool_use_id: None,
+                session_id: session_id.to_string(),
+            })
+        }
         _ => return None,
     })
+}
+
+#[cfg(test)]
+mod stats_frame_tests {
+    use super::protocol_frame;
+    use codape_core::types::{EngineEvent, UsageSummary};
+
+    /// The budget frame Codape now rides on the stream: a content-less
+    /// assistant message whose `usage`/`stop_reason` are the provider's own.
+    #[test]
+    fn message_stats_frame_shape() {
+        let usage = UsageSummary {
+            input_tokens: 10,
+            output_tokens: 4_096,
+            cache_read_tokens: 7,
+            cache_creation_tokens: 3,
+        };
+        let frame = protocol_frame(
+            &EngineEvent::MessageStats {
+                usage,
+                stop_reason: "max_tokens".to_string(),
+            },
+            "s-1",
+            false,
+        )
+        .expect("stats must produce a frame, not be dropped");
+        let json: serde_json::Value =
+            serde_json::from_str(&frame.to_line()).expect("frame serializes");
+        assert_eq!(json["type"], "assistant");
+        assert!(json["message"]["content"].as_array().unwrap().is_empty());
+        assert_eq!(json["message"]["stop_reason"], "max_tokens");
+        assert_eq!(json["message"]["usage"]["output_tokens"], 4_096);
+        // Both name families, exactly as the result frame emits them: a
+        // consumer that reads API spellings must not see null here.
+        assert_eq!(json["message"]["usage"]["cache_read_input_tokens"], 7);
+        assert_eq!(json["message"]["usage"]["cache_read_tokens"], 7);
+        assert_eq!(json["message"]["usage"]["cache_creation_tokens"], 3);
+        assert_eq!(json["session_id"], "s-1");
+    }
 }

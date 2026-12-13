@@ -773,6 +773,24 @@ pub enum EngineEvent {
         /// One-line summary, already trimmed to a single line.
         summary: String,
     },
+    /// One provider message completed: what it billed and how it ended.
+    ///
+    /// The per-message ledger the aggregate `result` frame cannot give: which
+    /// turn spent 300 K thinking tokens, and whether the model *chose* to
+    /// stop or the ceiling *cut* it (`stop_reason`). Without it, a budget
+    /// question about a stream consumer's run can only be answered from the
+    /// cost tracker after the fact — or, as the Terminal-Bench campaign
+    /// actually did, from the pair arm's accidental session files.
+    ///
+    /// Emitted after the message's deltas (it describes the finished message)
+    /// and before any tool events its calls produce, so a transcript writer
+    /// can attach it to the turn it belongs to.
+    MessageStats {
+        /// What this one message billed.
+        usage: UsageSummary,
+        /// The provider's raw stop reason for this message.
+        stop_reason: String,
+    },
     /// A compact boundary marker was inserted.
     CompactBoundary,
     /// The session history was replaced in place (compaction, rewind), with

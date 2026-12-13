@@ -96,7 +96,7 @@ and never sends a frame a tolerant reader must understand to stay correct.
 
 | `type` | Direction | Shape |
 |---|---|---|
-| `assistant` | agent → host | a complete model step: `message.content` blocks (`text`, `tool_use`), `parent_tool_use_id` when nested under a sub-agent tool use |
+| `assistant` | agent → host | a complete model step: `message.content` blocks (`text`, `tool_use`), `parent_tool_use_id` when nested under a sub-agent tool use. A **content-less** assistant frame is a message-stats frame: its `message.usage` (dual-named, same keys as the `result` frame's) and `message.stop_reason` describe the provider message that just ended — which turn spent what, and whether it stopped by choice or at the ceiling. Hosts that ignore unknown message fields see an empty assistant turn; tolerant readers must not assume `content` is non-empty |
 | `user` | agent → host | injected user content: queued input or `tool_result` blocks |
 | `system` | agent → host | notices, discriminated by `subtype`: `init` (§Handshake), `compact_boundary`, `compaction`, `status`, `informational`, `mod_ui`, `mod_panel` (§Mod UI) |
 | `result` | agent → host | the turn's one closing frame (§Results) |
