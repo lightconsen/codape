@@ -82,10 +82,26 @@ LOCAL_BINARY_PATH = "/tmp/codape-local-binary"
 # task allows 8 h); the cap here only exists so a runaway loop cannot bill
 # without limit. 250 covers an 8-hour run at twice the observed rate.
 BUDGET_USD = 250
-CONFIG_JSON = (
-    '{"config_version": 4, "telemetry_enabled": false, '
-    f'"max_budget_usd": {BUDGET_USD}}}'
-)
+
+
+def config_json(budget_usd: float = BUDGET_USD) -> str:
+    """The seeded session settings, with the spend cap as an argument.
+
+    The cap was tuned for OpenRouter metering, where it is the runaway-loop
+    fuse and 250 covers an 8 h run at twice the observed burn. A plan-billed
+    channel (the host's kiwano gateway) changes the economics: the number
+    stays *nominal* (priced against the same table, never actually charged),
+    so the fuse only ever cuts legitimate long runs — measured, not assumed:
+    `biped-contact-dynamics` (2026-12-14 Tier C) ended
+    `error_during_execution: the token budget was exhausted` at 193 turns
+    under the default while its real cost was zero. Callers can raise the cap
+    per batch with `--agent-kwarg budget_usd=…`; the default keeps the fuse's
+    original meaning for metered channels.
+    """
+    return (
+        '{"config_version": 4, "telemetry_enabled": false, '
+        f'"max_budget_usd": {budget_usd}}}'
+    )
 
 DEFAULT_VERSION = "v0.2.2"
 DEFAULT_MAX_TURNS = None
@@ -234,9 +250,13 @@ class CodapeHarborAgent(BaseInstalledAgent):
         extra_args: str | None = None,
         extra_instructions: str | None = None,
         pricing_path: str | None = None,
+        budget_usd: float | str | None = None,
         **kwargs,
     ):
         super().__init__(**kwargs)
+        # Validated at construction: a typo like "2O00" must fail the trial
+        # launch, not silently stringify into the container's settings.json.
+        self._budget_usd = float(BUDGET_USD if budget_usd is None else budget_usd)
         # `version` names the *release tarball* to download, so the default pin
         # cannot also name a build of the working tree. With a local binary and
         # no version of the caller's own, it is dropped — which makes Harbor's
@@ -393,7 +413,7 @@ class CodapeHarborAgent(BaseInstalledAgent):
                 # because bash could not create either file. 0777 costs
                 # nothing on root-user images and saves the run otherwise.
                 f"chmod 0777 {CONFIG_DIR} {INSTALLED_DIR} && "
-                f"printf '%s\\n' '{CONFIG_JSON}' "
+                f"printf '%s\\n' '{config_json(self._budget_usd)}' "
                 f"> {CONFIG_DIR}/settings.json"
             ),
         )
