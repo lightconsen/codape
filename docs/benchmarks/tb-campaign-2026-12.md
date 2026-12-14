@@ -949,6 +949,50 @@ the official 54-task re-sweep on 0.3.x (the November baseline table becomes
 comparable again), and the `--concurrent 2` experiments the two-core host
 forced into serial.
 
+## Track-1 Tier C: the seven 4-CPU tasks on the 2-core host, `--resources ignore` (2026-12-14)
+
+Owner policy set the frame: **defect discovery, not leaderboards** — scores here
+are env-qualified `2c-ignore` and never join an official comparison. The B1
+section's "resize is the only path" claim gets its correction from the same
+field: docker's refusal (`range of CPUs is from 0.01 to 2.00`) binds only the
+`--resources auto` channel; with limits lifted, six of seven tasks ran and
+four solved on the unchanged machine.
+
+Jobs: probe `2026-12-13__21-33-55` (mp), main `2026-12-14__09-43-27` (six),
+fix pass `2026-12-14__23-06-10` (biped, cumulative). All trials: receipts
+pipeline (#226/#229), watchdog binary, kiwano.
+
+| task | result | scan | note |
+|---|---|---|---|
+| `mp-checkpoint-consolidation` | **1.0** (171 steps, 2h22m) | clean | the probe that proved ignore-mode viability |
+| `satb-audio-transcription` | **1.0** (103) | clean | |
+| `layout-config-recreation2` | **1.0** (145) | clean | its sibling had timed out under `auto` |
+| `protein-autointerp-disulfide` | **1.0** (96) | clean | |
+| `pretrain-shard-corruption` | 0 (166) | clean | delivered, wrong — model-level |
+| `biped-contact-dynamics` | 0 (**1/3**) after fix pass | clean | first pass died at 193 steps on the **nominal** `max_budget_usd=250` fuse; #238 made the cap a kwarg, re-run at 2000 completed `success` with 270 steps — the fuse fix verified end-to-end, and the remaining gap is model-level physics |
+| `cumulative-layout-shift` | unmeasurable | 197/218 steps, clean | `VerifierTimeoutError` **twice**: the grading harness itself cannot finish its test budget on 2 cores — a hard machine limit, closed without further attempts |
+
+Two systemic findings, both channel-shaped rather than engine-shaped, both
+already fed back as code:
+
+1. **The spend-cap fuse misfires under plan billing** — the cap is computed
+   from token counts at nominal prices, so a plan channel (real cost zero)
+   still gets cut at a number nobody is paying. Fixed by #238 (`budget_usd`
+   kwarg) and proven by biped's before/after (193 fused → 270 delivered).
+2. **ignore mode contaminates the *verifier*, not just the agent** — the
+   cumulative case: the agent ran fine (218 steps), the *grading harness*
+   timed out inside its own budget. Discovery runs tolerate this (one task
+   becomes unmeasurable, not mis-scored); leaderboard runs would not —
+   a second, sharper argument for the resize should scoring ever return.
+
+The tier's scan verdict matters most: **seven tasks, ~1,360 agent steps total,
+zero loop pathologies, zero thinking walls, zero oversized turns, zero
+post-result wedges** — every Tier C failure that was not the machine's or the
+fuse's was the model's, and the per-turn receipts said so without a single
+manual transcript read. Track-1 across A+B+C: **9 solved** tasks on the
+current engine, ~31 distinct tasks measured, five engine fixes and two
+channel-config fixes shipped from its findings.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
@@ -1017,3 +1061,7 @@ Near-miss batch A2 and its Claude pair arms (2026-12-10, main `ad669532`+):
   intrastat 44/47 third sample, legacy 17/20, cad 3/8 (wide band, flagged)
 - Tier C probe: `2026-12-13__21-33-55` — docker refused cpus=4 on 2 cores at
   container creation; tier closed on this host pending B1
+- Tier C full run, `--resources ignore` (env=2c-ignore): `2026-12-14__09-43-27`
+  + fix pass `2026-12-14__23-06-10` — 4 solved (mp/satb/layout-recreation2/
+  protein), pretrain+model-level 0, biped fixed by #238's cap kwarg (delivered
+  1/3), cumulative unmeasurable (verifier timeout x2, closed)
