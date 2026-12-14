@@ -1099,6 +1099,29 @@ def check_configure_writes(module) -> None:
         check(module.PRICING_PATH in joined,
               f"configure must write the supplied price table: {joined!r}")
 
+        # The spend cap must be a knob, not a constant: a plan-billed channel
+        # charges nothing while the cap is computed from real token counts, so
+        # the metered-channel fuse cuts only legitimate long runs there —
+        # biped-contact-dynamics died on exactly that (Tier C, 2026-12-14).
+        check(f'"max_budget_usd": {module.BUDGET_USD}' in joined,
+              "the default cap must still be written: "
+              + [c for c in stub.exec_calls if "settings.json" in c][0][:200])
+        raised = _agent(module, budget_usd=2000)
+        raised.mcp_servers = []
+        rstub = _ExecStub()
+        rstub.bind(raised)
+        asyncio.run(raised.configure(rstub))
+        rjoined = "\n".join(rstub.exec_calls)
+        check('"max_budget_usd": 2000' in rjoined,
+              f"budget_usd must reach the seeded settings: "
+              + [c for c in rstub.exec_calls if "settings.json" in c][0][:200])
+        # A non-numeric cap must fail at construction, not in the container.
+        try:
+            _agent(module, budget_usd="2O00")
+            check(False, "a typo budget must raise at construction")
+        except (TypeError, ValueError):
+            pass
+
         # And with neither feature configured, it must write neither file —
         # a stray empty `mcp.json` would be noise in 53 of the 66 tasks.
         bare = _agent(module)
