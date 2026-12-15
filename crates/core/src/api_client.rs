@@ -331,6 +331,17 @@ fn io_error_kind(error: &(dyn std::error::Error + 'static)) -> Option<std::io::E
     None
 }
 
+/// Whether a 402 body is the transient in-flight-spending kind rather than
+/// the terminal out-of-credits kind. The two are distinguishable in text the
+/// provider itself guarantees: the transient one names its reason and tells
+/// the client to wait for in-flight requests to settle; the terminal one
+/// asks for money.
+fn in_flight_402(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    lower.contains("in_flight_budget_exhausted")
+        || lower.contains("retry after in-flight requests settle")
+}
+
 /// Classify an [`ApiError`].
 #[must_use]
 pub fn classify_error(error: &ApiError) -> ErrorClass {
@@ -343,6 +354,17 @@ pub fn classify_error(error: &ApiError) -> ErrorClass {
         ApiError::Response { status, message } => match status {
             401 | 403 => ErrorClass::Auth,
             429 => ErrorClass::RateLimit,
+            // A 402 is only terminal when the money is actually gone. One
+            // gateway class of 402 says so itself and means the opposite:
+            // `in_flight_budget_exhausted` — concurrent requests temporarily
+            // exceed the account's rolling spend allowance, and the body
+            // instructs "retry after in-flight requests settle". That is a
+            // rate signal wearing a billing status code; treating it as
+            // terminal cost a completed 377 K-token Terminal-Bench run
+            // (`atrx-vep-crispr`, 2026-12-12) its entire answer. Matching on
+            // the reason strings, not on "billing_error", keeps the genuine
+            // credits-exhausted 402 terminal — its text says *add credits*.
+            402 if in_flight_402(message) => ErrorClass::RateLimit,
             500..=599 => ErrorClass::Server,
             // A 4xx that says the input is too large is not a malformed
             // request: the request is well-formed and will be accepted once
@@ -3108,5 +3130,52 @@ data: {"type":"message_stop"}
             matches!(&events[2], StreamEvent::Error(_)),
             "the error did not follow the flushed events: {events:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod in_flight_402_tests {
+    use super::{ApiError, ErrorClass, RetryAction, classify_error, triage};
+
+    // Verbatim shape of the error that killed a completed 377 K-token run
+    // (`atrx-vep-crispr`, OpenRouter, 2026-12-12), minus the request id.
+    const IN_FLIGHT_BODY: &str = r#"HTTP error: API error (402): {"type":"error","error":{"type":"billing_error","message":"This request would exceed your available credits given your current in-flight requests. Retry after in-flight requests settle, or add credits.","error_type":"payment_required"},"metadata":{"reason":"in_flight_budget_exhausted","limit_source":"openrouter_in_flight_budget"}}"#;
+
+    fn response(message: &str) -> ApiError {
+        ApiError::Response {
+            status: 402,
+            message: message.to_string(),
+        }
+    }
+
+    #[test]
+    fn transient_in_flight_402_classifies_as_rate_limit() {
+        assert!(matches!(
+            classify_error(&response(IN_FLIGHT_BODY)),
+            ErrorClass::RateLimit
+        ));
+        assert!(matches!(
+            triage(&response(IN_FLIGHT_BODY)).action,
+            RetryAction::RetryAfterRateLimit
+        ));
+    }
+
+    #[test]
+    fn genuine_credits_exhausted_402_stays_terminal() {
+        let out_of_money = r#"{"type":"error","error":{"type":"billing_error","message":"You have run out of credits. Add credits at https://example.invalid/credits"}}"#;
+        assert!(!matches!(
+            classify_error(&response(out_of_money)),
+            ErrorClass::RateLimit
+        ));
+        assert!(!super::is_retryable(&response(out_of_money)));
+    }
+
+    #[test]
+    fn the_settle_phrase_alone_is_enough() {
+        // Reason metadata can be absent while the human message still carries
+        // the instruction; matching either marker is the point.
+        assert!(super::in_flight_402(
+            "Too many parallel requests. Retry after in-flight requests settle."
+        ));
     }
 }
