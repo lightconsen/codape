@@ -993,6 +993,66 @@ manual transcript read. Track-1 across A+B+C: **9 solved** tasks on the
 current engine, ~31 distinct tasks measured, five engine fixes and two
 channel-config fixes shipped from its findings.
 
+## Track-1 closeout: atrx settled, the zero-wall census, a breadth correction, and the Claude pair arm the wallet kept killing (2026-12-15/16)
+
+### atrx re-probe: 12/16, model-level — the 0/16 was a 402 artifact
+
+Batch A's `0/16` (18 steps, "no deliverable established at all") died at turn 19
+on an OpenRouter `402 in_flight_budget_exhausted` with 377K input tokens in
+flight — a transient in-flight-spending wall, now classified `RateLimit` and
+retried by #240. Re-probed on kiwano with the `0.3.0` debug binary (job
+`2026-12-15__10-11-49`): `success`, 40 steps (39 agent), 26m43s, **12/16 tests
+pass**, reward 0.0 (all-or-nothing). That is the November sweep's score exactly
+— the same four checks miss (`variants-count-matches-coding-variants`,
+`variants-hgvs-match-independent-calls`, `only-coding-variants-reported`,
+`variant-vep-annotations-match-independent-run`). Closed as model-level; the
+`0/16` joins the list of scores that were never a model measurement.
+
+### Thinking-wall census: zero `max_tokens` across 2,553 agent turns
+
+Scan of every receipt-bearing trial's trajectory (jobs `2026-12-13..15`, i.e.
+the adapter #226 metrics plus #229 `stop_reason` extras). Histogram of agent
+turns by `stop_reason`:
+
+```
+tool_use: 2096   end_turn: 13   NONE: 444   max_tokens: 0
+```
+
+No turn touched the 32K ceiling (max_tokens size buckets empty). The 444 `NONE`
+steps are turns from trials recorded before #229 emitted the stats frame — a
+date boundary, not a hole in the new pipeline. On kiwano and the current engine
+the wall seen on OpenRouter (`photonic`, five 32K cuts, 2026-12-10) has not
+recurred once; budget-adaptive recovery is deprioritized pending new evidence.
+The caveat is recorded with the result: a wall is a channel × model × load
+product, so zero here does not prove the pathology dead on another channel.
+
+### Breadth correction: all 54 host-runnable tasks are covered
+
+An earlier claim in this campaign — "23 tasks never run on the current engine"
+— was wrong. The December jobs cover all 54 task packages this host class can
+run: `dec-run2=54, untested=0`. The remaining 12 of the 66 are
+≥8-CPU/16-GB/H100 class and outside this host's scope (B1 territory). There is
+no 23-task backlog; the breadth mine is exhausted.
+
+### The Claude pair arm: three attempts, three invalid measurements — the plan channel's credit is the wall
+
+Attempts to pair-check the two Tier C model-level verdicts
+(`biped-contact-dynamics`, `pretrain-shard-corruption`) with harbor's built-in
+`claude-code` adapter on the same host, channel and model:
+
+| job | what happened | verdict |
+|---|---|---|
+| `2026-12-15__10-54-10` | launcher script omitted `--resources ignore`; both trials `RuntimeError` at container creation in 1m03s (the 2-core docker cpus refusal) | nothing ran |
+| `2026-12-15__11-00-54` | with `--resources ignore --concurrent 1`: biped ran 601 turns (~$76.96 nominal) then `UnknownApiError` — the result line reads `429 … insufficient credits`; pretrain, queued behind it, died at turn 1 on the same 429 | unmeasured (`reward: null`); provider key rotated from the local `.env` `API_KEY` via `kiwano providers edit` |
+| `2026-12-16__09-17-35` | rotated key: biped ran 377 turns over 3h02m (1.31M input / 567K output / 70.3M cache-read tokens, $55.91 nominal) then the same 429 `insufficient credits`; pretrain, starting after biped ended, died at turn 1 on the same 429; both `UnknownApiError` | unmeasured (`reward: null`, `has_valid_reward: false`) |
+
+All three trial files carry no reward; none may be read as a model or engine
+result. The two Tier C verdicts therefore remain **unpaired**. A valid pair arm
+needs a channel with enough plan credit for a multi-hour trial plus a second
+task, or the short task (pretrain) run first so biped is the only long tail.
+Harbor's `claude-code` adapter also logs `[claude-code:unrecognized_model]` for
+`z-ai/glm-5.3-flash`; it proceeds past it — a cosmetic warning, not the failure.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
@@ -1065,3 +1125,13 @@ Near-miss batch A2 and its Claude pair arms (2026-12-10, main `ad669532`+):
   + fix pass `2026-12-14__23-06-10` — 4 solved (mp/satb/layout-recreation2/
   protein), pretrain+model-level 0, biped fixed by #238's cap kwarg (delivered
   1/3), cumulative unmeasurable (verifier timeout x2, closed)
+- atrx re-probe (kiwano, `0.3.0` debug binary): `2026-12-15__10-11-49` —
+  `success`, 40 steps (39 agent), 26m43s, 12/16 tests, reward 0.0 (model-level)
+- Claude pair-check v1 (launcher omitted `--resources ignore`):
+  `2026-12-15__10-54-10` — `RuntimeError` x2 at container creation, 1m03s
+- Claude pair-check v2 (kiwano, pre-key-rotation): `2026-12-15__11-00-54` —
+  biped 601 steps then 429 insufficient credits, pretrain turn 1 429
+  (`UnknownApiError` x2, unmeasured)
+- Claude pair-check v3 (kiwano, rotated key): `2026-12-16__09-17-35` — biped
+  377 steps / 3h02m / $55.91 nominal then 429 insufficient credits, pretrain
+  turn 1 429 (`UnknownApiError` x2, unmeasured)
