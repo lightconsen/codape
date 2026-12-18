@@ -1047,11 +1047,32 @@ Attempts to pair-check the two Tier C model-level verdicts
 | `2026-12-16__09-17-35` | rotated key: biped ran 377 turns over 3h02m (1.31M input / 567K output / 70.3M cache-read tokens, $55.91 nominal) then the same 429 `insufficient credits`; pretrain, starting after biped ended, died at turn 1 on the same 429; both `UnknownApiError` | unmeasured (`reward: null`, `has_valid_reward: false`) |
 
 All three trial files carry no reward; none may be read as a model or engine
-result. The two Tier C verdicts therefore remain **unpaired**. A valid pair arm
-needs a channel with enough plan credit for a multi-hour trial plus a second
-task, or the short task (pretrain) run first so biped is the only long tail.
-Harbor's `claude-code` adapter also logs `[claude-code:unrecognized_model]` for
-`z-ai/glm-5.3-flash`; it proceeds past it — a cosmetic warning, not the failure.
+result. At that point the two Tier C verdicts remained **unpaired**; the v4 run
+below paired both. A valid pair arm needed a channel with enough plan credit
+for a multi-hour trial plus a second task, or the short task (pretrain) run
+first so biped is the only long tail. Harbor's `claude-code` adapter also logs
+`[claude-code:unrecognized_model]` for `z-ai/glm-5.3-flash`; it proceeds past
+it — a cosmetic warning, not the failure.
+
+### The pair arm lands: v4 (2026-12-18) — both Tier C verdicts confirmed model-level
+
+After the plan quota recovered (a minimal gateway probe returned 200 at
+01:09Z), v4 ran the two tasks as **separate harbor jobs, pretrain first**, so
+the short task banked its result before the long tail could exhaust the channel
+(`~/track1/paircheck4.sh`, Claude Code arm, `--concurrent 1 --resources ignore`).
+
+| task | Claude Code arm (v4) | Codape arm (Tier C) | pairing |
+|---|---|---|---|
+| `pretrain-shard-corruption` | job `2026-12-18__09-12-32`: **reward 0.0**, 11/12 tests (fails `repaired_chunks_recover_record_specific_probe_windows`), 255 turns, 1h18m, $22.80 nominal, exit 0 / no exception | reward 0.0, 10/12 (fails `affected_chunks_match_clean_distribution` + the same probe-windows test), 166 steps | **same failure → model-level** |
+| `biped-contact-dynamics` | job `2026-12-18__10-30-22`: **reward 0.0**, 0/3 tests (visible + both hidden trajectories fail), 463 turns, 4h29m, $90.63 nominal, deliverables produced but infeasible, exit 0 / no exception | reward 0.0, 1/3 (visible passes; both hidden fail), 270 steps | **same failure → model-level** |
+
+Channel health across v4: 713 requests since 01:12Z — 712 × 200 and one
+isolated 429 at 04:17:56Z mid-biped (0 tokens, 1.5 s) that the CLI retried past;
+both jobs finished normally, no wall. Both Tier C zeroes are therefore
+**paired and model-level**: the Claude arm cannot solve either task on the same
+model/channel, so neither zero is an engine defect to chase. The ordering
+lesson stands: pretrain first (255 turns, 1h18m), then biped alone (463 turns,
+4h29m) is what the plan channel's credit allowed to completion.
 
 ## Reproduction
 
@@ -1135,3 +1156,7 @@ Near-miss batch A2 and its Claude pair arms (2026-12-10, main `ad669532`+):
 - Claude pair-check v3 (kiwano, rotated key): `2026-12-16__09-17-35` — biped
   377 steps / 3h02m / $55.91 nominal then 429 insufficient credits, pretrain
   turn 1 429 (`UnknownApiError` x2, unmeasured)
+- Claude pair-check v4 (kiwano, pretrain then biped as separate jobs):
+  `2026-12-18__09-12-32` (pretrain, Claude arm 255 turns / 11-12 tests /
+  reward 0.0) and `2026-12-18__10-30-22` (biped, Claude arm 463 turns / 0-3 /
+  reward 0.0) — both valid measurements; both Tier C zeroes model-level
