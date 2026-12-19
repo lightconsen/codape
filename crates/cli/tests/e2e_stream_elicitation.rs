@@ -222,6 +222,66 @@ fn cancelling_an_elicitation_proceeds_gracefully() {
     );
 }
 
+/// A host whose stdin is closed can never answer a control_request. EOF must
+/// cancel the elicitation so the turn still closes with a result frame
+/// instead of waiting forever on a question nobody can hear.
+#[test]
+fn closed_stdin_cancels_an_elicitation_instead_of_hanging() {
+    let dir = tempfile::tempdir().expect("workspace");
+    let (mut provider, base_url) = start_static_provider();
+    let config_home = tempfile::tempdir().expect("config home");
+    std::fs::write(
+        config_home.path().join("settings.json"),
+        r#"{"config_version": 4, "telemetry_enabled": false}"#,
+    )
+    .expect("seed config");
+
+    let mut child = Command::new(env!("CARGO_BIN_EXE_codape"))
+        .args(["-p", "--output-format", "stream-json", "elicit a choice"])
+        .current_dir(dir.path())
+        .env("ANTHROPIC_API_KEY", "mock")
+        .env("ANTHROPIC_BASE_URL", &base_url)
+        .env("ANTHROPIC_MODEL", "claude-sonnet-4-6")
+        .env("CLAUDE_CONFIG_DIR", config_home.path())
+        .env("CODAPE_LOG", "off")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn codape");
+
+    let stdout = child.stdout.take().expect("stdout");
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+
+    let result_is_error = loop {
+        let line = rx
+            .recv_timeout(Duration::from_secs(30))
+            .expect("the turn hung with stdin closed instead of reaching a result");
+        let frame: serde_json::Value =
+            serde_json::from_str(&line).unwrap_or(serde_json::Value::Null);
+        if frame["type"] == "result" {
+            break frame["is_error"].as_bool().unwrap_or(false);
+        }
+    };
+
+    let _ = child.kill();
+    let _ = child.wait();
+    let _ = provider.kill();
+    let _ = provider.wait();
+
+    assert!(
+        !result_is_error,
+        "a cancelled elicitation ended the turn in error"
+    );
+}
+
 /// The handshake advertises the elicitation capability so a host knows it can
 /// answer questions before any request arrives.
 #[test]

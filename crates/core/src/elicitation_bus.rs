@@ -13,6 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 use crate::elicitation::{ElicitationQuestion, ElicitationResult};
@@ -46,6 +47,11 @@ pub struct ElicitationBus {
     tx: mpsc::Sender<BusMessage>,
     rx: Arc<Mutex<mpsc::Receiver<BusMessage>>>,
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<ElicitationResult>>>>,
+    /// Set by [`close`](Self::close) when the responder side has gone away for
+    /// good (for example, a headless host whose stdin reached EOF). Pending
+    /// and subsequent requests resolve to [`ElicitationResult::Cancelled`]
+    /// instead of waiting for an answer that can no longer arrive.
+    closed: Arc<AtomicBool>,
 }
 
 impl ElicitationBus {
@@ -57,6 +63,7 @@ impl ElicitationBus {
             tx,
             rx: Arc::new(Mutex::new(rx)),
             pending: Arc::new(Mutex::new(HashMap::new())),
+            closed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -65,12 +72,20 @@ impl ElicitationBus {
     /// Returns [`ElicitationResult::Cancelled`] if the bus is closed (no surface
     /// listening) — a question with no answerer is cancelled, not refused.
     pub async fn request(&self, req: ElicitationRequest) -> ElicitationResult {
+        if self.closed.load(Ordering::SeqCst) {
+            return ElicitationResult::Cancelled;
+        }
         let (responder_tx, responder_rx) = oneshot::channel();
         let msg = BusMessage {
             request: req,
             responder: responder_tx,
         };
         if self.tx.send(msg).await.is_err() {
+            return ElicitationResult::Cancelled;
+        }
+        // The bus may have been closed while this message was being enqueued.
+        // Nothing would ever take it out of the channel to answer it.
+        if self.closed.load(Ordering::SeqCst) {
             return ElicitationResult::Cancelled;
         }
         responder_rx.await.unwrap_or(ElicitationResult::Cancelled)
@@ -81,12 +96,22 @@ impl ElicitationBus {
     /// Returns `None` if the bus is closed. Each lock is scoped so a responder
     /// never waits behind a receiver that is itself waiting for a message.
     pub async fn next_request(&self) -> Option<ElicitationRequest> {
+        if self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
         let msg = {
             let mut rx = self.rx.lock().await;
             rx.recv().await?
         };
         {
             let mut pending = self.pending.lock().await;
+            if self.closed.load(Ordering::SeqCst) {
+                // The responder side is gone. Dropping the message resolves
+                // the requester as Cancelled and stops the forwarder instead
+                // of parking it in a map nobody will read again.
+                drop(msg);
+                return None;
+            }
             pending.insert(msg.request.id.clone(), msg.responder);
         }
         Some(msg.request)
@@ -121,6 +146,19 @@ impl ElicitationBus {
         count += pending.len();
         drop(pending);
         count
+    }
+
+    /// Close the bus for good because the responder side has gone away.
+    ///
+    /// [`abandon_all`](Self::abandon_all) only resolves requests already in
+    /// flight; a request made afterwards would still be queued and awaited
+    /// forever. A headless host whose stdin has reached EOF can never answer
+    /// again, so the reader calls this once and every pending and later
+    /// request resolves to [`ElicitationResult::Cancelled`]. Returns how many
+    /// requests were abandoned by the close.
+    pub async fn close(&self) -> usize {
+        self.closed.store(true, Ordering::SeqCst);
+        self.abandon_all().await
     }
 
     /// Whether any request is waiting for a response.
@@ -230,6 +268,58 @@ mod tests {
         assert!(!bus.has_pending().await);
         assert!(matches!(
             handle.await.unwrap(),
+            ElicitationResult::Cancelled
+        ));
+    }
+
+    #[tokio::test]
+    async fn close_cancels_pending_and_later_requests() {
+        let bus = ElicitationBus::new(4);
+        let req = ElicitationRequest {
+            id: "elic_5".into(),
+            questions: vec![question()],
+        };
+        let bus_clone = bus.clone();
+        let pending = tokio::spawn(async move { bus_clone.request(req).await });
+        let _ = bus.next_request().await.unwrap();
+        assert!(bus.has_pending().await);
+
+        assert_eq!(bus.close().await, 1);
+        assert!(matches!(
+            pending.await.unwrap(),
+            ElicitationResult::Cancelled
+        ));
+
+        // A request made after the close must not wait for an answer that can
+        // never arrive: it resolves immediately to Cancelled.
+        let later = ElicitationRequest {
+            id: "elic_6".into(),
+            questions: vec![question()],
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), bus.request(later))
+            .await
+            .expect("a closed bus must not wait for a responder");
+        assert!(matches!(result, ElicitationResult::Cancelled));
+    }
+
+    #[tokio::test]
+    async fn a_forwarder_that_receives_after_close_stops() {
+        let bus = ElicitationBus::new(4);
+        let req = ElicitationRequest {
+            id: "elic_7".into(),
+            questions: vec![question()],
+        };
+        // Enqueue before the close, then close before anyone receives it.
+        let bus_clone = bus.clone();
+        let pending = tokio::spawn(async move { bus_clone.request(req).await });
+        tokio::task::yield_now().await;
+        let _ = bus.close().await;
+        let received = tokio::time::timeout(std::time::Duration::from_secs(2), bus.next_request())
+            .await
+            .expect("next_request must not block on a closed bus");
+        assert!(received.is_none());
+        assert!(matches!(
+            pending.await.unwrap(),
             ElicitationResult::Cancelled
         ));
     }

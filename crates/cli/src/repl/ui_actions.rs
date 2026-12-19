@@ -850,8 +850,11 @@ pub async fn wait_for_sigterm(_signal: &mut Option<()>) {
 /// Read `control_response` lines from stdin for one turn.
 ///
 /// Unknown and malformed lines are ignored: stdin is shared with whatever
-/// else the host sends, and one bad line must not strand the turn. EOF ends
-/// the reader silently. The task is aborted when the turn ends.
+/// else the host sends, and one bad line must not strand the turn. EOF (or a
+/// read error) closes both buses: a host that closed its end can never answer
+/// again, so pending and later elicitations resolve as cancelled and pending
+/// and later permission requests as unapproved instead of hanging the turn
+/// forever. The task is aborted when the turn ends.
 pub fn spawn_headless_control_reader(
     bus: ConfirmationBus,
     approvals: PermissionSessionApprovals,
@@ -908,6 +911,14 @@ pub fn spawn_headless_control_reader(
                 bus.respond(&request_id, response).await;
             }
         }
+        // stdin is at EOF (or unreadable): no control_response can ever arrive
+        // again. Close both buses so a question or approval the turn is
+        // waiting on resolves (cancelled / unapproved) instead of parking the
+        // turn forever on a host that is no longer there.
+        if let Some((elic_bus, _)) = elicitation.as_ref() {
+            elic_bus.close().await;
+        }
+        bus.close().await;
     })
 }
 
