@@ -12,6 +12,7 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::sync::{Mutex, mpsc, oneshot};
 
 /// A request for user confirmation to execute a tool.
@@ -89,6 +90,11 @@ pub struct ConfirmationBus {
     rx: Arc<Mutex<mpsc::Receiver<BusMessage>>>,
     /// Store pending responders by request ID.
     pending: Arc<Mutex<HashMap<String, oneshot::Sender<ConfirmationResponse>>>>,
+    /// Set by [`close`](Self::close) when the UI side has gone away for good
+    /// (for example, a headless host whose stdin reached EOF). Pending and
+    /// subsequent requests resolve to `None` (unapproved) rather than waiting
+    /// for an answer that can no longer arrive.
+    closed: Arc<AtomicBool>,
 }
 
 impl ConfirmationBus {
@@ -100,6 +106,7 @@ impl ConfirmationBus {
             tx,
             rx: Arc::new(Mutex::new(rx)),
             pending: Arc::new(Mutex::new(HashMap::new())),
+            closed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -110,6 +117,9 @@ impl ConfirmationBus {
     ///
     /// Returns `None` if the bus is closed (no UI listening).
     pub async fn request(&self, req: ConfirmationRequest) -> Option<ConfirmationResponse> {
+        if self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
         let (responder_tx, responder_rx) = oneshot::channel();
 
         let msg = BusMessage {
@@ -122,6 +132,12 @@ impl ConfirmationBus {
             return None;
         }
 
+        // The bus may have been closed while this message was being enqueued.
+        // Nothing would ever take it out of the channel to answer it.
+        if self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
+
         // Wait for the response
         responder_rx.await.ok()
     }
@@ -130,6 +146,9 @@ impl ConfirmationBus {
     ///
     /// This is called from the UI side. Returns `None` if the bus is closed.
     pub async fn next_request(&self) -> Option<ConfirmationRequest> {
+        if self.closed.load(Ordering::SeqCst) {
+            return None;
+        }
         // Each guard is scoped so its lock is released before the next one is
         // taken: holding both would make a responder wait behind a receiver
         // that is itself waiting for a message.
@@ -140,6 +159,13 @@ impl ConfirmationBus {
         {
             // Store the responder so respond() can find it.
             let mut pending = self.pending.lock().await;
+            if self.closed.load(Ordering::SeqCst) {
+                // The UI side is gone. Dropping the message resolves the
+                // requester as unapproved and stops the forwarder instead of
+                // parking it in a map nobody will read again.
+                drop(msg);
+                return None;
+            }
             pending.insert(msg.request.id.clone(), msg.responder);
         }
         Some(msg.request)
@@ -187,6 +213,19 @@ impl ConfirmationBus {
         count += pending.len();
         drop(pending);
         count
+    }
+
+    /// Close the bus for good because the UI side has gone away.
+    ///
+    /// [`abandon_all`](Self::abandon_all) only resolves requests already in
+    /// flight; a request made afterwards would still be queued and awaited
+    /// forever. A headless host whose stdin has reached EOF can never answer
+    /// again, so the reader calls this once and every pending and later
+    /// request resolves to `None` (unapproved). Returns how many requests were
+    /// abandoned by the close.
+    pub async fn close(&self) -> usize {
+        self.closed.store(true, Ordering::SeqCst);
+        self.abandon_all().await
     }
 
     /// Check if there are pending requests waiting for a response.
@@ -365,5 +404,41 @@ mod tests {
         assert_eq!(responses.len(), 2);
         assert_eq!(responses[0], Some(ConfirmationResponse::Approved));
         assert_eq!(responses[1], Some(ConfirmationResponse::Denied));
+    }
+
+    #[tokio::test]
+    async fn close_cancels_pending_and_later_requests() {
+        let bus = ConfirmationBus::new(10);
+        let request = ConfirmationRequest {
+            id: "req_close_1".into(),
+            tool_name: "bash".into(),
+            arguments: "{}".into(),
+            path: None,
+            reason: "pending".into(),
+            allow_session: false,
+            context: HashMap::new(),
+        };
+        let bus_clone = bus.clone();
+        let pending = tokio::spawn(async move { bus_clone.request(request).await });
+        let _ = bus.next_request().await.unwrap();
+        assert!(bus.has_pending().await);
+
+        assert_eq!(bus.close().await, 1);
+        assert!(pending.await.unwrap().is_none());
+        assert!(bus.next_request().await.is_none());
+
+        let later = ConfirmationRequest {
+            id: "req_close_2".into(),
+            tool_name: "bash".into(),
+            arguments: "{}".into(),
+            path: None,
+            reason: "later".into(),
+            allow_session: false,
+            context: HashMap::new(),
+        };
+        let result = tokio::time::timeout(std::time::Duration::from_secs(2), bus.request(later))
+            .await
+            .expect("a closed bus must not wait for a UI");
+        assert!(result.is_none());
     }
 }
