@@ -1297,12 +1297,12 @@ dependencies = [
  "codape-core",
  "codape-ui",
  "hex",
- "oxc_allocator",
+ "oxc_allocator 0.155.0",
  "oxc_codegen",
  "oxc_diagnostics",
  "oxc_parser",
  "oxc_semantic",
- "oxc_span",
+ "oxc_span 0.163.0",
  "oxc_transformer",
  "rquickjs",
  "serde_json",
@@ -4288,7 +4288,19 @@ checksum = "45c8f46c8923b4afb4dd588d4684d5dd32332f1341225c066cc6af31094e7e3d"
 dependencies = [
  "allocator-api2",
  "hashbrown 0.17.1",
- "oxc_data_structures",
+ "oxc_data_structures 0.155.0",
+ "rustc-hash",
+]
+
+[[package]]
+name = "oxc_allocator"
+version = "0.163.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b3fbb8265e7955868b2535456ad5b35069a902135a87036fc079c4ae44df1318"
+dependencies = [
+ "allocator-api2",
+ "hashbrown 0.17.1",
+ "oxc_data_structures 0.163.0",
  "rustc-hash",
 ]
 
@@ -4299,13 +4311,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "35465751cfc99739fee42d8345b57d5b5087b462bea7bc5bb17d1f248e1efa22"
 dependencies = [
  "bitflags 2.13.2",
- "oxc_allocator",
- "oxc_ast_macros",
- "oxc_data_structures",
+ "oxc_allocator 0.155.0",
+ "oxc_ast_macros 0.155.0",
+ "oxc_data_structures 0.155.0",
  "oxc_diagnostics",
- "oxc_estree",
+ "oxc_estree 0.155.0",
  "oxc_regular_expression",
- "oxc_span",
+ "oxc_span 0.155.0",
  "oxc_str",
  "oxc_syntax",
 ]
@@ -4323,14 +4335,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxc_ast_macros"
+version = "0.163.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "63d79e5c84c03c6539683927c33ea58d470877e791d3fb4c520ad51a0062003e"
+dependencies = [
+ "phf 0.14.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.6",
+]
+
+[[package]]
 name = "oxc_ast_visit"
 version = "0.155.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6836d2fde033c44eae57ab1be3fcc7bd6a57465783bdfce654ca28064a334dbe"
 dependencies = [
- "oxc_allocator",
+ "oxc_allocator 0.155.0",
  "oxc_ast",
- "oxc_span",
+ "oxc_span 0.155.0",
  "oxc_syntax",
 ]
 
@@ -4342,14 +4366,14 @@ checksum = "75db0d260bb5493e31be0ab17651d428da5cd8c49ec2cf78d857e605d66385dd"
 dependencies = [
  "bitflags 2.13.2",
  "cow-utils",
- "oxc_allocator",
+ "oxc_allocator 0.155.0",
  "oxc_ast",
- "oxc_data_structures",
+ "oxc_data_structures 0.155.0",
  "oxc_ecmascript",
  "oxc_index",
  "oxc_semantic",
  "oxc_sourcemap",
- "oxc_span",
+ "oxc_span 0.155.0",
  "oxc_str",
  "oxc_syntax",
  "rustc-hash",
@@ -4379,6 +4403,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxc_data_structures"
+version = "0.163.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c18667bf56f05a000aec23f0b12b8a29bf85ac52e44924cfddc0f65de63e49dc"
+
+[[package]]
 name = "oxc_diagnostics"
 version = "0.155.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4388,7 +4418,7 @@ dependencies = [
  "cow-utils",
  "itoa",
  "memchr",
- "oxc_span",
+ "oxc_span 0.155.0",
  "percent-encoding",
  "smallvec",
  "textwrap",
@@ -4407,8 +4437,8 @@ dependencies = [
  "num-bigint 0.5.1",
  "num-traits",
  "oxc_ast",
- "oxc_data_structures",
- "oxc_span",
+ "oxc_data_structures 0.155.0",
+ "oxc_span 0.155.0",
  "oxc_str",
  "oxc_syntax",
 ]
@@ -4418,6 +4448,12 @@ name = "oxc_estree"
 version = "0.155.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5dcdd8235762cc9305d619842b73c1e89a0ebec8ccf2f27142ef597521443c1f"
+
+[[package]]
+name = "oxc_estree"
+version = "0.163.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4285e6192eefffcb6d2109e4f9bb4289ec4b2f7b7063c06045c6e725fb61d5ca"
 
 [[package]]
 name = "oxc_index"
@@ -4440,13 +4476,13 @@ dependencies = [
  "memchr",
  "num-bigint 0.5.1",
  "num-traits",
- "oxc_allocator",
+ "oxc_allocator 0.155.0",
  "oxc_ast",
- "oxc_data_structures",
+ "oxc_data_structures 0.155.0",
  "oxc_diagnostics",
  "oxc_ecmascript",
  "oxc_regular_expression",
- "oxc_span",
+ "oxc_span 0.155.0",
  "oxc_str",
  "oxc_syntax",
  "rustc-hash",
@@ -4460,10 +4496,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ae3f2c42773d16336a75d5c61dae45a34aea399f0b5399a7a25c8509d79662f"
 dependencies = [
  "bitflags 2.13.2",
- "oxc_allocator",
- "oxc_ast_macros",
+ "oxc_allocator 0.155.0",
+ "oxc_ast_macros 0.155.0",
  "oxc_diagnostics",
- "oxc_span",
+ "oxc_span 0.155.0",
  "oxc_str",
  "phf 0.14.0",
  "rustc-hash",
@@ -4478,14 +4514,14 @@ checksum = "b24ee2095e2ddac60c2063b59693bbf2b80936c8a9e036463b153a203857831b"
 dependencies = [
  "itertools 0.15.0",
  "memchr",
- "oxc_allocator",
+ "oxc_allocator 0.155.0",
  "oxc_ast",
  "oxc_ast_visit",
- "oxc_data_structures",
+ "oxc_data_structures 0.155.0",
  "oxc_diagnostics",
  "oxc_ecmascript",
  "oxc_index",
- "oxc_span",
+ "oxc_span 0.155.0",
  "oxc_str",
  "oxc_syntax",
  "rustc-hash",
@@ -4513,10 +4549,21 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0cb5bee6f7a9829ddc4d8c05102fe1aa7e2ca31c7ff0bcfbb7069ca977334840"
 dependencies = [
  "compact_str 0.10.0",
- "oxc_allocator",
- "oxc_ast_macros",
- "oxc_estree",
+ "oxc_allocator 0.155.0",
+ "oxc_ast_macros 0.155.0",
+ "oxc_estree 0.155.0",
  "oxc_str",
+]
+
+[[package]]
+name = "oxc_span"
+version = "0.163.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cdd378386fd44aeea07ac2802047c4bcb2e0eb4a8010d92d8a1ddfeae0690dfb"
+dependencies = [
+ "oxc_allocator 0.163.0",
+ "oxc_ast_macros 0.163.0",
+ "oxc_estree 0.163.0",
 ]
 
 [[package]]
@@ -4528,8 +4575,8 @@ dependencies = [
  "compact_str 0.10.0",
  "hashbrown 0.17.1",
  "memchr",
- "oxc_allocator",
- "oxc_estree",
+ "oxc_allocator 0.155.0",
+ "oxc_estree 0.155.0",
 ]
 
 [[package]]
@@ -4542,11 +4589,11 @@ dependencies = [
  "cow-utils",
  "dragonbox_ecma",
  "nonmax",
- "oxc_allocator",
- "oxc_ast_macros",
- "oxc_estree",
+ "oxc_allocator 0.155.0",
+ "oxc_ast_macros 0.155.0",
+ "oxc_estree 0.155.0",
  "oxc_index",
- "oxc_span",
+ "oxc_span 0.155.0",
  "oxc_str",
  "phf 0.14.0",
  "unicode-id-start",
@@ -4564,16 +4611,16 @@ dependencies = [
  "indexmap",
  "itoa",
  "memchr",
- "oxc_allocator",
+ "oxc_allocator 0.155.0",
  "oxc_ast",
  "oxc_ast_visit",
  "oxc_compat",
- "oxc_data_structures",
+ "oxc_data_structures 0.155.0",
  "oxc_diagnostics",
  "oxc_ecmascript",
  "oxc_regular_expression",
  "oxc_semantic",
- "oxc_span",
+ "oxc_span 0.155.0",
  "oxc_str",
  "oxc_syntax",
  "oxc_traverse",
@@ -4589,13 +4636,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b2ba98ff0dc34cb2e45bcbe3cee395e792298fad77ca63c574766571f859cc56"
 dependencies = [
  "itoa",
- "oxc_allocator",
+ "oxc_allocator 0.155.0",
  "oxc_ast",
  "oxc_ast_visit",
- "oxc_data_structures",
+ "oxc_data_structures 0.155.0",
  "oxc_ecmascript",
  "oxc_semantic",
- "oxc_span",
+ "oxc_span 0.155.0",
  "oxc_str",
  "oxc_syntax",
  "rustc-hash",
