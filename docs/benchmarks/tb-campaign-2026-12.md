@@ -1074,6 +1074,66 @@ model/channel, so neither zero is an engine defect to chase. The ordering
 lesson stands: pretrain first (255 turns, 1h18m), then biped alone (463 turns,
 4h29m) is what the plan channel's credit allowed to completion.
 
+## Dataset switch: a six-dataset probe pass (2026-12-19)
+
+With the TB 4.1 surface mined (Track-1 closeout), the next move was a cheap
+compatibility probe across other Harbor-registry datasets: 1–2 tasks each on
+the same host (2 vCPU / 4 GB), same kiwano channel, `codape 0.3.1`. Each probe
+asks three questions — does `codape_harbor_agent` work unchanged with the
+dataset's task format, do the task resources fit this host, and what does the
+verifier report.
+
+| dataset | survey | probe tasks → result |
+|---|---|---|
+| `silrlab/long-horizon-terminal-bench-2.0` | 77 tasks, 71 fit 2c/4G, all prebuilt, 90-min agent timeouts | `chem_reaction_smarts_application__02` **0.5** (32 steps, 9m); `nginx_location_regex_tryfiles_precedence__06` **0.5944** (123 steps, 29m) |
+| `terminal-bench/terminal-bench-2-1` | 89 tasks, 83 at 1c/2G, prebuilt, mostly 15-min timeouts | `polyglot-rust-c` **1.0** (12 turns); `prove-plus-comm` **1.0** (4 turns) |
+| `terminal-bench-pro/terminal-bench-pro` | 200 tasks, 181 at 1c/2G, all build-from-Dockerfile; **198 use an unreachable Aliyun registry** | `bash-ddos-traffic-analyzer` **1.0** (26 turns); `train-fraud-detection-model` **1.0** (8 turns) |
+| `terminal-bench-science/terminal-bench-science` | 70 tasks, 26 fit 2c/4G, all build, 8h agent timeouts | `dna-storage-codec` **0.0** (ctrf 4/6); `symbolic-regression` **0.0** (ctrf 1/2, after #244) |
+| `swe-bench/swe-bench-verified` | 500 tasks, 1c/4GB/3000s, Docker Hub `swebench/sweb.eval.*` | `sympy__sympy-16886` **1.0** (13 turns, 3m21s); `psf__requests-1142` **1.0** (34 turns, 5m08s) |
+| `cais/swebenchpro` | 731 tasks, 1c/4GB/3000s, Docker Hub `jefzda/sweap-images` | `vuls` **0.0** (24 turns, 8m10s; required tests 6 / passed 0); `flipt` **1.0** (50 turns, 14m50s after a disk retry) |
+| `tau3-bench` / `tau2-airline` | — | deliberately not probed (needs a user simulator) |
+
+### What the probe pass lost and found
+
+- **A real codape bug, found by `symbolic-regression` and fixed in #244.** The
+  trial hung after 51 turns: the model's short text message ended in `?`, so
+  the engine's heuristic elicitation emitted a `control_request`
+  (`subtype: elicitation`) on stdout — but the adapter runs
+  `codape -p --output-format stream-json < instruction.txt`, so stdin was at
+  EOF and no host could answer. The headless stdin reader exited silently at
+  EOF, left the elicitation bus open, and the turn waited forever (stream
+  silent from 08:00:14Z; SIGTERM'd after ~62 min; evidence saved as
+  `~/track1/evidence/symbolic-regression-hang-stream.jsonl`). #244 closes both
+  control buses on EOF (pending and later requests resolve to
+  `Cancelled` / unapproved) and adds an E2E for the closed-stdin case.
+  Re-probed on `0.3.1` + #244 (job `2026-12-19__18-21-36`): 248 turns over
+  3h16m, exit 0 / `success`, reward 0.0 valid (ctrf 1/2: anti-cheat passes,
+  `test_f1_meets_threshold` fails — model-level).
+- **A missing host tool, hit before the agent could be graded.** The first
+  TB-science probe's `dna-storage-codec` agent finished normally (148 turns,
+  `success`, artifacts delivered) but the verifier failed to build harbor's
+  egress-control sidecar (`harbor-prebuilt:harbor-docker-egress-control-sidecar…`,
+  exit 125 `unknown flag: --file`) because the Ubuntu Docker 29.1.3 install
+  had no `docker-buildx` plugin; every `verifier.environment.network_mode =
+  "no-network"` task is affected. Installed `docker-buildx 0.30.1`; a
+  `harbor job regrade` (job `2026-12-19__17-06-19`) then scored dna at 0.0
+  valid (ctrf 6 tests, 4 passed; fails `test_encoding`, `test_channel_trials`).
+- **`terminal-bench-pro` is network-blocked on this host.** 198/200 Dockerfiles
+  base on `skylensage-registry.cn-hangzhou.cr.aliyuncs.com`, which times out
+  from this host (120.26.27.123:443); the first probe (job
+  `2026-12-19__12-57-08`) failed in environment build (`RuntimeError`). Only
+  three docker.io-based tasks exist; they run and solve.
+- **SWE-pro images are large**: the two-task probe hit `ENOSPC` on the second
+  task (`flipt`, compressed image 1.85 GB) on the 13 GB free disk; running the
+  task alone on a cleaned disk solved it (job `2026-12-19__22-05-04`).
+  `docker builder prune` reclaims 6–7 GB of build cache after these jobs.
+- **Verifier conventions differ by dataset**: long-horizon-terminal-bench-2.0
+  and terminal-bench-pro write fractional/binary `reward.txt` without ctrf;
+  terminal-bench-2-1 and TB-science emit ctrf; swe-bench-verified writes
+  `reward.txt` + `report.json`; swebenchpro logs `Required tests / Passed
+  tests` in `test-stdout.txt`. `codape_harbor_agent` needed no change for any
+  of them.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
@@ -1160,3 +1220,24 @@ Near-miss batch A2 and its Claude pair arms (2026-12-10, main `ad669532`+):
   `2026-12-18__09-12-32` (pretrain, Claude arm 255 turns / 11-12 tests /
   reward 0.0) and `2026-12-18__10-30-22` (biped, Claude arm 463 turns / 0-3 /
   reward 0.0) — both valid measurements; both Tier C zeroes model-level
+
+Dataset-switch probes (2026-12-19, `codape 0.3.1`, jobs on the host under
+`~/probes/<dataset>/jobs`):
+
+- long-horizon-terminal-bench-2.0: `~/probes/lhtb2/jobs/2026-12-19__12-06-42`
+  — chem 0.5, nginx 0.5944
+- terminal-bench-2-1: `~/probes/tb21/jobs/2026-12-19__12-47-39` — polyglot-rust-c
+  1.0, prove-plus-comm 1.0
+- terminal-bench-pro: `~/probes/tbpro/jobs/2026-12-19__12-57-08` (registry
+  blocked, RuntimeError x2) and `~/probes/tbpro2/jobs/2026-12-19__13-01-54` —
+  bash-ddos-traffic-analyzer 1.0, train-fraud-detection-model 1.0
+- terminal-bench-science: `~/probes/tbsci/jobs/2026-12-19__13-15-23` (dna
+  verifier buildx failure; symbolic hung on elicitation, SIGTERM'd),
+  `~/probes/tbsci/regrade1/2026-12-19__17-06-19` (dna regrade 0.0 valid), and
+  `~/probes/tbsci2/jobs/2026-12-19__18-21-36` (symbolic on 0.3.1+#244, 0.0
+  valid, 248 turns)
+- swe-bench-verified: `~/probes/swebench/jobs/2026-12-19__21-39-14` — sympy
+  1.0, requests 1.0
+- cais/swebenchpro: `~/probes/swebenchpro/jobs/2026-12-19__21-51-09` (vuls
+  0.0 valid; flipt ENOSPC) and `~/probes/swebenchpro2/jobs/2026-12-19__22-05-04`
+  (flipt retry, 1.0)
