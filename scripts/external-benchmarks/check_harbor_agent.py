@@ -682,6 +682,72 @@ def check_raw_stream_collected(module) -> None:
           "an empty transcript must not be collected as a file")
 
 
+def check_aborted_stream_collected(module) -> None:
+    """A run aborted mid-command must still leave its transcript behind.
+
+    Harbor ends an over-budget trial by cancelling the `run` coroutine while
+    Codape is still writing STREAM_PATH inside the container; `_record` only
+    runs after `exec_as_agent` returns, so every AgentTimeoutError trial used
+    to carry no `codape-stream.jsonl` at all — the one moment the transcript
+    is needed to tell a slow model from a stuck engine. Cancellation and a
+    transport failure both have to save what exists and re-raise the original
+    exception unchanged.
+    """
+    stream = transcript(TEXT, TOOL_USE, TOOL_RESULT, RESULT)
+    agent = _agent(module)
+    stub = _ExecStub({"codape-stream.jsonl": stream})
+    stub.bind(agent)
+
+    async def cancelled(_environment, command, *, timeout_sec=None, **_kw):
+        raise asyncio.CancelledError()
+
+    agent.exec_as_agent = cancelled
+    try:
+        asyncio.run(agent.run("do it", stub, module.AgentContext()))
+    except asyncio.CancelledError:
+        pass
+    except BaseException as exc:  # noqa: BLE001 - the original type is the point
+        check(False, f"a cancelled run raised {type(exc).__name__} instead of cancelling")
+        return
+    else:
+        check(False, "a cancelled run returned normally")
+        return
+    collected = agent.logs_dir / "codape-stream.jsonl"
+    check(collected.exists(),
+          "a cancelled run must still collect the raw stream before teardown")
+    if collected.exists():
+        check(collected.read_text(encoding="utf-8") == stream,
+              "the aborted stream must be byte-identical, not re-encoded")
+
+    class _Boom(RuntimeError):
+        pass
+
+    failed = _agent(module)
+    fstub = _ExecStub({"codape-stream.jsonl": stream})
+    fstub.bind(failed)
+
+    async def boom(_environment, command, *, timeout_sec=None, **_kw):
+        raise _Boom("docker exec died")
+
+    failed.exec_as_agent = boom
+    try:
+        asyncio.run(failed.run("do it", fstub, module.AgentContext()))
+    except _Boom:
+        pass
+    except BaseException as exc:  # noqa: BLE001
+        check(False, f"a failed exec was replaced by {type(exc).__name__}")
+        return
+    else:
+        check(False, "a failed exec must propagate its exception")
+        return
+    fcollected = failed.logs_dir / "codape-stream.jsonl"
+    check(fcollected.exists(),
+          "a failed exec must still collect the raw stream before re-raising")
+    if fcollected.exists():
+        check(fcollected.read_text(encoding="utf-8") == stream,
+              "a failed exec's collected stream must be byte-identical")
+
+
 def check_local_binary_identity(module) -> None:
     """A trial built from the tree must not be recorded as the release.
 
@@ -1662,6 +1728,7 @@ def main() -> int:
         ("metrics", check_metrics),
         ("step_metrics", check_step_metrics),
         ("raw_stream_collected", check_raw_stream_collected),
+        ("aborted_stream_collected", check_aborted_stream_collected),
         ("failure_is_attributable", check_failure_is_attributable),
         ("timeout", check_timeout),
         ("mcp_servers", check_mcp_servers),

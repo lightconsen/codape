@@ -765,12 +765,24 @@ class CodapeHarborAgent(BaseInstalledAgent):
             if self._timeout_sec is not None
             else None
         )
-        await self.exec_as_agent(
-            environment,
-            command=command,
-            env=self._env(),
-            timeout_sec=exec_timeout,
-        )
+        try:
+            await self.exec_as_agent(
+                environment,
+                command=command,
+                env=self._env(),
+                timeout_sec=exec_timeout,
+            )
+        except BaseException:
+            # Harbor's agent-budget timer cancels this coroutine while Codape is
+            # still running inside the container (AgentTimeoutError), and a
+            # transport failure can raise before the command ends. `_record`
+            # below never runs then, the container and its STREAM_PATH are torn
+            # down, and a timed-out trial carries no transcript — exactly when
+            # the transcript is needed to tell a slow model from a stuck engine.
+            # Save what exists while the container is still there, then re-raise
+            # the original exception unchanged.
+            await self._collect_aborted_stream(environment)
+            raise
 
         summary = await self._record(environment, context)
 
@@ -816,12 +828,7 @@ class CodapeHarborAgent(BaseInstalledAgent):
         parsed `result` frame is returned so the caller can tell a finished run
         from one its own timer cut short.
         """
-        transcript = ""
-        result = await environment.exec(
-            command=f"cat {STREAM_PATH} 2>/dev/null || true"
-        )
-        if result.return_code == 0:
-            transcript = result.stdout or ""
+        transcript = await self._read_transcript(environment)
 
         summary = parse_result_summary(transcript)
         exit_result = await environment.exec(
@@ -893,13 +900,44 @@ class CodapeHarborAgent(BaseInstalledAgent):
         # question was answerable only because the *Claude* arm happened to
         # persist raw frames). Written even when the trajectory parse fails:
         # a malformed transcript is precisely the artifact worth keeping.
-        if transcript:
-            try:
-                self.logs_dir.mkdir(parents=True, exist_ok=True)
-                (self.logs_dir / "codape-stream.jsonl").write_text(transcript, encoding="utf-8")
-            except OSError as error:
-                print(f"warning: could not collect the raw stream: {error}", file=sys.stderr)
+        self._write_raw_stream(transcript)
         return summary
+
+    async def _read_transcript(self, environment: BaseEnvironment) -> str:
+        """Read the in-container raw stream; empty when there is none."""
+        result = await environment.exec(
+            command=f"cat {STREAM_PATH} 2>/dev/null || true"
+        )
+        if result.return_code == 0:
+            return result.stdout or ""
+        return ""
+
+    def _write_raw_stream(self, transcript: str) -> None:
+        """Write the raw transcript next to trajectory.json; empty saves nothing."""
+        if not transcript:
+            return
+        try:
+            self.logs_dir.mkdir(parents=True, exist_ok=True)
+            (self.logs_dir / "codape-stream.jsonl").write_text(transcript, encoding="utf-8")
+        except OSError as error:
+            print(f"warning: could not collect the raw stream: {error}", file=sys.stderr)
+
+    async def _collect_aborted_stream(self, environment: BaseEnvironment) -> None:
+        """Best-effort transcript capture for a run that was aborted mid-command.
+
+        Called from the cancellation/failure path of `run`: the trial's
+        `_record` only runs after a completed exec, so without this the stream
+        of every AgentTimeoutError trial died with the container.
+        """
+        try:
+            transcript = await self._read_transcript(environment)
+        except Exception as error:  # noqa: BLE001 - never mask the abort being re-raised
+            print(
+                f"warning: could not read the raw stream after an aborted run: {error}",
+                file=sys.stderr,
+            )
+            return
+        self._write_raw_stream(transcript)
 
     def _render_instruction_placeholder(self) -> str | None:
         # The rendered instruction is already on disk from `run`; read it back
