@@ -467,6 +467,19 @@ impl PtySession {
         self.wait_for_any_text(&[needle], timeout)
     }
 
+    /// Wait for the current turn to finish and the engine to be handed back.
+    ///
+    /// The reply text streams while the engine still owns the session's
+    /// messages; `Completed in` is drawn on the statusline only once the
+    /// turn-result branch has restored the engine and its transcript. Tests
+    /// that read session state (`/copy`, `/compact`, the rewind list) must
+    /// wait for completion rather than for the reply text: acting in between
+    /// sees an empty session (the race that flaked #246, #248 and the
+    /// rewind-list test on #253).
+    fn wait_for_turn_complete(&self, timeout: Duration) -> String {
+        self.wait_for_text("Completed in", timeout)
+    }
+
     fn wait_for_raw_text(&self, needle: &str, timeout: Duration) -> String {
         let deadline = Instant::now() + timeout;
         let needle = squeeze_whitespace(needle);
@@ -1268,9 +1281,12 @@ fn copy_puts_the_session_text_on_the_clipboard_end_to_end() {
     session.wait_for_text(WELCOME_READY, SCREEN_TIMEOUT);
 
     // A real turn, so the session has something to copy. The static server's
-    // answer is what the clipboard should contain.
+    // answer is what the clipboard should contain. Wait for the turn to
+    // finish: `/copy` reads the session's restored messages, and during
+    // streaming the session has none yet.
     session.send_line("hello");
     session.wait_for_text("Hello!", SCREEN_TIMEOUT);
+    session.wait_for_turn_complete(SCREEN_TIMEOUT);
 
     session.send_line("/copy");
     let screen = session.wait_for_text("Copied the transcript", SCREEN_TIMEOUT);
@@ -2919,8 +2935,10 @@ fn compact_after_history_keeps_session_usable() {
     session.wait_for_text(WELCOME_READY, SCREEN_TIMEOUT);
     session.send_line("hello");
     session.wait_for_any_text(&["Hello!", "happy to help"], SCREEN_TIMEOUT);
+    session.wait_for_turn_complete(SCREEN_TIMEOUT);
     session.send_line("long response");
     session.wait_for_text("TAIL: final sentence visible.", SCREEN_TIMEOUT);
+    session.wait_for_turn_complete(SCREEN_TIMEOUT);
     // Five user turns: `reactive_compact` keeps the first prompt and the last
     // three turns, so there is a middle to drop. Four turns leave an empty
     // range and the command reports "already compact" instead. Each prompt
@@ -2935,6 +2953,7 @@ fn compact_after_history_keeps_session_usable() {
     ] {
         session.send_line(prompt);
         session.wait_for_text(answer, SCREEN_TIMEOUT);
+        session.wait_for_turn_complete(SCREEN_TIMEOUT);
     }
     session.send_line("/compact");
     let screen =
@@ -4224,6 +4243,10 @@ fn the_rewind_list_lists_the_turns_messages() {
     session.wait_for_text(WELCOME_READY, SCREEN_TIMEOUT);
     session.send_line("hello");
     session.wait_for_text("Hello!", SCREEN_TIMEOUT);
+    // The rewind list reads the engine's messages, which are only restored
+    // to the session when the turn ends: opening it mid-stream renders the
+    // "Nothing to rewind to" placeholder and never refreshes.
+    session.wait_for_turn_complete(SCREEN_TIMEOUT);
 
     session.send_bytes(b"\x1br"); // Alt+R
     let screen = session.wait_for_text("Rewind to message", SCREEN_TIMEOUT);
