@@ -1,15 +1,37 @@
 version: 2
 updates:
+  # Dependency version updates run monthly and arrive grouped: a patch or
+  # minor bump with no security or bug-fix value is not worth its own PR and
+  # full CI matrix run (#246-#249). Security-update PRs are a separate
+  # Dependabot channel and are still opened as soon as an advisory lands.
   - package-ecosystem: cargo
     directory: "/"
     schedule:
-      interval: weekly
-    open-pull-requests-limit: 5
+      interval: monthly
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "deps"
+    groups:
+      cargo-minor-patch:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+    ignore:
+      # Lockstep family: seven crates pinned together at 0.155 in
+      # crates/mods/Cargo.toml. A single-crate bump breaks type compatibility
+      # across the family (#130, #250); upgrade all of them in one coordinated
+      # change when a new release is needed.
+      - dependency-name: "oxc_*"
   - package-ecosystem: github-actions
     directory: "/"
     schedule:
-      interval: weekly
+      interval: monthly
+    open-pull-requests-limit: 2
     commit-message:
       prefix: "ci"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
