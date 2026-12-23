@@ -35,3 +35,9 @@ updates:
       github-actions:
         patterns:
           - "*"
+    ignore:
+      # Its tags are Rust toolchain versions, not semver action releases;
+      # Dependabot mis-read them and proposed `@1.120` (nonexistent Rust
+      # 1.120.0, broke every job — #254). Toolchain pins are updated by hand
+      # together with rust-toolchain.toml.
+      - dependency-name: "dtolnay/rust-toolchain"
