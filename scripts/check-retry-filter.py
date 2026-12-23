@@ -20,6 +20,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 FILTER = ROOT / "scripts" / "retry-filter.jq"
+WORKFLOW = ROOT / ".github" / "workflows" / "retry-cancelled.yml"
 
 # Each case: (name, jobs, ids the filter must select)
 CASES: list[tuple[str, list[dict], list[int]]] = [
@@ -107,7 +108,33 @@ def main() -> int:
     if failures:
         sys.exit(f"{failures} case(s) wrong; fix {FILTER.name} or this table")
     print(f"{len(CASES)} cases pass.")
+    check_workflow_reads_filter()
     return 0
+
+
+def check_workflow_reads_filter() -> None:
+    """The retry step reads `scripts/retry-filter.jq` from the workspace.
+
+    `workflow_run` runs the default branch's workflow file, but the job's
+    workspace is empty unless it checks the repository out. Without the
+    checkout the `cat` fails, the selector is empty, and the retry silently
+    does nothing — which is how #254's cancelled macOS job went un-retried. A
+    selector that is tested but never read is the same silent failure the
+    filter file was introduced to stop.
+    """
+    text = WORKFLOW.read_text(encoding="utf-8")
+    use = "cat scripts/retry-filter.jq"
+    use_at = text.find(use)
+    if use_at == -1:
+        sys.exit(f"{WORKFLOW.name} no longer reads {use.removeprefix('cat ')!r}; update this check")
+    checkout_at = text.find("uses: actions/checkout")
+    if checkout_at == -1:
+        sys.exit(
+            f"{WORKFLOW.name} never checks the repository out, so {use!r} cannot find the selector"
+        )
+    if checkout_at > use_at:
+        sys.exit(f"{WORKFLOW.name} checks out the repository only after {use!r}")
+    print("ok   workflow checks out the repository before reading the selector")
 
 
 if __name__ == "__main__":

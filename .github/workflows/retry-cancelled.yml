@@ -72,6 +72,13 @@ jobs:
       RUN_ID: ${{ github.event.workflow_run.id }}
       REPO: ${{ github.repository }}
     steps:
+      # The job selector lives in scripts/retry-filter.jq on the default branch
+      # (`workflow_run` reads this workflow file from the default branch). The
+      # checkout is what puts that file in the workspace: without it the `cat`
+      # in the step below fails, the selector is empty, and every retry quietly
+      # does nothing (#254's cancelled macOS job was the first time that
+      # mattered).
+      - uses: actions/checkout@v7
       # This step must not exit non-zero on any path it takes deliberately. A
       # red step here cannot re-run itself (this is a separate workflow, so
       # `rerun-failed-jobs` on `CI` cannot reach it), but it would bury the
