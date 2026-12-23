@@ -134,7 +134,20 @@ def check_workflow_reads_filter() -> None:
         )
     if checkout_at > use_at:
         sys.exit(f"{WORKFLOW.name} checks out the repository only after {use!r}")
+    # `/actions/runs/{id}/jobs` returns 30 jobs per page by default and the CI
+    # matrix is 40 jobs; the cancelled job sat on page 2 and the retry reported
+    # "nothing to retry" (run 51232132309). The selector must see every page.
+    jobs_at = text.find("actions/runs/$RUN_ID/jobs")
+    if jobs_at == -1:
+        sys.exit(f"{WORKFLOW.name} no longer lists the run's jobs; update this check")
+    call_start = text.rfind("gh api", 0, jobs_at)
+    jobs_call = text[call_start : jobs_at + 60]
+    if "--paginate" not in jobs_call and "per_page=100" not in jobs_call:
+        sys.exit(
+            f"{WORKFLOW.name} lists jobs without pagination; a job past the first 30 is invisible"
+        )
     print("ok   workflow checks out the repository before reading the selector")
+    print("ok   workflow paginates the jobs listing")
 
 
 if __name__ == "__main__":
