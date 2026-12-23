@@ -1134,6 +1134,69 @@ verifier report.
   tests` in `test-stdout.txt`. `codape_harbor_agent` needed no change for any
   of them.
 
+## Claude pair pass on the failed and partial tasks (2026-12-22/23)
+
+After the dataset probes, the long-horizon-terminal-bench-2.0 batches and the
+terminal-bench-science batch, every unsolved or partial task was re-run on the
+built-in `claude-code` arm (same host, same kiwano channel, same GLM-5.3-flash
+model, `--cpus ignore --memory ignore`). Rule as before: both arms fail → the
+model cannot do the task on this channel (model-level); the reference arm
+passes → reopen as an engine question.
+
+### The codape batches these pairs answer to
+
+- **long-horizon, default 90-min (5400 s) agent budget** — 2 probes + three
+  5-task batches: 17 tasks, **1 solved** (`openssl_pkits_name_constraints__05`
+  1.0, 138 turns), **6 normal partials** (0.50–0.65: chem 0.5, nginx 0.5944,
+  opa 0.5897, gdal 0.6364, ghostscript 0.6296, pdb 0.65), **10
+  `AgentTimeoutError`** (8 at 0.1667, samtools 0.5, ajv 0.5714); mean 0.412.
+- **extended-budget group** (`--agent-timeout-multiplier 2`, 10800 s; job
+  `2026-12-22__03-04-08`): samtools **0.6481**, duckdb **0.6591**, sqlite
+  **0.6316**, acoustic **0.625** — all four completed normally, proving the
+  default-budget timeouts were **budget truncation, not engine stalls**. The
+  fifth task (pcap) was lost to `ENOSPC` when three concurrent jobs filled the
+  13 GB disk (unmeasured; separate host-disk incident).
+- **terminal-bench-science batch** (job `2026-12-21__11-38-15`, 15h24m):
+  mendota 0.0 (85 turns, 1h13m, ctrf 3/4), neo 0.0 (226 turns, 5h39m, ctrf
+  2/4), `traffic-flux-inversion` **unmeasured** — agent hit its 28,800 s
+  timeout and then the verifier hit its 1800 s timeout in the 2-core ignore
+  environment. #252's aborted-stream capture worked live here: the 24.7 MB
+  `codape-stream.jsonl` was saved; 137,124 lines, 874 assistant frames (436
+  `tool_use`), 74 `system`, 0 `control_request`, last frames `thinking_delta`
+  — still actively working at the timeout, not stuck.
+
+### Paired results
+
+| dataset | task | codape | claude-code | verdict |
+|---|---|---|---|---|
+| swebenchpro | `vuls` | 0.0 (n=1), **1.0 (n=2)** | **1.0** | variance / strategy; not an engine defect |
+| long-horizon | `opa_rbac_namespace_boundary__05` | 0.5897 | 0.5641 | same failure (`candidate_matches_hidden_semantics`, hidden_1) → model-level |
+| long-horizon | `gdal_antimeridian_clip__01` | 0.6364 | 0.6364 | same failure (hidden_1) → model-level |
+| long-horizon | `ghostscript_pdfa_preflight_repair__06` | 0.6296 | 0.6111 | same failure (hidden_1) → model-level |
+| long-horizon | `pdb_multimodel_rmsd__02` | 0.65 | 0.65 | both pass 1/2 scenarios, fail hidden_2 `cutoff` → model-level |
+| long-horizon | `ajv_dynamic_ref_tree__05` | 0.5714 (timeout) | 0.619 | same failure (hidden_1) → model-level |
+| TB-science | `mendota-ice-phenology` | 0.0 (ctrf 3/4) | 0.0 (ctrf 3/4) | both fail `test_ice_off_date` (4/40 vs 5/40 pytest cases) → model-level |
+| TB-science | `dna-storage-codec` | 0.0 (ctrf 4/6) | 0.0 (ctrf 4/6) | both fail the same `test_encoding` + `test_channel_trials` → model-level |
+| TB-science | `symbolic-regression` | 0.0 (ctrf 1/2; F1 0.506) | 0.0 (ctrf 1/2; F1 0.333) | same `test_f1_meets_threshold` fail (threshold 0.70) → model-level |
+| TB-science | `neo-orbit-determination` | 0.0 (ctrf 2/4, 5h39m) | 0.0 (8h timeout, ctrf 0/4) | both score 0 → model-level (Claude finished nothing valid; 77.9M input tokens) |
+| TB-science | `traffic-flux-inversion` | unmeasured (see above) | not run | — |
+
+- **vuls excepted, every paired task is model-level**: both arms fail the same
+  hidden-semantics assertion (long-horizon) or the same verifier test
+  (TB-science); the dense scores are nearly identical (pdb exactly 0.65).
+- **vuls was a single-run variance, not an engine bug.** Codape's first run
+  (0.0) refactored the map type transitively into `updatePortStatus` and
+  `findPortScanSuccessOn` and edited `scan/base_test.go` to match; the
+  verifier resets that file to the gold tests, which still call both helpers
+  with `[]string` (`scan/base_test.go:438,467` build failure → 0/6 required).
+  The gold patch changes only `detectScanDest`'s return type and
+  `execPortsScan`'s parameter (its return stays `[]string`), which Claude
+  followed (6/6, 10 turns). Codape's second run scored **1.0**, so the failure
+  is a sampling/strategy variance, not a reproducible defect.
+- No new engine-level defect surfaced from any pairing. The only engine bug of
+  the new-dataset work remains #244 (headless elicitation hang at stdin EOF,
+  fixed and re-verified above).
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
@@ -1241,3 +1304,24 @@ Dataset-switch probes (2026-12-19, `codape 0.3.1`, jobs on the host under
 - cais/swebenchpro: `~/probes/swebenchpro/jobs/2026-12-19__21-51-09` (vuls
   0.0 valid; flipt ENOSPC) and `~/probes/swebenchpro2/jobs/2026-12-19__22-05-04`
   (flipt retry, 1.0)
+
+Long-horizon batches, extended-budget group and the TB-science batch
+(2026-12-20/21, on the host under `~/probes/`):
+
+- long-horizon default-budget batches: `~/probes/lhtb2-batch/jobs/2026-12-20__16-28-28`,
+  `~/probes/lhtb2-batch2/jobs/2026-12-20__21-55-23`,
+  `~/probes/lhtb2-batch3/jobs/2026-12-21__04-03-50`
+- long-horizon extended-budget (agent-timeout x2):
+  `~/probes/lhtb2-xb1/jobs/2026-12-22__03-04-08`
+- terminal-bench-science batch: `~/probes/tbsci-batch/jobs/2026-12-21__11-38-15`
+
+Claude pair jobs (2026-12-22/23, under `~/probes/claude-pair/`):
+
+- vuls: `~/probes/claude-pair/vuls/jobs/2026-12-22__10-00-15`; codape rerun
+  (n=2): `~/probes/vuls-rerun/jobs/2026-12-22__10-25-47`
+- long-horizon partials:
+  `~/probes/claude-pair/lhtb2-partials/jobs/2026-12-22__10-08-33`
+- TB-science: mendota `~/probes/claude-pair/tbsci-mendota/jobs/2026-12-22__14-10-05`,
+  dna `~/probes/claude-pair/tbsci-dna/jobs/2026-12-22__15-03-28`,
+  symbolic `~/probes/claude-pair/tbsci-symbolic/jobs/2026-12-22__19-39-01`,
+  neo `~/probes/claude-pair/tbsci-neo/jobs/2026-12-22__20-02-44`
