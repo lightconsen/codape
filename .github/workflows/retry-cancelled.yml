@@ -143,7 +143,12 @@ jobs:
           # The selector lives in scripts/retry-filter.jq so it can be tested
           # (scripts/check-retry-filter.py); inlined here it could only ever fail
           # by silently matching nothing.
-          list=$(gh api "repos/$REPO/actions/runs/$RUN_ID/jobs" \
+          # The jobs endpoint pages at 30 by default and CI now has 40 jobs, so
+          # the cancelled macOS job sat on page 2 unseen ("No failed or
+          # cancelled test job to re-run" on run 51232132309). Ask for the max
+          # page size and follow pagination so a growing matrix cannot hide a
+          # cut-off job again.
+          list=$(gh api --paginate "repos/$REPO/actions/runs/$RUN_ID/jobs?per_page=100" \
             --jq "$(cat scripts/retry-filter.jq)") || {
             echo "::warning::Could not list the jobs of run $RUN_ID; not retrying."
             exit 0
