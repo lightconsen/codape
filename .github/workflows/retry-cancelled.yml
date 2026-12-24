@@ -214,7 +214,21 @@ jobs:
             [[ -n "$id" ]] || continue
             if [[ ! -f "/tmp/$name.ready" ]]; then
               echo "$name: log still unavailable after 3 attempts"
-              unreadable=true
+              # A job cancelled before a runner ever acquired it has no log at
+              # all (the logs endpoint answers 404), but GitHub reserves the
+              # `cancelled` conclusion for a job it stopped, never for a step
+              # that returned non-zero — so the job record alone settles it.
+              # That is the hosted-macOS capacity case (runner_name empty,
+              # steps=0, cancelled after 15 minutes queued) that left PR #258
+              # red even though the selector now finds the job.
+              job_state=$(gh api "repos/$REPO/actions/jobs/$id" \
+                --jq '.conclusion // .status') || job_state=""
+              echo "$name: job state without a log: ${job_state:-unknown}"
+              if [[ "$job_state" == "cancelled" ]]; then
+                cut_off=true
+              else
+                unreadable=true
+              fi
               continue
             fi
             log="/tmp/$name.log"
