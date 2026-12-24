@@ -146,8 +146,17 @@ def check_workflow_reads_filter() -> None:
         sys.exit(
             f"{WORKFLOW.name} lists jobs without pagination; a job past the first 30 is invisible"
         )
+    # A job cancelled before a runner acquired it has no log (the logs
+    # endpoint 404s); the retry must fall back to the job's own conclusion
+    # instead of treating it as unreadable.
+    if "job state without a log" not in text or ".conclusion // .status" not in text:
+        sys.exit(
+            f"{WORKFLOW.name} gives up on a job with no log instead of reading its conclusion; "
+            "a runner-cancelled job would never be retried"
+        )
     print("ok   workflow checks out the repository before reading the selector")
     print("ok   workflow paginates the jobs listing")
+    print("ok   workflow classifies a log-less cancelled job from its conclusion")
 
 
 if __name__ == "__main__":
