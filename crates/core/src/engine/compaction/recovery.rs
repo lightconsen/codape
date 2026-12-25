@@ -196,13 +196,27 @@ impl QueryEngine {
                 self.heuristic_budget(thresholds.landing(), measured_tokens, estimated_tokens);
             let floor = estimated_tokens.saturating_sub(fixed_tokens) / 4;
             let minimum_tokens = fixed_tokens.saturating_add(floor);
-            if !blocked && !turn.provider_overflowed && landing_tokens <= minimum_tokens {
+            // When even the smallest possible request (the irreducible fixed
+            // overhead plus the quarter-history floor) exceeds the window
+            // itself, no pass can ever make it sendable. Retrying compaction
+            // every turn just burns budget and working context — report it
+            // instead, blocked line included. (A 32K-window stress run with a
+            // 15-20K fixed prompt compacted on nearly every turn this way.)
+            let window_tokens = self.context_window().tokens;
+            let window_heuristic =
+                self.heuristic_budget(window_tokens, measured_tokens, estimated_tokens);
+            let fills_window = minimum_tokens >= window_heuristic;
+            if fills_window
+                || (!blocked && !turn.provider_overflowed && landing_tokens <= minimum_tokens)
+            {
                 tracing::warn!(
                     measured_tokens,
                     fixed_tokens,
                     landing_tokens,
                     minimum_tokens,
-                    "compaction cannot reach the landing line; the request's fixed part fills it"
+                    window_tokens,
+                    fills_window,
+                    "compaction cannot fit the request; its irreducible fixed part fills the window"
                 );
                 return CompactOutcome::Uncompactable {
                     fixed_tokens,
