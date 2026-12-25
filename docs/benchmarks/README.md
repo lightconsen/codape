@@ -13,6 +13,7 @@ history live in [benchmark.md](benchmark.md).
 | [tb-campaign-2026-12.md](tb-campaign-2026-12.md) | TB 4.1, Codape 0.2.5 vs Claude Code | December campaign; three engine defects found and fixed |
 | [tb-codape-vs-claude.md](tb-codape-vs-claude.md) | TB 4.1, same-model head-to-head | the nine-task pair; the ~98%-reasoning finding |
 | [benchmark.md](benchmark.md) | SWE-bench, ProgramBench, cross-benchmark ledger | run histories + the failure ledger |
+| [summary.md](summary.md) | all benchmarks | consolidated testing status, next-test plan, and capability notes (2026-12-24) |
 
 ## Plans (not yet run)
 
