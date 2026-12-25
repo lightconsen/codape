@@ -316,7 +316,7 @@ async fn a_remembered_window_is_read_by_the_next_session() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        stdout.contains("context window is still full after compaction"),
+        stdout.contains("irreducible fixed overhead fills the window"),
         "the remembered 1 000-token window was not used:\n{stdout}"
     );
 }
@@ -333,7 +333,7 @@ async fn a_tiny_context_window_refuses_the_request_with_a_reason() {
         "a blocked context still sent the turn: {tiny_systems:?}"
     );
     assert!(
-        tiny_stdout.contains("context window is still full after compaction"),
+        tiny_stdout.contains("irreducible fixed overhead fills the window"),
         "the refusal did not explain itself: {tiny_stdout}"
     );
 }
