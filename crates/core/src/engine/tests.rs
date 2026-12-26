@@ -7205,6 +7205,64 @@ async fn a_request_whose_fixed_part_fills_the_landing_line_is_uncompactable() {
     }
 }
 
+/// A window smaller than the request's irreducible overhead cannot be fixed
+/// by any compaction pass: the blocked path must report that once instead of
+/// escalating the ladder or compacting again on every turn.
+#[tokio::test]
+async fn a_window_smaller_than_the_irreducible_overhead_fails_early_instead_of_compacting() {
+    let (mut engine, mut rx, _session) = make_test_engine();
+    engine.learn_context_window(32_000);
+    let mut turn = TurnRuntime::new(TokenBudget::with_defaults());
+    turn.messages = vec![Message::system("s"), Message::user("x".repeat(4_000))];
+    turn.set_history_range(1, 2);
+    let prefix = turn.context_prefix_tokens();
+    // The provider measured the request at 40 000 tokens, 36 000 of them
+    // fixed overhead — past the 29 000 blocked line of a 32K window, and the
+    // fixed part alone exceeds the window.
+    engine.usage_anchor = Some(UsageAnchor {
+        history_messages: 1,
+        prefix_tokens: prefix,
+        prompt_tokens: 40_000,
+        fixed_tokens: 36_000,
+    });
+    assert!(
+        engine
+            .compact_thresholds()
+            .level(engine.turn_context_tokens(&turn))
+            == compact::ContextLevel::Blocked,
+        "the fixture must be past the blocked line"
+    );
+
+    let reason = engine
+        .maybe_compact_on_threshold(&mut turn, &SubmitOptions::default(), 1)
+        .await;
+    let Some(TerminalReason::Error(message)) = reason else {
+        panic!("expected a context error, got {reason:?}");
+    };
+    assert!(
+        message.contains("irreducible fixed overhead"),
+        "the error must say why compaction cannot help: {message}"
+    );
+
+    let mut compacted = false;
+    let mut uncompactable = false;
+    while let Ok(event) = rx.try_recv() {
+        match event {
+            EngineEvent::Compaction(CompactionEvent::Uncompactable { .. }) => {
+                uncompactable = true;
+            }
+            EngineEvent::Compaction(CompactionEvent::Compacted { .. }) => compacted = true,
+            _ => {}
+        }
+    }
+    assert!(
+        !compacted,
+        "no compaction pass may run for an irreducible request"
+    );
+    assert!(uncompactable, "the stand-down must be observable");
+    assert_eq!(turn.history().len(), 1, "history must be untouched");
+}
+
 /// The r2 pathology end to end: an unknown model, the 32k guess, and a
 /// request the provider measured almost entirely as fixed overhead. The
 /// pass stands down without touching the history, the request goes out as

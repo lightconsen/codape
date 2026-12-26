@@ -1248,17 +1248,23 @@ fn failure_and_compaction_events_reach_their_hooks() {
         // The workspace this test writes is its own fixture; the trust gate
         // protects a real user, and is not the property under test here.
         .env("CODAPE_TRUST_WORKSPACE", "1")
-        .env("CODAPE_CONTEXT_WINDOW", "1000")
+        .env("CODAPE_CONTEXT_WINDOW", "78000")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn codape");
+    // A large prompt puts the estimate in the compact band while leaving the
+    // landing line above the irreducible overhead, so a compaction pass really
+    // runs and fires PreCompact/PostCompact. A 1 000-token window used to force
+    // that by being blocked; with the window-impossible stand-down that now
+    // refuses before any pass, so the fixture has to be able to compact.
+    let prompt = format!("hello {}", "x".repeat(160_000));
     child
         .stdin
         .take()
         .expect("stdin")
-        .write_all(b"hello\n")
+        .write_all(format!("{prompt}\n").as_bytes())
         .expect("write prompt");
     let output = child.wait_with_output().expect("wait");
     let _ = output;

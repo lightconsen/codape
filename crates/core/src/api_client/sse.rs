@@ -535,6 +535,23 @@ pub(super) fn parse_stream_event(
         return Vec::new();
     };
 
+    // Any event that belongs to a message proves the message has opened, even
+    // when the stream omits the `message_start` bookend some proxies drop. The
+    // EOF check in `parse_sse_stream` treats "opened but never closed" as a
+    // cut-off answer; without this an events-only stream that ended on a clean
+    // EOF was reported as a successful partial answer.
+    if matches!(
+        event_type,
+        "message_start"
+            | "content_block_start"
+            | "content_block_delta"
+            | "content_block_stop"
+            | "message_delta"
+            | "message_stop"
+    ) {
+        state.message_opened = true;
+    }
+
     match event_type {
         "content_block_start" => {
             let Some(index) = value

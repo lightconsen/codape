@@ -942,6 +942,26 @@ impl QueryEngine {
                 break Some(reason);
             }
 
+            // An irreducible request cannot be compacted: the fixed overhead
+            // already fills the window even after the smallest possible pass.
+            // Escalating the ladder or retrying the next turn would only spend
+            // budget and delete working context, so report it now.
+            if let CompactOutcome::Uncompactable {
+                fixed_tokens,
+                minimum_tokens,
+                ..
+            } = &outcome
+                && thresholds.level(self.turn_context_tokens(turn))
+                    == compact::ContextLevel::Blocked
+            {
+                break Some(format!(
+                    "context window is too small for this request: its irreducible fixed \
+                     overhead fills the window ({fixed_tokens} fixed, {minimum_tokens} minimum \
+                     tokens in a {}-token window); compaction cannot help",
+                    self.context_window().tokens
+                ));
+            }
+
             // Re-check at the compaction line too, not only at the blocked
             // one: a pass that left the context above the line means the next
             // turn starts from a worse place, and the retry budget is finite.

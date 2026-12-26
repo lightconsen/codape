@@ -2599,6 +2599,39 @@ mod tests {
         );
     }
 
+    /// A stream whose proxy dropped `message_start` still proves a message
+    /// opened through its content events: a clean EOF without `message_stop`
+    /// must be a truncation, not a successful half answer. (The synthetic
+    /// stress run found the old check keyed only on `message_start` and let
+    /// such a stream report `success` with partial text.)
+    #[tokio::test]
+    async fn a_stream_without_message_start_is_still_a_truncation_at_eof() {
+        let sse = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n";
+        let events = parse_sse_stream(futures::stream::iter(vec![Ok(bytes::Bytes::from(
+            sse.to_string(),
+        ))]));
+        let events: Vec<_> = events.collect().await;
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Error(ApiError::Response { message, .. }) if message.contains("message_stop"))),
+            "an events-only stream cut off at EOF is a truncation: {events:?}"
+        );
+
+        // The same events with message_stop close cleanly and carry no error.
+        let closed = format!(
+            "{sse}event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\nevent: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\"}},\"usage\":{{\"output_tokens\":5}}}}\n\nevent: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+        );
+        let events = parse_sse_stream(futures::stream::iter(vec![Ok(bytes::Bytes::from(closed))]));
+        let events: Vec<_> = events.collect().await;
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, StreamEvent::Error(_))),
+            "a closed message is a normal end: {events:?}"
+        );
+    }
+
     #[test]
     fn parse_sse_message_tool_use_start() {
         let msg = "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\",\"id\":\"toolu_01ABC\",\"name\":\"read\",\"input\":{}}}\n\n";
@@ -3020,7 +3053,7 @@ data: {"type":"message_stop"}
 
     #[tokio::test]
     async fn parse_sse_stream_handles_malformed_data_gracefully() {
-        let sse = "event: content_block_delta\ndata: not valid json\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\n";
+        let sse = "event: content_block_delta\ndata: not valid json\n\nevent: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"ok\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
         let stream = futures::stream::iter(vec![Ok(bytes::Bytes::from(sse))]);
         let events: Vec<StreamEvent> = parse_sse_stream(stream).collect().await;
 
