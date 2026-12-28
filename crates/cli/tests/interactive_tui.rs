@@ -317,6 +317,12 @@ impl PtySession {
             "ANTHROPIC_API_KEY",
             "ANTHROPIC_AUTH_TOKEN",
             "OPENAI_API_KEY",
+            // The outage retry allowance changes how long a failed turn
+            // waits before the error renders; a host that tuned it must not
+            // decide whether the UI recovery tests finish in time.
+            "CODAPE_OUTAGE_RETRIES",
+            "CODAPE_OUTAGE_RETRY_BASE_MS",
+            "CODAPE_OUTAGE_RETRY_CEILING_MS",
             // Colour-capability detection must not depend on the terminal
             // that happens to run the test; without these the child assumes
             // 24-bit colour and the theme assertions are stable everywhere.
@@ -2031,7 +2037,12 @@ fn plan_and_activity_overlays_render_details() {
 #[test]
 fn provider_failure_recovers_to_usable_prompt() {
     let dir = setup_project_dir();
-    let (_server, mut session) = session_with_static_server(dir.path());
+    // The static server answers "simulate error" with 500 forever. Disable the
+    // outer outage retry so the failure is rendered as soon as the request's
+    // own retries are spent instead of waiting through the multi-minute
+    // allowance this test is not about.
+    let (_server, mut session) =
+        session_with_static_server_envs(dir.path(), &[("CODAPE_OUTAGE_RETRIES", "0")]);
     session.wait_for_text(WELCOME_READY, SCREEN_TIMEOUT);
     session.send_line("simulate error");
     let screen =
@@ -2857,7 +2868,11 @@ fn extension_slash_sequence_matrix_stays_usable() {
 #[test]
 fn ui_recovery_sequence_matrix_stays_usable() {
     let dir = setup_project_dir();
-    let (_server, mut session) = session_with_static_server(dir.path());
+    // There is prior conversation here, so the session holds work and the
+    // outage allowance would apply; disable it for this UI test — the
+    // retry itself is covered in codape-core.
+    let (_server, mut session) =
+        session_with_static_server_envs(dir.path(), &[("CODAPE_OUTAGE_RETRIES", "0")]);
     session.wait_for_text(WELCOME_READY, SCREEN_TIMEOUT);
 
     session.send_line("/theme light");
