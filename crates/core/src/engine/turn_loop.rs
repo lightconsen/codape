@@ -180,7 +180,7 @@ pub fn next_loop_step_unlogged(
 use super::{
     ElicitationResult, Instant, MAX_CONTEXT_OVERFLOW_RETRIES, Message, PendingToolCall,
     QueryEngine, StreamedResponse, SubmitOptions, TurnError, TurnRuntime, TurnState,
-    UNAVAILABLE_RETRY_CEILING, UsageSummary, hook_events,
+    UNAVAILABLE_RETRY_BASE, UNAVAILABLE_RETRY_CEILING, UsageSummary, hook_events,
 };
 use crate::api_client::ApiResponse;
 use crate::types::EngineEvent;
@@ -725,20 +725,119 @@ impl TurnAnswer {
 /// bounded so a provider that is down for good still ends the run. The retries
 /// back off on the same schedule as the transport retries, and the count is
 /// consecutive: a turn that succeeds resets it.
-pub const MAX_UNAVAILABLE_RETRIES: u32 = 3;
+///
+/// The default is sized for outages measured in minutes rather than seconds:
+/// a gateway that answers `429 Upstream model provider is temporarily
+/// unavailable` for several minutes at a time (measured 2026-12-28: bursts of
+/// 4-11 minutes, through which the per-request retry budget alone gave up)
+/// killed multi-hour trials after the old three-retry allowance ran out in
+/// about two minutes. Eight retries with a five-minute cap ride out roughly
+/// eighteen minutes of outage while still ending the run eventually. The
+/// allowance is configurable through [`OUTAGE_RETRIES_ENV`].
+pub const MAX_UNAVAILABLE_RETRIES: u32 = 8;
 
-/// The delay before re-asking a provider that was unavailable.
+/// Environment override for [`OutageRetryPolicy::max_retries`].
+///
+/// A non-negative integer: `0` disables the outage retry entirely. Invalid
+/// values are ignored with a warning and leave the default in place.
+pub const OUTAGE_RETRIES_ENV: &str = "CODAPE_OUTAGE_RETRIES";
+
+/// Environment override for [`OutageRetryPolicy::base`], in milliseconds.
+pub const OUTAGE_RETRY_BASE_MS_ENV: &str = "CODAPE_OUTAGE_RETRY_BASE_MS";
+
+/// Environment override for [`OutageRetryPolicy::ceiling`], in milliseconds.
+pub const OUTAGE_RETRY_CEILING_MS_ENV: &str = "CODAPE_OUTAGE_RETRY_CEILING_MS";
+
+/// The bounded allowance a run has for riding out a provider outage.
 ///
 /// The retry budget inside one request already covers a short blip, so by the
 /// time a turn sees `ApiUnavailable` the provider has been failing for several
 /// attempts. These gaps are deliberately longer than a single request's
 /// backoff: a gateway that is down for a minute should not burn the whole
-/// allowance in a second.
-#[must_use]
-pub fn unavailable_retry_delay(
-    base: std::time::Duration,
-    retries_already_run: u32,
-) -> std::time::Duration {
-    let factor = 1u32 << retries_already_run.min(4);
-    base.saturating_mul(factor).min(UNAVAILABLE_RETRY_CEILING)
+/// allowance in a second, and one that is down for ten minutes should still be
+/// waited for rather than ending a session that holds hours of work.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OutageRetryPolicy {
+    /// Consecutive unavailable turns re-asked before the run ends.
+    pub max_retries: u32,
+    /// Gap before the first re-ask; doubles per retry, capped at `ceiling`.
+    pub base: std::time::Duration,
+    /// Longest gap between two re-asks.
+    pub ceiling: std::time::Duration,
+}
+
+impl Default for OutageRetryPolicy {
+    fn default() -> Self {
+        Self {
+            max_retries: MAX_UNAVAILABLE_RETRIES,
+            base: UNAVAILABLE_RETRY_BASE,
+            ceiling: UNAVAILABLE_RETRY_CEILING,
+        }
+    }
+}
+
+impl OutageRetryPolicy {
+    /// The policy from the process environment, falling back to the defaults.
+    #[must_use]
+    pub fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+
+    /// Build a policy from a name-to-value lookup.
+    ///
+    /// Split from [`Self::from_env`] so parsing and the fallback for invalid
+    /// values are tested without mutating the process environment.
+    #[must_use]
+    pub fn from_lookup(lookup: impl Fn(&str) -> Option<String>) -> Self {
+        let defaults = Self::default();
+        Self {
+            max_retries: parse_outage_u32(&lookup, OUTAGE_RETRIES_ENV)
+                .unwrap_or(defaults.max_retries),
+            base: parse_outage_millis(&lookup, OUTAGE_RETRY_BASE_MS_ENV).unwrap_or(defaults.base),
+            ceiling: parse_outage_millis(&lookup, OUTAGE_RETRY_CEILING_MS_ENV)
+                .unwrap_or(defaults.ceiling),
+        }
+    }
+
+    /// The delay before re-asking after `retries_already_run` failed attempts.
+    #[must_use]
+    pub fn delay(&self, retries_already_run: u32) -> std::time::Duration {
+        // The exponent is clamped so a large count cannot overflow the shift;
+        // the ceiling bounds the result. Six doublings from the 5 s default
+        // reach the 300 s ceiling.
+        let factor = 1u32 << retries_already_run.min(16);
+        self.base.saturating_mul(factor).min(self.ceiling)
+    }
+
+    /// The total time spent sleeping through the full allowance.
+    ///
+    /// Excludes the time each failed request itself takes; it is the lower
+    /// bound on how long a continuous outage is tolerated.
+    #[must_use]
+    pub fn total_delay(&self) -> std::time::Duration {
+        (0..self.max_retries).fold(std::time::Duration::ZERO, |total, attempt| {
+            total.saturating_add(self.delay(attempt))
+        })
+    }
+}
+
+fn parse_outage_u32(lookup: &impl Fn(&str) -> Option<String>, name: &str) -> Option<u32> {
+    let value = lookup(name)?;
+    if let Ok(parsed) = value.trim().parse::<u32>() {
+        Some(parsed)
+    } else {
+        tracing::warn!(
+            env = name,
+            value = %value,
+            "ignoring invalid outage retry setting"
+        );
+        None
+    }
+}
+
+fn parse_outage_millis(
+    lookup: &impl Fn(&str) -> Option<String>,
+    name: &str,
+) -> Option<std::time::Duration> {
+    parse_outage_u32(lookup, name).map(|ms| std::time::Duration::from_millis(u64::from(ms)))
 }

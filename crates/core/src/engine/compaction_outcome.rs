@@ -417,7 +417,11 @@ impl Drop for CacheTtlTimer {
 }
 
 /// The longest gap between attempts to re-ask an unavailable provider.
-pub const UNAVAILABLE_RETRY_CEILING: std::time::Duration = std::time::Duration::from_secs(80);
+///
+/// Five minutes, not eighty seconds: an upstream gateway that answers 429
+/// "temporarily unavailable" for several minutes at a time needs the later
+/// retries to stay slow rather than spinning through the whole allowance.
+pub const UNAVAILABLE_RETRY_CEILING: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The gap production uses before re-asking an unavailable provider.
 pub const UNAVAILABLE_RETRY_BASE: std::time::Duration = std::time::Duration::from_secs(5);

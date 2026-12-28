@@ -130,7 +130,10 @@ only context the harness runs it in.
   Codape's conservative 32K default for an unknown model; without it the agent
   spends much of a task compacting instead of working. The runners forward
   `CODAPE_MAX_TOKENS` for the same reason: a reasoning model can otherwise
-  spend the whole per-request ceiling on thinking.
+  spend the whole per-request ceiling on thinking. The runners also forward
+  `CODAPE_OUTAGE_RETRIES`, `CODAPE_OUTAGE_RETRY_BASE_MS` and
+  `CODAPE_OUTAGE_RETRY_CEILING_MS`, which tune how long a run rides out a
+  provider outage before ending.
 
 ### Preparing a fresh host
 

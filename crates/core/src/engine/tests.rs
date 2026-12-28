@@ -3376,7 +3376,7 @@ fn engine_surviving_outages(
     api: Box<dyn ApiClient>,
 ) -> (QueryEngine, mpsc::UnboundedReceiver<EngineEvent>) {
     let (mut engine, rx) = test_engine_with_api(api);
-    engine.unavailable_retry_base = std::time::Duration::from_millis(1);
+    engine.outage_retry.base = std::time::Duration::from_millis(1);
     // A tool result is the cheapest non-empty history: the session has
     // done something an outage would destroy.
     engine.session.messages = vec![
@@ -3444,30 +3444,138 @@ async fn a_short_outage_is_re_asked_instead_of_ending_the_run() {
 /// a second.
 #[test]
 fn the_outage_gaps_grow_and_are_bounded() {
-    let base = std::time::Duration::from_secs(5);
-    assert_eq!(
-        unavailable_retry_delay(base, 0),
-        std::time::Duration::from_secs(5)
-    );
-    assert_eq!(
-        unavailable_retry_delay(base, 1),
-        std::time::Duration::from_secs(10)
-    );
-    assert_eq!(
-        unavailable_retry_delay(base, 2),
-        std::time::Duration::from_secs(20)
-    );
+    let policy = OutageRetryPolicy::default();
+    assert_eq!(policy.base, std::time::Duration::from_secs(5));
+    assert_eq!(policy.ceiling, std::time::Duration::from_secs(300));
+    assert_eq!(policy.delay(0), std::time::Duration::from_secs(5));
+    assert_eq!(policy.delay(1), std::time::Duration::from_secs(10));
+    assert_eq!(policy.delay(2), std::time::Duration::from_secs(20));
+    assert_eq!(policy.delay(3), std::time::Duration::from_secs(40));
+    assert_eq!(policy.delay(4), std::time::Duration::from_secs(80));
+    assert_eq!(policy.delay(5), std::time::Duration::from_secs(160));
+    assert_eq!(policy.delay(6), std::time::Duration::from_secs(300));
+    assert_eq!(policy.delay(7), std::time::Duration::from_secs(300));
 
     // The exponent is clamped, and so is the result: a large base or a
     // large count must not overflow or wait for hours.
-    assert_eq!(
-        unavailable_retry_delay(base, u32::MAX),
-        UNAVAILABLE_RETRY_CEILING
+    assert_eq!(policy.delay(u32::MAX), UNAVAILABLE_RETRY_CEILING);
+    let huge_base = OutageRetryPolicy {
+        base: std::time::Duration::from_secs(u64::MAX / 2),
+        ..policy
+    };
+    assert_eq!(huge_base.delay(4), UNAVAILABLE_RETRY_CEILING);
+
+    // A custom ceiling is respected too.
+    let short = OutageRetryPolicy {
+        base: std::time::Duration::from_secs(5),
+        ceiling: std::time::Duration::from_secs(15),
+        ..policy
+    };
+    assert_eq!(short.delay(0), std::time::Duration::from_secs(5));
+    assert_eq!(short.delay(1), std::time::Duration::from_secs(10));
+    assert_eq!(short.delay(2), std::time::Duration::from_secs(15));
+}
+
+/// The default allowance must ride out an outage lasting minutes. Eight
+/// retries at 5 s doubling to a 300 s cap spend 15 minutes and 15 seconds
+/// asleep before the final request, not the ~35 s the old three-retry policy
+/// allowed. The failed requests themselves add more on top.
+#[test]
+fn the_default_outage_allowance_tolerates_a_multi_minute_outage() {
+    let policy = OutageRetryPolicy::default();
+    assert_eq!(policy.max_retries, MAX_UNAVAILABLE_RETRIES);
+    assert_eq!(policy.max_retries, 8);
+    assert!(
+        policy.total_delay() >= std::time::Duration::from_mins(15),
+        "default allowance only waits {:?}",
+        policy.total_delay()
     );
+    // Still bounded: a provider that is down for good ends the run in well
+    // under an hour.
+    assert!(policy.total_delay() <= std::time::Duration::from_mins(30));
+}
+
+/// The policy reads the documented environment overrides and ignores bad
+/// values without changing the defaults.
+#[test]
+fn outage_retry_policy_reads_environment_overrides() {
+    let from = |pairs: &[(&str, &str)]| {
+        let owned: Vec<(String, String)> = pairs
+            .iter()
+            .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+            .collect();
+        OutageRetryPolicy::from_lookup(|name| {
+            owned
+                .iter()
+                .find(|(key, _)| key == name)
+                .map(|(_, value)| value.clone())
+        })
+    };
+
+    assert_eq!(from(&[]), OutageRetryPolicy::default());
     assert_eq!(
-        unavailable_retry_delay(std::time::Duration::from_secs(u64::MAX / 2), 4),
-        UNAVAILABLE_RETRY_CEILING
+        from(&[
+            (OUTAGE_RETRIES_ENV, "12"),
+            (OUTAGE_RETRY_BASE_MS_ENV, "250"),
+            (OUTAGE_RETRY_CEILING_MS_ENV, "60000"),
+        ]),
+        OutageRetryPolicy {
+            max_retries: 12,
+            base: std::time::Duration::from_millis(250),
+            ceiling: std::time::Duration::from_secs(60),
+        }
     );
+
+    // Zero retries is a deliberate way to turn the allowance off.
+    assert_eq!(from(&[(OUTAGE_RETRIES_ENV, "0")]).max_retries, 0);
+
+    // Non-numeric, negative, and partly malformed values leave that field at
+    // its default instead of failing the session or producing a zero delay.
+    let bad = from(&[
+        (OUTAGE_RETRIES_ENV, "many"),
+        (OUTAGE_RETRY_BASE_MS_ENV, "-5"),
+        (OUTAGE_RETRY_CEILING_MS_ENV, "10s"),
+    ]);
+    assert_eq!(bad, OutageRetryPolicy::default());
+
+    // Values are trimmed before parsing.
+    assert_eq!(from(&[(OUTAGE_RETRIES_ENV, " 4 ")]).max_retries, 4);
+}
+
+/// A configured allowance is the one the engine actually spends: five
+/// failures with a five-retry policy complete, and every retry is announced
+/// against the configured maximum.
+#[tokio::test]
+async fn a_configured_outage_allowance_is_honored() {
+    let (api, attempts) = FlakyProvider::flaky(5);
+    let (mut engine, mut rx) = engine_surviving_outages(api);
+    engine.outage_retry = OutageRetryPolicy {
+        max_retries: 5,
+        base: std::time::Duration::from_millis(1),
+        ceiling: std::time::Duration::from_millis(2),
+    };
+
+    let reason = engine
+        .submit_streaming("keep going".into(), SubmitOptions::default())
+        .await
+        .expect("the configured allowance should cover five failures");
+
+    assert!(matches!(reason, TerminalReason::Completed), "{reason:?}");
+    assert_eq!(attempts.streams(), 6);
+    let notices: Vec<String> = drain_events(&mut rx)
+        .into_iter()
+        .filter_map(|event| match event {
+            EngineEvent::Notification { message } => Some(message),
+            _ => None,
+        })
+        .filter(|message| message.contains("retrying this request"))
+        .collect();
+    assert_eq!(
+        notices.len(),
+        5,
+        "every retry should be announced: {notices:?}"
+    );
+    assert!(notices.last().unwrap().contains("(5/5)"), "{notices:?}");
 }
 
 /// Only real work earns an outage retry. A session holding just the
@@ -3519,7 +3627,7 @@ async fn an_outage_that_never_lifts_still_ends_the_run() {
 async fn an_outage_before_any_work_is_not_retried() {
     let (api, attempts) = FlakyProvider::flaky(usize::MAX);
     let (mut engine, _rx) = test_engine_with_api(api);
-    engine.unavailable_retry_base = std::time::Duration::from_millis(1);
+    engine.outage_retry.base = std::time::Duration::from_millis(1);
 
     let reason = engine
         .submit_streaming("hello".into(), SubmitOptions::default())

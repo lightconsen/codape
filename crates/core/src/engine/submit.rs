@@ -7,12 +7,12 @@
 
 use super::{
     Arc, ConfirmationRequest, ConfirmationResponse, DeniedToolCall, EngineEvent, HashMap, Instant,
-    InterruptHandle, LoopStep, MAX_UNAVAILABLE_RETRIES, Message, MeteredClient, PendingElevation,
-    PendingToolCall, PermissionMode, PermissionResult, QueryEngine, SharedCostTracker,
-    StopDisposition, SubmitOptions, TerminalReason, TokenBudget, ToolCall, ToolResult, TurnCounter,
-    TurnError, TurnRuntime, TurnState, UsageSummary, classify_stop_reason, hook_events,
-    next_loop_step, permission_context_for, session_holds_work, stop_reason_eq, tool_scheduler,
-    track_provider_resumes, unavailable_retry_delay,
+    InterruptHandle, LoopStep, Message, MeteredClient, PendingElevation, PendingToolCall,
+    PermissionMode, PermissionResult, QueryEngine, SharedCostTracker, StopDisposition,
+    SubmitOptions, TerminalReason, TokenBudget, ToolCall, ToolResult, TurnCounter, TurnError,
+    TurnRuntime, TurnState, UsageSummary, classify_stop_reason, hook_events, next_loop_step,
+    permission_context_for, session_holds_work, stop_reason_eq, tool_scheduler,
+    track_provider_resumes,
 };
 
 impl QueryEngine {
@@ -176,7 +176,7 @@ impl QueryEngine {
                     // either way, and a retry is a new attempt at the same
                     // request rather than a new kind of ending.
                     let retry_outage = matches!(error, TurnError::ApiUnavailable { .. })
-                        && unavailable_retries < MAX_UNAVAILABLE_RETRIES
+                        && unavailable_retries < self.outage_retry.max_retries
                         && session_holds_work(&self.session.messages);
                     let _ = self
                         .finish_turn(
@@ -191,21 +191,19 @@ impl QueryEngine {
                     self.current_turn
                         .store(turn_number, std::sync::atomic::Ordering::SeqCst);
                     if retry_outage {
-                        let delay = unavailable_retry_delay(
-                            self.unavailable_retry_base,
-                            unavailable_retries,
-                        );
+                        let delay = self.outage_retry.delay(unavailable_retries);
                         unavailable_retries += 1;
+                        let max = self.outage_retry.max_retries;
                         tracing::warn!(
                             retry = unavailable_retries,
-                            max = MAX_UNAVAILABLE_RETRIES,
+                            max,
                             ?delay,
                             "provider unavailable — re-asking rather than ending the run"
                         );
                         let _ = self.event_tx.send(EngineEvent::Notification {
                             message: format!(
                                 "The AI service is temporarily unavailable; retrying this \
-                                 request ({unavailable_retries}/{MAX_UNAVAILABLE_RETRIES}) \
+                                 request ({unavailable_retries}/{max}) \
                                  instead of ending the session."
                             ),
                         });
@@ -379,7 +377,7 @@ impl QueryEngine {
                     // about the connection, so re-ask rather than discard the
                     // session, bounded, and only when there is work to lose.
                     let retry_outage = matches!(error, TurnError::ApiUnavailable { .. })
-                        && unavailable_retries < MAX_UNAVAILABLE_RETRIES
+                        && unavailable_retries < self.outage_retry.max_retries
                         && session_holds_work(&self.session.messages);
                     let _ = self
                         .finish_turn(
@@ -394,21 +392,19 @@ impl QueryEngine {
                     self.current_turn
                         .store(turn_number, std::sync::atomic::Ordering::SeqCst);
                     if retry_outage {
-                        let delay = unavailable_retry_delay(
-                            self.unavailable_retry_base,
-                            unavailable_retries,
-                        );
+                        let delay = self.outage_retry.delay(unavailable_retries);
                         unavailable_retries += 1;
+                        let max = self.outage_retry.max_retries;
                         tracing::warn!(
                             retry = unavailable_retries,
-                            max = MAX_UNAVAILABLE_RETRIES,
+                            max,
                             ?delay,
                             "provider unavailable — re-asking rather than ending the run"
                         );
                         let _ = self.event_tx.send(EngineEvent::Notification {
                             message: format!(
                                 "The AI service is temporarily unavailable; retrying this \
-                                 request ({unavailable_retries}/{MAX_UNAVAILABLE_RETRIES}) \
+                                 request ({unavailable_retries}/{max}) \
                                  instead of ending the session."
                             ),
                         });
