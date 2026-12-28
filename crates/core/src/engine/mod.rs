@@ -26,11 +26,11 @@ mod request;
 mod turn_loop;
 
 pub use turn_loop::MAX_PROVIDER_RESUMES;
-use turn_loop::{
-    LoopStep, MAX_UNAVAILABLE_RETRIES, next_loop_step, produced_output, track_provider_resumes,
-    unavailable_retry_delay,
+use turn_loop::{LoopStep, next_loop_step, produced_output, track_provider_resumes};
+pub use turn_loop::{
+    MAX_UNAVAILABLE_RETRIES, OUTAGE_RETRIES_ENV, OUTAGE_RETRY_BASE_MS_ENV,
+    OUTAGE_RETRY_CEILING_MS_ENV, OutageRetryPolicy, StopDisposition, classify_stop_reason,
 };
-pub use turn_loop::{StopDisposition, classify_stop_reason};
 
 use crate::compact::{self, CompactResult, CompactStrategy};
 use crate::confirmation_bus::{ConfirmationBus, ConfirmationRequest, ConfirmationResponse};
@@ -340,12 +340,13 @@ pub struct QueryEngine {
     /// and embedders that render the lifecycle.
     transition_observer: Option<TransitionObserver>,
     max_tokens: u32,
-    /// Base gap between attempts to re-ask a provider reported unavailable.
+    /// Bounded allowance for riding out a provider outage.
     ///
-    /// A field rather than the constant so a test can shrink it: the bounded
-    /// retry is the behaviour worth proving, and spending real minutes on it
-    /// would make the test unrunnable.
-    unavailable_retry_base: std::time::Duration,
+    /// A field rather than constants so a test can shrink the delays: the
+    /// bounded retry is the behaviour worth proving, and spending real minutes
+    /// on it would make the test unrunnable. Production reads the policy from
+    /// the environment (see [`OutageRetryPolicy::from_env`]).
+    outage_retry: OutageRetryPolicy,
 }
 
 /// A denied tool call that should be summarized in the next turn.
@@ -511,7 +512,7 @@ impl QueryEngine {
             summary_prefetch_failure: Arc::new(Mutex::new(None)),
             transition_observer: None,
             max_tokens: Self::DEFAULT_MAX_TOKENS,
-            unavailable_retry_base: UNAVAILABLE_RETRY_BASE,
+            outage_retry: OutageRetryPolicy::from_env(),
         }
     }
 

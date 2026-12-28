@@ -162,6 +162,11 @@ PASSTHROUGH_ENV = (
     "ANTHROPIC_CUSTOM_HEADERS",
     "CODAPE_CONTEXT_WINDOW",
     "CODAPE_MAX_TOKENS",
+    # Provider-outage retry allowance: how many consecutive unavailable turns
+    # a run rides out, and the base/ceiling gaps (ms) between re-asks.
+    "CODAPE_OUTAGE_RETRIES",
+    "CODAPE_OUTAGE_RETRY_BASE_MS",
+    "CODAPE_OUTAGE_RETRY_CEILING_MS",
 )
 
 

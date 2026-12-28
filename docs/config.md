@@ -118,6 +118,8 @@ so a session can override a globally exported environment configuration:
 | Model | `CODAPE_MODEL` | `ANTHROPIC_MODEL`, `OPENAI_MODEL` |
 | Request timeout | `CODAPE_REQUEST_TIMEOUT_SECS` (seconds) | `API_TIMEOUT_MS` (milliseconds, rounded up) |
 | Output ceiling | `CODAPE_MAX_TOKENS` | — |
+| Provider-outage retries | `CODAPE_OUTAGE_RETRIES` | — |
+| Outage retry base/ceiling | `CODAPE_OUTAGE_RETRY_BASE_MS`, `CODAPE_OUTAGE_RETRY_CEILING_MS` (milliseconds) | — |
 
 `CODAPE_MAX_TOKENS` sets the per-request output ceiling (`max_tokens`). Unset,
 blank, zero or non-numeric leaves the engine default (32 768). A value is
@@ -134,6 +136,17 @@ the window *and* stays at or below half of it. At the default 32 768 that is
 never true on a window of 64 K or less, so leaving this variable unset keeps
 the behaviour unchanged; setting it is what makes the retry reachable. See
 [`docs/compact.md`](compact.md#thresholds).
+
+`CODAPE_OUTAGE_RETRIES` sets how many consecutive provider-outage turns a
+session with work in it re-asks before ending the run (default **8**; `0`
+disables the outage retry). A turn that succeeds resets the count. Each re-ask
+waits `CODAPE_OUTAGE_RETRY_BASE_MS` (default 5000 ms), doubling per retry up to
+`CODAPE_OUTAGE_RETRY_CEILING_MS` (default 300000 ms), so the default allowance
+waits about 15 minutes between the first and last re-ask and rides out a
+gateway returning `429 Upstream model provider is temporarily unavailable`
+for several minutes. Invalid values are logged and ignored, leaving the
+default for that field. The benchmark adapters forward all three variables
+into the task container.
 
 `settings.json` may also carry a Claude-compatible `env` object; it is applied
 to the process at startup, before providers, the model resolver and feature
