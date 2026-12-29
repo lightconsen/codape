@@ -55,6 +55,22 @@ def sse_text(text: str) -> str:
     )
 
 
+def sse_tool(tool_id: str, name: str, input_obj: dict) -> str:
+    partial = json.dumps(json.dumps(input_obj))
+    return (
+        "event: content_block_start\n"
+        f'data: {{"type":"content_block_start","index":0,"content_block":{{"type":"tool_use","id":"{tool_id}","name":"{name}","input":{{}}}}}}\n\n'
+        "event: content_block_delta\n"
+        f'data: {{"type":"content_block_delta","index":0,"delta":{{"type":"input_json_delta","partial_json":{partial}}}}}\n\n'
+        "event: content_block_stop\n"
+        'data: {"type":"content_block_stop","index":0}\n\n'
+        "event: message_delta\n"
+        'data: {"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":10,"output_tokens":20}}\n\n'
+        "event: message_stop\n"
+        'data: {"type":"message_stop"}\n\n'
+    )
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.0"
 
@@ -68,6 +84,24 @@ class Handler(http.server.BaseHTTPRequestHandler):
         with STATE["lock"]:
             STATE["count"] += 1
             n = STATE["count"]
+        # The engine only spends outage retries on a session that holds work
+        # (`session_holds_work`): a lone prompt can be re-run for free. So the
+        # first request succeeds with a Bash tool call; the outage starts on
+        # the follow-up request, once an assistant turn and tool result exist.
+        if n == 1:
+            sse = sse_tool(
+                "tool_outage_probe",
+                "Bash",
+                {"command": "echo outage-probe"},
+            ).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(sse)
+            self.wfile.flush()
+            return
         elapsed = time.time() - STATE["started"]
         if elapsed < STATE["outage_seconds"]:
             raw = json.dumps(
@@ -94,7 +128,6 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(sse)
         self.wfile.flush()
-        _ = n
 
 
 class Server(http.server.ThreadingHTTPServer):
