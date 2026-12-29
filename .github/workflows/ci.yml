@@ -1011,6 +1011,24 @@ jobs:
       - uses: ./.github/actions/linux-deps
       - run: scripts/test-code-agent-benchmark.sh mock
 
+  headless-stress:
+    needs: detect-docs-scope
+    if: needs.detect-docs-scope.outputs.docs_only != 'true'
+    name: Headless Stress
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - uses: dtolnay/rust-toolchain@1.99.1
+      - uses: ./.github/actions/linux-deps
+      - name: Build codape binary
+        run: cargo build --locked --bin codape
+      - name: Run synthetic stress suite
+        run: python3 scripts/headless_stress.py
+
   evals:
     needs: detect-docs-scope
     if: needs.detect-docs-scope.outputs.docs_only != 'true'
