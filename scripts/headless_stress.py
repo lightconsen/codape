@@ -135,6 +135,45 @@ class Handler(http.server.BaseHTTPRequestHandler):
             else:
                 self._send_json(200, json.loads(json_message(text, stop_reason)))
 
+        if mode == "outage_retry_bounded":
+            # The first request succeeds with a tool call so the session holds
+            # work (the outage allowance only applies then); every follow-up
+            # gets the upstream-unavailable 429. With CODAPE_OUTAGE_RETRIES=1
+            # the engine retries exactly once and then ends the run.
+            if n == 1:
+                if streaming:
+                    return self._send_sse(
+                        sse_tool("tool_outage", "Bash", {"command": "echo outage"})
+                    )
+                return self._send_json(
+                    200,
+                    {
+                        "id": "msg_tool",
+                        "type": "message",
+                        "role": "assistant",
+                        "content": [
+                            {
+                                "type": "tool_use",
+                                "id": "tool_outage",
+                                "name": "Bash",
+                                "input": {"command": "echo outage"},
+                            }
+                        ],
+                        "stop_reason": "tool_use",
+                        "stop_sequence": None,
+                        "usage": {"input_tokens": 10, "output_tokens": 20},
+                    },
+                )
+            return self._send_json(
+                429,
+                {
+                    "type": "error",
+                    "error": {
+                        "type": "rate_limit_error",
+                        "message": "Upstream model provider is temporarily unavailable. Please try again in a moment.",
+                    },
+                },
+            )
         if mode == "retry_429" and n == 1:
             return self._send_json(
                 429,
@@ -309,6 +348,7 @@ def run_scenario(
     prompt: str = "hello",
     timeout: float = 30,
     terminate_after: float | None = None,
+    env_extra: dict[str, str] | None = None,
 ) -> dict:
     STATE["mode"] = mode
     STATE["count"] = 0
@@ -347,6 +387,8 @@ def run_scenario(
             "CODAPE_SANDBOX": "off",
         }
     )
+    if env_extra:
+        env.update(env_extra)
     started = time.time()
     proc = subprocess.Popen(
         [
@@ -401,6 +443,8 @@ def run_scenario(
     }
     if "interrupted" in out:
         summary["saw_interrupted"] = True
+    if "retrying this request" in out:
+        summary["saw_outage_retry_notice"] = True
     if err.strip():
         summary["stderr_tail"] = err.strip()[-200:]
     shutil.rmtree(tmp, ignore_errors=True)
@@ -492,6 +536,15 @@ def expected_failures(name: str, summary: dict) -> list[str]:
             failures.append(f"expected tool round-trip, got {requests} requests")
         if "OK done." not in text:
             failures.append(f"missing final answer: {text!r}")
+    elif name == "outage_retry_bounded":
+        if not summary.get("saw_outage_retry_notice"):
+            failures.append("missing 'retrying this request' notice")
+        if subtype != "error_during_execution" or not is_error:
+            failures.append(
+                f"expected bounded outage to end in error_during_execution, got {subtype} error={is_error}"
+            )
+        if requests < 6:
+            failures.append(f"expected tool round-trip + retries, got {requests} requests")
     else:
         failures.append(f"unknown scenario {name}")
     return failures
@@ -521,6 +574,19 @@ def main() -> int:
         ("drop_chunked", "drop_chunked", "hello", {}),
         ("max_tokens_stop", "max_tokens_stop", "hello", {}),
         ("big_tool_output", "big_tool_output", "hello", {"timeout": 60}),
+        (
+            "outage_retry_bounded",
+            "outage_retry_bounded",
+            "hello",
+            {
+                "timeout": 90,
+                "env_extra": {
+                    "CODAPE_OUTAGE_RETRIES": "1",
+                    "CODAPE_OUTAGE_RETRY_BASE_MS": "10",
+                    "CODAPE_OUTAGE_RETRY_CEILING_MS": "20",
+                },
+            },
+        ),
     ]
     selected = sys.argv[1:]
     failed = 0
