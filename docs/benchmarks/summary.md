@@ -85,7 +85,41 @@ detailed evidence and job ids live in
   **#263** (provider-outage retry allowance 3 → 8 turns, delay ceiling 80 s →
   300 s, configurable via `CODAPE_OUTAGE_RETRIES`,
   `CODAPE_OUTAGE_RETRY_BASE_MS`, `CODAPE_OUTAGE_RETRY_CEILING_MS`; zbus/
-  zbus_macros 5.19.1 for RUSTSEC-2026-0724). Remote host rebuilt to 0.3.3.
+  zbus_macros 5.19.1 for RUSTSEC-2026-0724). Remote host rebuilt to 0.3.3;
+  GitHub Release published 2026-12-29.
+
+### Engine-boundary sweep with deepseek/deepseek-v4.1-flash (2026-12-29/30)
+
+- **Setup:** 0.3.3 static **musl** binary built on the remote host (the host's
+  glibc 2.39 binary cannot start in Debian-11-based task images; an `lcb` trial
+  failed with `GLIBC_2.35/2.39 not found` before the switch). Model switched to
+  `deepseek/deepseek-v4.1-flash` via the gateway env file. The queue ran 104
+  valid trials: **84 × 1.0, 17 × 0.0, 3 × 0.5** (raw mean 0.822; 1.0 rate
+  80.8%).
+  - `lohitha0607/rlm-evals` 4/4 1.0
+  - `lcb/longswebench-32k` 3/3 0.5 (verifier only checks non-empty
+    `/output/patch.diff` and caps at 0.5; old glibc-failed 0.0 invalid)
+  - `NovitaAI/tb21-file-recovery` 6/9 1.0
+  - `NovitaAI/tb21-code-debug` 24/30 1.0
+  - `NovitaAI/tb21-systems-security` 19/22 1.0
+  - `githits/upstream-bench` 31/36 1.0
+- **17 zeroes:** 11 agent timeouts at task budget (900 s/1200 s/3600 s) while
+  still actively editing — a 2× agent-timeout rerun is queued; 3 image-input
+  tasks rejected by the deepseek channel with 400 `invalid_request_error`
+  after the agent's `Read` of a PNG (`extract-moves-from-video`,
+  `chess-best-move`, `code-from-image`) and **excluded from the deepseek
+  sample** (adjusted 101 valid tasks: 84 × 1.0 = 83.2%, 14 × 0.0, 3 × 0.5,
+  raw mean 0.847); 2 implementation-logic errors (`filter-js-from-html`
+  modified 5/12 clean HTML files; `supabase-postgrest-counted-pages` stopped
+  pagination early on an underestimated plan); and 1 benchmark verifier bug —
+  `upstreambench-pydantic-ai-validated-output` had all 17 hidden tests pass
+  but the verifier recorded `tests_expected=14` vs `tests_observed=17` and
+  rewarded 0 (cached `tests/grade.py` says `EXPECTED_TESTS = 17`; stale test
+  revision used at grading).
+- **Engine observations:** no new engine defect from the sweep; one transient
+  429 in `regex-chess` was survived by #263's `(1/8)` retry. Stress suite and
+  live outage probe (5-min storm survived; 21-min storm ended cleanly at
+  ~17.7 min) merged as #266 (`e196fe41`).
 
 ### Takeaway
 
@@ -114,15 +148,15 @@ file/context handling and MCP rather than another domain-science set.
 4. Optional: Claude pair for `tess-transit-vetting`; diagnose
    `traffic-flux-inversion`'s verifier timeout (2-core slowness vs incomplete
    artifacts).
-5. **Engine-boundary benchmark probes** (new): `lohitha0607/rlm-evals` (4;
-   huge tool outputs), `lcb/longswebench-32k` (3; 32K context),
-   `NovitaAI/tb21-file-recovery` (9; file/ log recovery), `NovitaAI/tb21-code-debug`
-   (32) and `tb21-systems-security` (22), `githits/upstream-bench` (36; code
-   navigation), plus MCP-heavy `Enterprise-Bench/l1-l2-bench-2.0` (42; 6 MCP
-   services), `blobfishai/domainbench-24`, `blobfishai/devopsbench-100`.
-   Run with model `deepseek/deepseek-v4.1-flash` (via the gateway's
-   `CODAPE_BASE_URL` env file) for a different capability profile; probe one
-   task per dataset before queuing a whole set.
+5. **Engine-boundary benchmark probes**: first sweep done on
+   `deepseek/deepseek-v4.1-flash` with the musl binary (see above):
+   `lohitha0607/rlm-evals`, `lcb/longswebench-32k`,
+   `NovitaAI/tb21-file-recovery`, `NovitaAI/tb21-code-debug`,
+   `NovitaAI/tb21-systems-security`, `githits/upstream-bench`. Follow-ups: 2×
+   agent-timeout rerun of the 11 timed-out tasks; exclude the 3 vision tasks
+   for text-only models; MCP-heavy `Enterprise-Bench/l1-l2-bench-2.0` (42; 6
+   MCP services), `blobfishai/domainbench-24`, `blobfishai/devopsbench-100`
+   still to probe.
 
 ### B. Stress engine-specific paths (highest defect yield)
 
@@ -200,12 +234,10 @@ not the problem. Improvements therefore sit at the harness/agent layer:
 3. **Expand non-benchmark engine coverage**: long-session compaction and
    context-window boundaries, abort/resume, background job settlement,
    stream-json/WS protocol conformance, concurrent sessions.
-4. **Engine-boundary benchmark probes** (queue, probe one task/dataset first)
-   with `deepseek/deepseek-v4.1-flash`: `lohitha0607/rlm-evals`,
-   `lcb/longswebench-32k`, `NovitaAI/tb21-file-recovery`, `NovitaAI/tb21-code-debug`,
-   `NovitaAI/tb21-systems-security`, `githits/upstream-bench`; then MCP-heavy
-   `Enterprise-Bench/l1-l2-bench-2.0` / `blobfishai/domainbench-24` if the
-   probes are healthy on 2 vCPU / 4 GB.
+4. **Engine-boundary benchmark probes**: first sweep complete (see the
+   deepseek section above). Follow up with the 2× timeout rerun, then
+   MCP-heavy `Enterprise-Bench/l1-l2-bench-2.0` / `blobfishai/domainbench-24`
+   if healthy on 2 vCPU / 4 GB.
 5. **Repair-triggered regression**: after any fix, re-run the fixed near-miss
    subset only (duan-thesis, baseline-free, reactor, eeg, guided-wave, mri,
    long-horizon partials), not a whole hard dataset.

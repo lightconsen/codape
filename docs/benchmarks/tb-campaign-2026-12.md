@@ -1279,6 +1279,85 @@ capability-shaped until a valid pair arm exists.
   manifests, Cargo.lock and `site.ts`; first release containing #261 and #263.
   Remote host rebuilt to this binary after the tests stopped.
 
+## Engine-boundary benchmark sweep with deepseek/deepseek-v4.1-flash (2026-12-29/30)
+
+After the 0.3.3 hand-off the A-group engine-boundary datasets were queued on
+the deepseek model (`deepseek/deepseek-v4.1-flash` via the gateway's
+`~/codape-env.json`) instead of GLM. The remote host was rebuilt to 0.3.3 and
+then, once the `lcb` container's Debian 11 glibc 2.31 rejected the host-built
+glibc 2.39 binary, a static musl binary was built on the host
+(`target/x86_64-unknown-linux-musl/debug/codape`, static-pie, 198 MB) and used
+for the whole queue.
+
+### Results (0.3.3, deepseek/deepseek-v4.1-flash, musl static binary)
+
+| dataset | completed | 1.0 | 0.0 | other |
+|---|---:|---:|---:|---:|
+| `lohitha0607/rlm-evals` | 4 | 4 | 0 | — |
+| `lcb/longswebench-32k` (musl rerun) | 3 | 0 | 0 | 3 × 0.5 (verifier max) |
+| `NovitaAI/tb21-file-recovery` | 9 | 6 | 3 | — |
+| `NovitaAI/tb21-code-debug` | 30 | 24 | 6 | — |
+| `NovitaAI/tb21-systems-security` | 22 | 19 | 3 | — |
+| `githits/upstream-bench` | 36 | 31 | 5 | — |
+| **valid total** | **104** | **84** | **17** | **3 × 0.5** |
+
+Raw mean reward = `(84 + 3×0.5) / 104 = 0.822`; 1.0 rate = 84/104 = 80.8%.
+The first `lcb` run (`~/probes/deepseek-lcb/`) produced three invalid 0.0 runs:
+`/usr/local/bin/codape: version GLIBC_2.35 not found` / `GLIBC_2.39 not found`
+(codape never started). The musl rerun (`~/probes/deepseek-lcb-musl/`) produced
+three valid 0.5 rewards. The `lcb` verifier's `tests/test.sh` only checks that
+`/output/patch.diff` is non-empty and writes `0.5`; it does not apply the patch
+or run tests, so 0.5 is the maximum possible score and all three produced a
+non-empty patch (e.g. 610 bytes).
+
+### Failure taxonomy (17 zeroes)
+
+- **Image input rejected by the deepseek channel (3):** `extract-moves-from-video`
+  (file-recovery), `chess-best-move`, `code-from-image` (code-debug). Every one
+  failed immediately after the agent's `Read` of a PNG with
+  `API error (400): invalid_request_error: The provider rejected this request`;
+  no verdict artifact was written. These are modality-capability failures, not
+  engine defects, and are **excluded from the deepseek capability sample**.
+  Adjusted sample: 101 tasks, 84 × 1.0 (83.2%), 14 × 0.0, 3 × 0.5; raw mean
+  0.847.
+- **Agent timeout at task budget (11):** `db-wal-recovery` (900 s),
+  `large-scale-text-editing` (1200 s), `regex-chess` (3600 s),
+  `gpt2-codegolf` (900 s), `make-doom-for-mips` (900 s),
+  `winning-avg-corewars` (3600 s), `qemu-alpine-ssh` (900 s),
+  `qemu-startup` (900 s), `dagster-partitioned-config-asset` (900 s),
+  `clickhouse-idempotent-ingest` (900 s), `nats-jetstream-poison-handling`
+  (900 s). All were actively editing/running tools at the cut-off; no 429
+  storm (regex-chess hit one transient 429, which #263's `(1/8)` retry
+  recovered). `regex-chess` spent 3600 s with only 17 tool calls, 352k
+  thinking chars, four compaction events and a 13 MB stream; the others were
+  still making concrete edits. A 2× agent-timeout rerun was queued
+  (`deepseek-queue-2x.sh`, log `deepseek-queue-2x.log`) to separate budget
+  truncation from method failure.
+- **Implementation logic (2):** `filter-js-from-html` failed
+  `test_filter_blocks_xss` and `test_clean_html_unchanged` (it modified 5 of
+  12 clean HTML files); `supabase-postgrest-counted-pages` failed
+  `planned underestimate still returns every row` (returned `[1,2,3,4]`
+  instead of `[1..8]`).
+- **Benchmark verifier bug (1):** `upstreambench-pydantic-ai-validated-output`
+  recorded **17/17 hidden behavior tests passed**, `runner_exit=0`, yet
+  `details.json` says `tests_expected=14`, `tests_observed=17` and rewards
+  `0`. The cached task package's `tests/grade.py` says
+  `EXPECTED_TESTS = 17`; the verifier used at trial time therefore came from a
+  mismatched/stale test revision. Record as a benchmark-side false negative,
+  not a codape/model failure.
+
+### Outage-retry verification and stress suite on 0.3.3
+
+- `scripts/headless_stress.py` (13 scenarios incl. bounded outage retry) and
+  its **Headless Stress** CI job merged as #266 (`e196fe41`); all scenarios
+  pass locally and in CI.
+- `scripts/outage_retry_probe.py` against the 0.3.3 binary:
+  - 300 s 429 storm — survived after 414.6 s, 44 requests, final `success`;
+  - 1260 s 429 storm — ended cleanly after 1064.4 s (~17.7 min) as
+    `error_during_execution` (ApiUnavailable), not a hang. The probe first
+    runs a Bash tool call so `session_holds_work` is true; without prior work
+    the engine correctly does not spend the outage allowance.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
@@ -1416,3 +1495,17 @@ Claude pair jobs (2026-12-22/23, under `~/probes/claude-pair/`):
   (inverse-lithography and hysteretic-aquifer-control invalid: 429)
 - `duan-thesis` Claude pair (invalid: 429 on turn 1):
   `~/probes/claude-pair/tbsci-duan-thesis/jobs/2026-12-28__17-35-15`
+
+Engine-boundary sweep with deepseek/deepseek-v4.1-flash (2026-12-29/30,
+under `~/probes/`):
+
+- `deepseek-rlm` (lohitha0607/rlm-evals), `deepseek-lcb` (invalid glibc
+  startup) and `deepseek-lcb-musl` (lcb/longswebench-32k), `deepseek-file-recovery`,
+  `deepseek-code-debug`, `deepseek-systems-security`, `deepseek-upstream`
+  — each is a `~/probes/<name>/jobs/<timestamp>` tree; the sequential queue
+  log is `~/track1/deepseek-queue.log` (queue finished with `ALL_DONE`
+  2026-12-30 03:06 UTC).
+- 2× agent-timeout rerun of the 11 timed-out tasks: `~/track1/deepseek-queue-2x.sh`
+  / `deepseek-queue-2x.log`; outputs under `~/probes/deepseek-*-2x/`.
+- Stress suite and outage probe: `scripts/headless_stress.py`,
+  `scripts/outage_retry_probe.py` (PR #266, main `e196fe41`).
