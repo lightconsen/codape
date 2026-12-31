@@ -127,7 +127,13 @@ detailed evidence and job ids live in
 - **Engine observations:** no new engine defect from the sweep; one transient
   429 in `regex-chess` was survived by #263's `(1/8)` retry. Stress suite and
   live outage probe (5-min storm survived; 21-min storm ended cleanly at
-  ~17.7 min) merged as #266 (`e196fe41`).
+  ~17.7 min) merged as #266 (`e196fe41`). The first MCP probe
+  (`blobfishai/domainbench-24`, 2026-12-31) found one provider-compatibility
+  defect: dotted MCP tool names were exposed verbatim and rejected with 400
+  by deepseek while GLM accepted them; fixed in #270 by sanitizing public
+  tool-name parts while keeping the raw name for `tools/call`.
+  `Enterprise-Bench/l1-l2-bench-2.0` is paused (conversational LLM-judge
+  task, requires `OPENAI_API_KEY` and an unpullable base image).
 
 ### Takeaway
 
