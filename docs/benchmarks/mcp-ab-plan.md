@@ -1,7 +1,9 @@
 # MCP probe and capability/agent A/B regression plan
 
-Status: active (written 2026-12-31). Successor to the closed engine-boundary
-benchmark sweep in [tb-campaign-2026-12.md](tb-campaign-2026-12.md).
+Status: active (written 2026-12-31; first MCP probe done — see the MCP-probe
+section of [tb-campaign-2026-12.md](tb-campaign-2026-12.md)). Successor to the
+closed engine-boundary benchmark sweep in
+[tb-campaign-2026-12.md](tb-campaign-2026-12.md).
 
 The broad benchmark phase is closed: 104 valid trials on the A-group datasets
 mostly passed (84 x 1.0), every non-passing run was attributed (time budget,
@@ -47,12 +49,20 @@ Goal: exercise codape's MCP client, elicitation/confirmation channels, multi
 server sessions and long-lived tool state. These paths are not covered by the
 A-group tasks.
 
-Datasets (probe order):
+Datasets (probe order; adjusted 2026-12-31 after the first probe):
 
-1. `Enterprise-Bench/l1-l2-bench-2.0` — 42 tasks, six MCP services. Start with
-   two tasks: `Enterprise-Bench/eng-l1-c` and one L2 task chosen from metadata.
-2. `blobfishai/domainbench-24` — 24 stateful MCP tasks. Start with
-   `blobfishai/domainbench-24-repobench-500-eng_duplicate_repository_name`.
+1. `blobfishai/domainbench-24` — 24 stateful MCP tasks. First task
+   `blobfishai/domainbench-24-repobench-500-eng_duplicate_repository_name`
+   exposed a provider-unsafe dotted-MCP-tool-name bug (fixed in #270);
+   post-fix verification on deepseek called the MCP tools successfully. A
+   second task used the task's Bash `tool` CLI instead of MCP, which is
+   allowed by the task; prefer tasks/instructions that steer the model to the
+   MCP endpoint if the client path needs more coverage.
+2. `Enterprise-Bench/l1-l2-bench-2.0` — paused: `eng-l1-c` is a
+   conversational API-endpoint task with `OPENAI_API_KEY` in `[verifier.env]`
+   and an unpullable `enterprise-bench/conversational-base:latest` image, and
+   it does not exercise MCP tools from codape. Re-enable only with an image
+   and key available, and after checking a task actually uses MCP services.
 3. Optional fallback: `blobfishai/devopsbench-100` — one Bash/tool-loop task.
 
 Observation checklist (pass/fail is about the harness path, not reward):

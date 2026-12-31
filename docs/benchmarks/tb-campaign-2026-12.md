@@ -1376,6 +1376,48 @@ verifier/image issue is repaired.
     runs a Bash tool call so `session_holds_work` is true; without prior work
     the engine correctly does not spend the outage allowance.
 
+## MCP probe (2026-12-31)
+
+First run of the targeted MCP-path probe from
+[mcp-ab-plan.md](mcp-ab-plan.md).
+
+- **`Enterprise-Bench/l1-l2-bench-2.0` (`Enterprise-Bench/eng-l1-c`)** could
+  not be used as an MCP tool probe: the task is a conversational API-endpoint
+  task whose verifier requires `OPENAI_API_KEY` (`[verifier.env]`) and whose
+  environment uses `enterprise-bench/conversational-base:latest`, which is
+  not pullable from this host (`docker manifest inspect` rc=1). It also never
+  invokes MCP tools from codape. Enterprise-Bench is paused until an image/key
+  is available; domainbench is the primary MCP probe.
+- **`blobfishai/domainbench-24`** (blobfish-world MCP streamable-HTTP server:
+  44 world tools + 8 dotted provider tools such as
+  `gmail.messages.list`, `google_sheets.spreadsheets.values.get`,
+  `slack.search_messages`) found an engine compatibility defect on the first
+  trial (`domainbench-24-repobench-500-eng_duplicate_repository_name`):
+  - deepseek/deepseek-v4.1-flash: immediate `error_during_execution`, API
+    `400 invalid_request_error`, zero tool calls
+    (`~/probes/mcp-domainbench/jobs/2026-12-31__15-10-47`);
+  - same task on GLM: 1m12s, called `mcp__blobfish-world__search_repositories`,
+    `get_service`, `get_repository`, `submit_task_result` and Bash (MCP path
+    working; criterion_fraction 0.149, reward 0.0)
+    (`~/probes/mcp-domainbench-glm/jobs/2026-12-31__15-13-14`).
+  - Root cause: codape exposed `mcp__<server>__<tool>` with the raw MCP tool
+    name, and dotted names are outside the provider tool-name grammar. Fix
+    **#270**: sanitize provider-unsafe characters in the public name parts
+    (`google_sheets.spreadsheets.values.get` →
+    `google_sheets_spreadsheets_values_get`) while keeping the raw name for
+    `tools/call`; unit test added.
+  - After the fix, deepseek rerun `~/probes/mcp-domainbench-fix/jobs/2026-12-31__15-23-25`:
+    `success`, called `mcp__blobfish-world__*` tools (including
+    `mcp__blobfish-world__slack_search_messages` mapped from the raw dotted
+    `slack.search_messages`), criterion_fraction 0.134 (9/67 criteria),
+    reward 0.0 — MCP path works on deepseek.
+- Second domainbench task (`domainbench-24-opsbench-14-ops_dedupe_process_step`,
+  `~/probes/mcp-domainbench/jobs/2026-12-31__15-42-43`): success in 2m32s,
+  criterion_fraction 0.104; the model used the task's Bash `tool` CLI
+  (24 Bash calls + 1 Write, no `mcp__` calls), showing the task allows either
+  transport and this run did not exercise the MCP client. No MCP hang or
+  handshake failure observed.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
