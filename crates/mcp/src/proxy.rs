@@ -109,16 +109,41 @@ fn no_prefix_value_is_set(value: &str) -> bool {
     )
 }
 
+/// Replace characters a model provider rejects in a tool name with `_`.
+///
+/// Provider tool-name grammar allows ASCII letters, digits, `_` and `-`
+/// (OpenAI function names and Anthropic tool names both reject `.`). MCP
+/// servers are free to publish names like `google_sheets.spreadsheets.values.get`;
+/// forwarding those verbatim made the first model request fail with a 400
+/// invalid_request_error on the deepseek gateway while a permissive provider
+/// accepted the same request. Only the public (model-facing and permission)
+/// name is sanitized; the raw `name` stays on [`McpToolInfo`] and is what
+/// `tools/call` sends.
+#[must_use]
+fn sanitize_public_name_part(part: &str) -> String {
+    part.chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// The public name of a tool: `<prefix><server>__<tool>`, or the raw name when
-/// the prefix is empty.
+/// the prefix is empty, with characters providers reject replaced by `_`.
 ///
 /// This is what the model, permission rules, hook actions and prompt slash
 /// commands all use; the raw `name` is still what `tools/call` sends.
 #[must_use]
 pub fn qualified_tool_name(server: &str, name: &str) -> String {
+    let server = sanitize_public_name_part(server);
+    let name = sanitize_public_name_part(name);
     let prefix = mcp_prefix();
     if prefix.is_empty() {
-        name.to_string()
+        name
     } else {
         format!("{prefix}{server}__{name}")
     }
@@ -179,10 +204,15 @@ impl McpToolInfo {
     /// The server-qualified name, whatever the prefix switch says.
     ///
     /// This is the unambiguous spelling, and the one to use when a raw name
-    /// turns out not to be unique.
+    /// turns out not to be unique. Provider-unsafe characters are sanitized
+    /// the same way as [`qualified_tool_name`].
     #[must_use]
     pub fn prefixed_name(&self) -> String {
-        format!("{DEFAULT_MCP_PREFIX}{}__{}", self.server, self.name)
+        format!(
+            "{DEFAULT_MCP_PREFIX}{}__{}",
+            sanitize_public_name_part(&self.server),
+            sanitize_public_name_part(&self.name)
+        )
     }
 }
 
@@ -423,6 +453,50 @@ mod tests {
         let removed = reg.unregister("mcp__filesystem__read_file");
         assert!(removed.is_some());
         assert!(reg.is_empty());
+    }
+
+    #[test]
+    fn provider_unsafe_tool_name_characters_are_sanitized() {
+        assert_eq!(
+            qualified_tool_name("blobfish-world", "google_sheets.spreadsheets.values.get"),
+            "mcp__blobfish-world__google_sheets_spreadsheets_values_get"
+        );
+        let tool = McpToolInfo {
+            server: "blobfish-world".into(),
+            name: "gmail.messages.list".into(),
+            description: String::new(),
+            input_schema: serde_json::json!({"type": "object"}),
+        };
+        // The public name is provider-safe, while tools/call still sends the
+        // raw server-side name.
+        assert_eq!(
+            tool.qualified_name(),
+            "mcp__blobfish-world__gmail_messages_list"
+        );
+        assert_eq!(tool.name, "gmail.messages.list");
+        assert_eq!(
+            tool.prefixed_name(),
+            "mcp__blobfish-world__gmail_messages_list"
+        );
+
+        let mut reg = McpToolRegistry::new();
+        reg.register(tool);
+        assert!(
+            reg.get("mcp__blobfish-world__gmail_messages_list")
+                .is_some()
+        );
+        assert!(
+            reg.get("mcp__blobfish-world__gmail.messages.list")
+                .is_none()
+        );
+
+        // No-prefix mode exposes the raw name but still sanitizes it.
+        set_mcp_prefix_enabled(false);
+        assert_eq!(
+            qualified_tool_name("blobfish-world", "gmail.messages.list"),
+            "gmail_messages_list"
+        );
+        clear_mcp_prefix_override();
     }
 
     #[test]
