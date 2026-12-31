@@ -106,7 +106,13 @@ detailed evidence and job ids live in
   - `NovitaAI/tb21-systems-security` 19/22 1.0
   - `githits/upstream-bench` 31/36 1.0
 - **17 zeroes:** 11 agent timeouts at task budget (900 s/1200 s/3600 s) while
-  still actively editing — a 2× agent-timeout rerun is queued; 3 image-input
+  still actively editing — 2× rerun (2026-12-30) turned **6/11 into 1.0**
+  (`db-wal-recovery`, `large-scale-text-editing`, `gpt2-codegolf`,
+  `winning-avg-corewars`, `dagster-partitioned-config-asset`,
+  `clickhouse-idempotent-ingest`), 2 stayed timed out (`regex-chess`,
+  `make-doom-for-mips`), and 3 were environment-invalid (`qemu-alpine-ssh`,
+  `qemu-startup`: verifier env lacked curl/uv and apt failed;
+  `nats-jetstream-poison-handling`: image build failed); 3 image-input
   tasks rejected by the deepseek channel with 400 `invalid_request_error`
   after the agent's `Read` of a PNG (`extract-moves-from-video`,
   `chess-best-move`, `code-from-image`) and **excluded from the deepseek

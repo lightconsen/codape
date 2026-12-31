@@ -1346,6 +1346,24 @@ non-empty patch (e.g. 610 bytes).
   mismatched/stale test revision. Record as a benchmark-side false negative,
   not a codape/model failure.
 
+### 2× agent-timeout rerun of the 11 timed-out tasks (2026-12-30)
+
+Queue `~/track1/deepseek-queue-2x.sh` (`deepseek-queue-2x.log`, `ALL_DONE`
+14:12 UTC 2026-12-30; outputs `~/probes/deepseek-*-2x/`). Each task ran with
+`--agent-timeout-multiplier 2` on the same 0.3.3 musl binary and deepseek
+model:
+
+| outcome | tasks |
+|---|---|
+| **1.0 at 2× budget** (6; budget truncation confirmed) | `db-wal-recovery`, `large-scale-text-editing`, `gpt2-codegolf` (AgentTimeoutError still reported, but verifier passed), `winning-avg-corewars`, `dagster-partitioned-config-asset`, `clickhouse-idempotent-ingest` |
+| **still 0.0 at 2× (timeout)** (2) | `regex-chess` (7200 s), `make-doom-for-mips` (1800 s) |
+| **invalid — verifier/build environment** (3) | `qemu-alpine-ssh`, `qemu-startup`: agent finished but verifier environment lacked curl/uv and apt failed (`Unable to fetch some archives`, `curl: command not found`, `uvx: command not found`), so tests never ran; `nats-jetstream-poison-handling`: image build failed in the npm/npx/codex symlink step, `RuntimeError` before the agent ran |
+
+So 6 of 11 were budget truncations, 2 are genuine method/time failures even at
+2×, and 3 need an environment fix before they can be measured (mark invalid,
+not capability zeroes). The qemu/nats results should be re-run only after the
+verifier/image issue is repaired.
+
 ### Outage-retry verification and stress suite on 0.3.3
 
 - `scripts/headless_stress.py` (13 scenarios incl. bounded outage retry) and
