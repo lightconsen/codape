@@ -19,6 +19,7 @@ history live in [benchmark.md](benchmark.md).
 
 | Doc | Benchmark | Why |
 |---|---|---|
+| [mcp-ab-plan.md](mcp-ab-plan.md) | MCP probe + anchor A/B plan | targeted MCP-path probe and fixed-anchor capability/agent A/B regression (2026-12-31) |
 | [deepswe.md](deepswe.md) | DeepSWE (Datacurve) | long-horizon probe of the compaction / stall / thinking-budget hardening |
 | [swe-rebench.md](swe-rebench.md) | SWE-rebench | fresh-issue SWE, reuses the existing SWE-bench runner; lowest effort |
 | [frontiercode.md](frontiercode.md) | FrontierCode 1.1 (Cognition) | submission-based visibility play; grades the self-verification gap |
