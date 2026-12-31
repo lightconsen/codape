@@ -146,6 +146,10 @@ in the same ledger under a dedicated subsection.
 
 ## Order
 
+0. Round 1 done (2026-12-31): final-artifact self-check prompt was neutral on
+   Tier-1 (arm b identical to arm a: 4×1.0, 1×0.5, 2×0.0; raw mean 0.643) and
+   was discarded. See the A/B regression rounds section in
+   [tb-campaign-2026-12.md](tb-campaign-2026-12.md).
 1. Closeout: backfill 2x results and mark invalid environment runs.
 2. MCP probe: Enterprise-Bench 2 tasks + domainbench 1 task; report.
 3. Build Tier-1 anchor runner and capture the 0.3.3 baseline arm.

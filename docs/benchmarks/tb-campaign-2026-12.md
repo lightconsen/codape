@@ -1418,6 +1418,34 @@ First run of the targeted MCP-path probe from
   transport and this run did not exercise the MCP client. No MCP hang or
   handshake failure observed.
 
+## A/B regression rounds
+
+### Round 1 — final-artifact self-check prompt (2026-12-31)
+
+- Arm a (baseline): `~/codape-baseline-musl` (0.3.3 + #270), outputs
+  `~/probes/ab-tier1-a/`; log `~/track1/ab-tier1-a.log` (1h04m).
+- Arm b (candidate): branch `feat/final-artifact-selfcheck-prompt` — adds to
+  `DEFAULT_AGENT_SYSTEM` a final check that required output files exist,
+  are non-empty, contain no `PENDING`/`TODO`/`TBD` placeholders, and that
+  local validation scripts pass; unit test pins the wording. Outputs
+  `~/probes/ab-tier1-b/`; log `~/track1/ab-tier1-b.log` (46m).
+
+| Tier-1 anchor task | arm a | arm b |
+|---|---:|---:|
+| `tb21-file-recovery/log-summary-date-ranges` | 1.0 | 1.0 |
+| `tb21-code-debug/write-compressor` | 1.0 | 1.0 |
+| `lohitha0607/rlm-count-500s` | 1.0 | 1.0 |
+| `tb21-systems-security/filter-js-from-html` | 0.0 | 0.0 |
+| `upstreambench-supabase-postgrest-counted-pages` | 0.0 | 0.0 |
+| `lcb/longswebench-32k--sphinx-doc__sphinx-7889` | 0.5 | 0.5 |
+| `tb21-file-recovery/db-wal-recovery` | 1.0 | 1.0 |
+| **raw mean** | **0.643** | **0.643** |
+
+Result: identical rewards; no target improvement, no guard regression. Per
+the A/B gate the change is discarded (not merged). Note `db-wal-recovery`
+scored 1.0 in the baseline arm here (it was 0.0 at 900 s in the earlier
+deepseek batch), confirming run-to-run variance on that task.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
