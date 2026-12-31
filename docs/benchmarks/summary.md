@@ -3,7 +3,9 @@
 A consolidated view of the benchmark work completed through 2026-12-29 and the
 plan for continuing to test, find codape defects, and raise capability. The
 detailed evidence and job ids live in
-[tb-campaign-2026-12.md](tb-campaign-2026-12.md).
+[tb-campaign-2026-12.md](tb-campaign-2026-12.md). The active follow-up plan
+(targeted MCP probes and fixed-anchor capability/agent A/B regressions) is in
+[mcp-ab-plan.md](mcp-ab-plan.md).
 
 ## 1. Where the testing stands
 
