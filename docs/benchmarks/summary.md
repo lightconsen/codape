@@ -133,9 +133,10 @@ detailed evidence and job ids live in
   by deepseek while GLM accepted them; fixed in #270 by sanitizing public
   tool-name parts while keeping the raw name for `tools/call`.
   `Enterprise-Bench/l1-l2-bench-2.0` is paused (conversational LLM-judge
-  task, requires `OPENAI_API_KEY` and an unpullable base image). First
-  Tier-1 A/B round: final-artifact self-check prompt was neutral (identical
-  rewards to baseline; raw mean 0.643) and discarded.
+  task, requires `OPENAI_API_KEY` and an unpullable base image). Tier-1 A/B
+  rounds 1–2 (final-artifact self-check prompt; wall-budget adapter wiring)
+  were both neutral (identical rewards to baseline; raw mean 0.643) and
+  discarded.
 
 ### Takeaway
 

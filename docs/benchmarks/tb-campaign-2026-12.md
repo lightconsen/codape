@@ -1446,6 +1446,23 @@ the A/B gate the change is discarded (not merged). Note `db-wal-recovery`
 scored 1.0 in the baseline arm here (it was 0.0 at 900 s in the earlier
 deepseek batch), confirming run-to-run variance on that task.
 
+### Round 2 — wall-budget awareness via the Harbor adapter (2026-12-31)
+
+- Candidate: branch `feat/harbor-time-budget` — adds `time_budget` kwarg to
+  the Harbor adapter (`--ak time_budget=<seconds>` sets
+  `CODAPE_TIME_BUDGET`), forwards `CODAPE_TIME_BUDGET` in the passthrough
+  env, and extends `check_harbor_agent.py`. Codape already has
+  `--time-budget` and `TimeBudgetClock` (25/50/75/90% reminders); the
+  adapter was not passing the task budget.
+- Arm budget: same baseline musl binary, each anchor run gets its task
+  timeout as `time_budget` (900/600/1800/5400 s); outputs
+  `~/probes/ab-tier1-budget/`, log `~/track1/ab-tier1-budget.log` (~52m).
+- Result: identical rewards to arm a — 4 × 1.0, 1 × 0.5, 2 × 0.0; raw mean
+  0.643. No target improvement, no guard regression; discarded per the A/B
+  gate (not merged). The anchor tasks finished far from their wall budget
+  except the two known failures, so milestone reminders had no effect there;
+  a useful test needs a task that actually approaches its timeout.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
