@@ -136,7 +136,9 @@ detailed evidence and job ids live in
   task, requires `OPENAI_API_KEY` and an unpullable base image). Tier-1 A/B
   rounds 1–2 (final-artifact self-check prompt; wall-budget adapter wiring)
   were both neutral (identical rewards to baseline; raw mean 0.643) and
-  discarded.
+  discarded; compaction round 3 (deliverables/hard-requirements summary
+  section) was also neutral on the five compaction anchors (2×1.0 / 3×0.0
+  both arms) and discarded.
 
 ### Takeaway
 

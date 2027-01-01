@@ -146,10 +146,12 @@ in the same ledger under a dedicated subsection.
 
 ## Order
 
-0. Rounds 1–2 done (2026-12-31): final-artifact self-check prompt and
-   wall-budget adapter wiring were both neutral on Tier-1 (identical to
-   baseline: 4×1.0, 1×0.5, 2×0.0; raw mean 0.643) and were discarded. See the
-   A/B regression rounds section in
+0. Rounds 1–3 done (2026-12-31/2027-01-01): final-artifact self-check prompt
+   and wall-budget adapter wiring were neutral on Tier-1 (identical to
+   baseline: 4×1.0, 1×0.5, 2×0.0; raw mean 0.643); compaction-safe
+   requirements were neutral on the five compaction anchors (identical rewards,
+   2×1.0 / 3×0.0; compaction events changed 1→2 and 5→6). All discarded. See
+   the A/B regression rounds section in
    [tb-campaign-2026-12.md](tb-campaign-2026-12.md).
 1. Closeout: backfill 2x results and mark invalid environment runs.
 2. MCP probe: Enterprise-Bench 2 tasks + domainbench 1 task; report.
