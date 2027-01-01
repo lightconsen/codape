@@ -150,7 +150,7 @@ arc-swap = "1"
 bitflags = "2"
 
 # Cron
-cron = "0.15"
+cron = "0.17"
 
 # SSH
 openssh = { version = "0.11", features = ["process-mux"] }
