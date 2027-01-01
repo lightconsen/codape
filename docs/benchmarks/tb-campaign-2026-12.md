@@ -1463,6 +1463,33 @@ deepseek batch), confirming run-to-run variance on that task.
   except the two known failures, so milestone reminders had no effect there;
   a useful test needs a task that actually approaches its timeout.
 
+### Round 3 — compaction-safe requirements on compaction anchors (2026-12-31/2027-01-01)
+
+Baseline run: `~/probes/compaction-anchor-baseline/`, log
+`~/track1/compaction-anchor-baseline.log` (~2h50m). Candidate branch
+`feat/compaction-safe-requirements` adds a tenth "Deliverables and Hard
+Requirements" section to the compact-summary prompt (verbatim output paths,
+formats, constraints, verification commands), states the same in the summary
+system prompt, and appends a post-compaction reminder to re-check the original
+task message and that section before finishing. Outputs
+`~/probes/compaction-anchor-candidate/`, log
+`~/track1/compaction-anchor-candidate.log`.
+
+| task | baseline reward | candidate reward | baseline compaction | candidate compaction | baseline stream | candidate stream |
+|---|---:|---:|---:|---:|---:|---:|
+| `tb21-code-debug/winning-avg-corewars` | 0.0 (timeout) | 0.0 (timeout) | 0 | 0 | 14.2MB | 16.9MB |
+| `tb21-code-debug/regex-chess` | 0.0 (timeout) | 0.0 (timeout) | 5 | 6 | 15.8MB | 11.5MB |
+| `tb21-systems-security/filter-js-from-html` | 0.0 | 0.0 | 0 | 0 | 1.73MB | 2.57MB |
+| `tb21-systems-security/compile-compcert` | 1.0 | 1.0 | 1 | 2 | 0.80MB | 0.81MB |
+| `tb21-systems-security/model-extraction-relu-logits` | 1.0 | 1.0 | 0 | 0 | 1.73MB | 2.45MB |
+
+Rewards are identical on all five anchors; the candidate changed compaction
+frequency slightly (`compile-compcert` 1→2, `regex-chess` 5→6) but produced
+no score or regression signal. Per the A/B gate the change is discarded (not
+merged). Compaction counts vary run-to-run under the default window; a
+high-frequency compaction A/B should pin a smaller `CODAPE_CONTEXT_WINDOW` to
+force multiple compactions deterministically.
+
 ## Reproduction
 
 Job directories live on the host under `~/codape/jobs/2026-12-0*`; each trial
